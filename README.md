@@ -13,12 +13,13 @@ The first release focuses on inspecting usage data. It does not inject code into
 - Model, project, and recent-request summaries
 - Manual refresh and configurable auto-refresh
 - Worker Thread scanning keeps the extension host responsive
+- File-stamp caches avoid reparsing unchanged Codex and Claude sessions
 - Per-provider health and partial-failure visibility
 - Local-only data processing
 
 ## Requirements
 
-- VS Code 1.90 or newer
+- VS Code 1.101 or newer
 - Node.js 22.13 or newer for development
 - Antigravity data under `~/.gemini/antigravity` by default, or a configured path
 

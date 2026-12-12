@@ -15,6 +15,7 @@ import { RefreshQueue } from './worker/refresh-queue';
 import { getWebviewHtml } from './webview.mjs';
 
 const VIEW_ID = 'extensor.overview';
+const SCOPE_STATE_KEY = 'usageScopeOverride';
 
 class UsageViewProvider implements vscode.Disposable {
   private readonly status: vscode.StatusBarItem;
@@ -84,11 +85,15 @@ class UsageViewProvider implements vscode.Disposable {
   }
 
   private async setScope(scope: 'current' | 'all'): Promise<void> {
-    const target = vscode.workspace.workspaceFolders?.length
-      ? vscode.ConfigurationTarget.Workspace
-      : vscode.ConfigurationTarget.Global;
-    await this.config().update('usageScope', scope, target);
+    await this.context.workspaceState.update(SCOPE_STATE_KEY, scope);
     await this.refresh(false);
+  }
+
+  private scope(): 'current' | 'all' {
+    return this.context.workspaceState.get<'current' | 'all'>(
+      SCOPE_STATE_KEY,
+      this.config().get<'current' | 'all'>('usageScope', 'current')
+    );
   }
 
   async refresh(force = false): Promise<void> {
@@ -113,7 +118,7 @@ class UsageViewProvider implements vscode.Disposable {
       includeCodex: config.get<boolean>('includeCodex', true),
       includeClaude: config.get<boolean>('includeClaude', true),
       force,
-      scope: config.get<'current' | 'all'>('usageScope', 'current'),
+      scope: this.scope(),
       workspaceFolders: vscode.workspace.workspaceFolders?.map(
         folder => folder.uri.fsPath
       ) ?? []
@@ -136,9 +141,11 @@ class UsageViewProvider implements vscode.Disposable {
       this.status.text = `${statusIcon} ${compact(snapshot.data.totalRequests)} req / ` +
         `${compact(snapshot.data.totalTokens)} tok`;
       this.status.tooltip = [
-        `Extensor: ${snapshot.dataDir} (${snapshot.scope})`,
+        `Extensor (${snapshot.scope})`,
         ...snapshot.providers.map(provider =>
-          `${provider.label}: ${provider.status}${provider.message ? ` - ${provider.message}` : ''}`
+          `${provider.label}: ${provider.status}` +
+          `${provider.path ? ` - ${provider.path}` : ''}` +
+          `${provider.message ? ` - ${provider.message}` : ''}`
         )
       ].join('\n');
     } else {

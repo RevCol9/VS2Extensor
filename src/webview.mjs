@@ -319,7 +319,7 @@ export function getWebviewHtml(nonce) {
         const detail = provider.message ||
           (provider.recordCount + (provider.recordCount === 1 ? ' record' : ' records'));
         const detailNode = element('div', 'provider-detail', detail);
-        detailNode.title = detail;
+        detailNode.title = [detail, provider.path].filter(Boolean).join('\n');
         const state = element(
           'span',
           'provider-state',
@@ -415,7 +415,10 @@ export function getWebviewHtml(nonce) {
       ));
       content.append(recentSection);
 
-      footer.textContent = payload.dataDir + ' / scanned in ' + payload.durationMs + ' ms';
+      footer.textContent = payload.providers.length + ' providers / scanned in ' + payload.durationMs + ' ms';
+      footer.title = payload.providers
+        .map(provider => provider.label + (provider.path ? ': ' + provider.path : ''))
+        .join('\n');
     }
 
     function renderUnavailable(payload) {
@@ -426,7 +429,7 @@ export function getWebviewHtml(nonce) {
       empty.append(element('div', 'path', payload.dataDir || 'No data directory selected'));
       root.append(empty);
       content.replaceChildren(root);
-      footer.textContent = 'Set extensor.antigravityDataDir if the data is stored elsewhere.';
+      footer.textContent = 'Open Extensor settings to configure provider data directories.';
     }
 
     window.addEventListener('message', event => {

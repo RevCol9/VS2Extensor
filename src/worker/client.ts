@@ -71,7 +71,7 @@ export class ScanWorkerClient {
         finish(this.failure(error.message, options, 'WORKER_FAILED'));
       });
       worker.once('exit', code => {
-        if (!settled && code !== 0) {
+        if (!settled) {
           finish(this.failure(`Extensor scan worker exited with code ${code}.`, options, 'WORKER_FAILED'));
         }
       });

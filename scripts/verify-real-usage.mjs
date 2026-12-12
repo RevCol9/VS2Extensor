@@ -242,6 +242,7 @@ console.log(JSON.stringify({
     unattributedRecords: currentSnapshot.unattributedRecords,
     requests: currentSnapshot.data.totalRequests,
     tokens: currentSnapshot.data.totalTokens,
-    agents: currentSnapshot.data.sources
+    agents: currentSnapshot.data.sources,
+    providers: currentSnapshot.providers
   }
 }));

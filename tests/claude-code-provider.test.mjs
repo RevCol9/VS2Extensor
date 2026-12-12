@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ClaudeCodeProvider } from '../src/providers/claude-code';
@@ -120,6 +120,21 @@ test('parses Claude usage, cache creation, and deduplicates request ids', async 
     });
     assert.equal(result.records[1].status, 'error');
     assert.equal(result.records[1].error, 'overloaded');
+
+    const cachePath = join(
+      root,
+      'plugin_data',
+      'extensor',
+      'claude-code-usage-cache.json'
+    );
+    await access(cachePath);
+
+    const secondResult = await provider.scan({ ...context, force: false });
+    if (!secondResult.ok) assert.fail(secondResult.error);
+    assert.deepEqual(
+      secondResult.records.map(record => record.id),
+      result.records.map(record => record.id)
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

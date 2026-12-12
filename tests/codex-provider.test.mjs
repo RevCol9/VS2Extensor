@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CodexProvider } from '../src/providers/codex';
@@ -47,6 +47,23 @@ test('prefers explicit token usage records and splits cached input', async () =>
           turn_id: 'turn-1',
           model: 'gpt-5-codex',
           cwd: 'D:\\NIII\\extensor'
+        }
+      },
+      {
+        timestamp: '2026-12-13T00:00:02.000Z',
+        type: 'token_usage_record',
+        payload: {
+          session_id: 'session-1',
+          turn_id: 'turn-1',
+          response_id: 'response-1',
+          model: 'gpt-5-codex',
+          usage: {
+            input_tokens: 1000,
+            cached_input_tokens: 800,
+            output_tokens: 50,
+            reasoning_output_tokens: 20,
+            total_tokens: 1050
+          }
         }
       },
       {
@@ -119,6 +136,18 @@ test('prefers explicit token usage records and splits cached input', async () =>
     });
     assert.equal(result.records[1].status, 'error');
     assert.equal(result.records[1].error, 'stream failed');
+
+    const cachePath = join(root, 'plugin_data', 'extensor', 'codex-usage-cache.json');
+    await access(cachePath);
+    const cache = JSON.parse(await readFile(cachePath, 'utf8'));
+    assert.equal(cache.version, 1);
+
+    const secondResult = await provider.scan({ ...context, force: false });
+    if (!secondResult.ok) assert.fail(secondResult.error);
+    assert.deepEqual(
+      secondResult.records.map(record => record.id),
+      result.records.map(record => record.id)
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

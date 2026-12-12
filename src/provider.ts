@@ -109,21 +109,36 @@ export async function readUsageSnapshot(
   }
 
   const records = successfulResults.flatMap(result => [...result.records]);
-  const providers = scan.results.map(result => ({
-    providerId: result.providerId,
-    label: result.label,
-    status: result.ok
-      ? result.warning ? 'warning' as const : 'ok' as const
-      : 'error' as const,
-    ...(result.ok
-      ? result.warning ? { message: result.warning } : {}
-      : { message: result.error }),
-    recordCount: result.ok ? result.records.length : 0,
-    durationMs: result.durationMs
-  }));
+  const scopeFolders = workspaceFolders.map(folder => ({ path: folder }));
   const scoped = filterUsageRecordsByScope(records, {
     mode: scope,
-    workspaceFolders: workspaceFolders.map(folder => ({ path: folder }))
+    workspaceFolders: scopeFolders
+  });
+  const providerPaths = new Map<string, string>([
+    ['antigravity', dataDir],
+    ...(includeCodex ? [['codex', codexDataDir] as [string, string]] : []),
+    ...(includeClaude ? [['claude-code', claudeDataDir] as [string, string]] : [])
+  ]);
+  const providers = scan.results.map(result => {
+    const providerScope = filterUsageRecordsByScope(
+      result.ok ? result.records : [],
+      { mode: scope, workspaceFolders: scopeFolders }
+    );
+    return {
+      providerId: result.providerId,
+      label: result.label,
+      status: result.ok
+        ? result.warning ? 'warning' as const : 'ok' as const
+        : 'error' as const,
+      ...(result.ok
+        ? result.warning ? { message: result.warning } : {}
+        : { message: result.error }),
+      ...(providerPaths.get(result.providerId)
+        ? { path: providerPaths.get(result.providerId) }
+        : {}),
+      recordCount: providerScope.records.length,
+      durationMs: result.durationMs
+    };
   });
 
   return {

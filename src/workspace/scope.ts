@@ -60,7 +60,8 @@ export function isPathWithinWorkspace(
   if (!root || !candidate) return false;
   if (candidate === root) return true;
   if (root === '/') return candidate.startsWith('/');
-  return candidate.startsWith(`${root}/`);
+  const prefix = root.endsWith('/') ? root : `${root}/`;
+  return candidate.startsWith(prefix);
 }
 
 export function findWorkspaceForPath(

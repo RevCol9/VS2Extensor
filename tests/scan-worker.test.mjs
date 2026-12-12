@@ -11,6 +11,9 @@ const workerPath = join(process.cwd(), 'dist', 'scan-worker.cjs');
 const hangingWorkerPath = fileURLToPath(
   new URL('./fixtures/hanging-worker.cjs', import.meta.url)
 );
+const exitingWorkerPath = fileURLToPath(
+  new URL('./fixtures/exiting-worker.cjs', import.meta.url)
+);
 
 test('runs a scan through the built worker', {
   skip: !existsSync(workerPath)
@@ -55,6 +58,27 @@ test('times out a worker that never responds', async () => {
 
     if (snapshot.ok) assert.fail('worker should time out');
     assert.equal(snapshot.code, 'WORKER_TIMEOUT');
+  } finally {
+    client.dispose();
+  }
+});
+
+test('fails quickly when a worker exits without returning a result', async () => {
+  const client = new ScanWorkerClient(exitingWorkerPath);
+
+  try {
+    const snapshot = await client.scan({
+      dataDirectory: 'D:\\data',
+      includeCli: false,
+      includeCodex: false,
+      includeClaude: false,
+      force: true,
+      scope: 'all',
+      workspaceFolders: []
+    }, 10_000);
+
+    if (snapshot.ok) assert.fail('worker should fail');
+    assert.equal(snapshot.code, 'WORKER_FAILED');
   } finally {
     client.dispose();
   }

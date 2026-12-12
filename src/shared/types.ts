@@ -18,6 +18,7 @@ export interface ProviderHealthSummary {
   label: string;
   status: ProviderHealthStatus;
   message?: string;
+  path?: string;
   recordCount: number;
   durationMs: number;
 }

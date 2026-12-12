@@ -124,3 +124,75 @@ test('returns Claude Code usage when other providers are unavailable', async () 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('reports provider record counts within the current workspace scope', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-snapshot-scope-'));
+  const codexDirectory = join(root, 'codex');
+  const files = [
+    {
+      id: 'inside',
+      cwd: 'D:\\NIII\\extensor',
+      responseId: 'response-inside'
+    },
+    {
+      id: 'outside',
+      cwd: 'D:\\NIII\\other',
+      responseId: 'response-outside'
+    }
+  ];
+
+  try {
+    for (const item of files) {
+      const sessionFile = join(
+        codexDirectory,
+        'sessions',
+        '2026',
+        '12',
+        '13',
+        `${item.id}.jsonl`
+      );
+      await mkdir(dirname(sessionFile), { recursive: true });
+      await writeFile(sessionFile, [
+        {
+          timestamp: '2026-12-13T00:00:00.000Z',
+          type: 'session_meta',
+          payload: { id: item.id, cwd: item.cwd }
+        },
+        {
+          timestamp: '2026-12-13T00:00:01.000Z',
+          type: 'token_usage_record',
+          payload: {
+            session_id: item.id,
+            turn_id: 'turn-1',
+            response_id: item.responseId,
+            model: 'gpt-5-codex',
+            usage: {
+              input_tokens: 100,
+              cached_input_tokens: 40,
+              output_tokens: 10
+            }
+          }
+        }
+      ].map(event => JSON.stringify(event)).join('\n'), 'utf8');
+    }
+
+    const snapshot = await readUsageSnapshot({
+      dataDirectory: join(root, 'missing-antigravity'),
+      codexDataDirectory: codexDirectory,
+      includeCli: false,
+      includeCodex: true,
+      includeClaude: false,
+      scope: 'current',
+      workspaceFolders: ['D:\\NIII\\extensor']
+    });
+
+    if (!snapshot.ok) assert.fail(snapshot.message);
+    assert.equal(snapshot.data.totalRequests, 1);
+    const codex = snapshot.providers.find(provider => provider.providerId === 'codex');
+    assert.ok(codex);
+    assert.equal(codex.recordCount, 1);
+    assert.equal(codex.path, codexDirectory);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

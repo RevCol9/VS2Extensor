@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
@@ -14,6 +14,11 @@ import type {
   ProviderPayload,
   UsageProvider
 } from './types';
+import {
+  loadFileCache,
+  saveFileCache,
+  type CachedFileRecords
+} from './file-cache';
 
 export interface CodexProviderOptions {
   dataDirectory: string;
@@ -189,7 +194,9 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
     }
   }
 
-  const candidates = state.explicit.length > 0 ? state.explicit : state.fallback;
+  const candidates = state.explicit.length > 0
+    ? [...new Map(state.explicit.map(candidate => [candidate.id, candidate])).values()]
+    : state.fallback;
   return candidates.map(candidate => {
     const failed = Boolean(candidate.error) || state.failedTurns.has(candidate.turnId);
     return {
@@ -218,12 +225,19 @@ export class CodexProvider implements UsageProvider {
   };
 
   private readonly sessionsDirectory: string;
+  private readonly cachePath: string;
 
   constructor(options: CodexProviderOptions) {
     this.sessionsDirectory = join(options.dataDirectory, 'sessions');
+    this.cachePath = join(
+      options.dataDirectory,
+      'plugin_data',
+      'extensor',
+      'codex-usage-cache.json'
+    );
   }
 
-  async scan(_context: ProviderContext): Promise<ProviderPayload> {
+  async scan(context: ProviderContext): Promise<ProviderPayload> {
     try {
       await readdir(this.sessionsDirectory);
     } catch (error) {
@@ -244,15 +258,43 @@ export class CodexProvider implements UsageProvider {
     try {
       const files = await collectJsonlFiles(this.sessionsDirectory);
       const records: UsageRecord[] = [];
+      const cached = context.force
+        ? { found: false, entries: new Map<string, CachedFileRecords>() }
+        : await loadFileCache(this.cachePath);
+      const nextCache = new Map<string, CachedFileRecords>();
       let failedFiles = 0;
+      let cacheDirty = context.force || !cached.found;
 
       for (const file of files) {
         try {
-          records.push(...await parseSessionFile(file));
+          const fileStat = await stat(file);
+          const cachedFile = cached.entries.get(file);
+          if (
+            !context.force &&
+            cachedFile &&
+            cachedFile.mtimeMs === fileStat.mtimeMs &&
+            cachedFile.size === fileStat.size
+          ) {
+            records.push(...cachedFile.records);
+            nextCache.set(file, cachedFile);
+            continue;
+          }
+
+          const parsed = await parseSessionFile(file);
+          records.push(...parsed);
+          nextCache.set(file, {
+            mtimeMs: fileStat.mtimeMs,
+            size: fileStat.size,
+            records: parsed
+          });
+          cacheDirty = true;
         } catch {
           failedFiles += 1;
         }
       }
+
+      if (nextCache.size !== cached.entries.size) cacheDirty = true;
+      if (cacheDirty) await saveFileCache(this.cachePath, nextCache);
 
       return {
         ok: true,

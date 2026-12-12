@@ -54,6 +54,10 @@ test('normalizes Windows paths and respects directory boundaries', () => {
     isPathWithinWorkspace('/work/extensor', '/work/extensor/src/file.ts', 'posix'),
     true
   );
+  assert.equal(
+    isPathWithinWorkspace('C:\\', 'C:\\project\\file.ts', 'win32'),
+    true
+  );
 });
 
 test('chooses the longest matching workspace in a multi-root project', () => {
