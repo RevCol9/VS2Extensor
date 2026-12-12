@@ -86,6 +86,7 @@ class UsageViewProvider implements vscode.Disposable {
         dataDirectory: config.get<string>('antigravityDataDir', ''),
         includeCli: config.get<boolean>('includeCli', true),
         force,
+        scope: config.get<'current' | 'all'>('usageScope', 'current'),
         workspaceFolders: vscode.workspace.workspaceFolders?.map(
           folder => folder.uri.fsPath
         ) ?? []
@@ -99,7 +100,7 @@ class UsageViewProvider implements vscode.Disposable {
       if (snapshot.ok) {
         this.status.text = `$(graph) ${compact(snapshot.data.totalRequests)} req / ` +
           `${compact(snapshot.data.totalTokens)} tok`;
-        this.status.tooltip = `Extensor: ${snapshot.dataDir}`;
+        this.status.tooltip = `Extensor: ${snapshot.dataDir} (${snapshot.scope})`;
       } else {
         this.status.text = '$(graph) Extensor: no data';
         this.status.tooltip = snapshot.message;

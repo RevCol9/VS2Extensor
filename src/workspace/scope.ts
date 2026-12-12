@@ -1,0 +1,110 @@
+import type { UsageRecord } from '../model/usage';
+
+export type UsageScopeMode = 'current' | 'all';
+export type WorkspacePlatform = 'win32' | 'posix';
+
+export interface WorkspaceFolderDescriptor {
+  path: string;
+  name?: string;
+}
+
+export interface UsageScopeOptions {
+  mode: UsageScopeMode;
+  workspaceFolders: readonly WorkspaceFolderDescriptor[];
+  platform?: WorkspacePlatform;
+}
+
+export interface UsageScopeResult {
+  mode: UsageScopeMode;
+  workspaceCount: number;
+  totalRecords: number;
+  matchedRecords: number;
+  unattributedRecords: number;
+  records: UsageRecord[];
+}
+
+function detectPlatform(): WorkspacePlatform {
+  return process.platform === 'win32' ? 'win32' : 'posix';
+}
+
+function isAbsolutePath(value: string, platform: WorkspacePlatform): boolean {
+  return platform === 'win32'
+    ? /^(?:[a-zA-Z]:[\\/]|\\\\)/.test(value)
+    : value.startsWith('/');
+}
+
+export function normalizeWorkspacePath(
+  value: string,
+  platform: WorkspacePlatform = detectPlatform()
+): string {
+  const trimmed = value.trim();
+  if (!trimmed || !isAbsolutePath(trimmed, platform)) return '';
+
+  let normalized = trimmed.replace(/\\/g, '/').replace(/\/+/g, '/');
+  if (platform === 'win32') {
+    normalized = normalized.toLowerCase();
+  }
+  if (normalized.length > 1 && !/^[a-zA-Z]:\/$/.test(normalized)) {
+    normalized = normalized.replace(/\/+$/, '');
+  }
+  return normalized;
+}
+
+export function isPathWithinWorkspace(
+  workspacePath: string,
+  candidatePath: string,
+  platform: WorkspacePlatform = detectPlatform()
+): boolean {
+  const root = normalizeWorkspacePath(workspacePath, platform);
+  const candidate = normalizeWorkspacePath(candidatePath, platform);
+  if (!root || !candidate) return false;
+  if (candidate === root) return true;
+  if (root === '/') return candidate.startsWith('/');
+  return candidate.startsWith(`${root}/`);
+}
+
+export function findWorkspaceForPath(
+  candidatePath: string,
+  workspaceFolders: readonly WorkspaceFolderDescriptor[],
+  platform: WorkspacePlatform = detectPlatform()
+): WorkspaceFolderDescriptor | undefined {
+  return workspaceFolders
+    .filter(folder => isPathWithinWorkspace(folder.path, candidatePath, platform))
+    .sort((a, b) =>
+      normalizeWorkspacePath(b.path, platform).length -
+      normalizeWorkspacePath(a.path, platform).length
+    )[0];
+}
+
+export function filterUsageRecordsByScope(
+  records: readonly UsageRecord[],
+  options: UsageScopeOptions
+): UsageScopeResult {
+  const platform = options.platform ?? detectPlatform();
+  const workspaceFolders = options.workspaceFolders.filter(
+    folder => normalizeWorkspacePath(folder.path, platform)
+  );
+  const mode = options.mode === 'current' && workspaceFolders.length > 0
+    ? 'current'
+    : 'all';
+  const filtered: UsageRecord[] = [];
+  let matchedRecords = 0;
+
+  for (const record of records) {
+    const matched = Boolean(
+      record.projectPath &&
+      findWorkspaceForPath(record.projectPath, workspaceFolders, platform)
+    );
+    if (matched) matchedRecords += 1;
+    if (mode === 'all' || matched) filtered.push(record);
+  }
+
+  return {
+    mode,
+    workspaceCount: workspaceFolders.length,
+    totalRecords: records.length,
+    matchedRecords,
+    unattributedRecords: records.length - matchedRecords,
+    records: filtered
+  };
+}

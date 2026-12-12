@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { AntigravityProvider } from '../src/providers/antigravity';
 import { asRecord, nonNegativeNumber } from '../src/model/usage';
 import { summarizeRecords } from '../src/summary-records';
+import { filterUsageRecordsByScope } from '../src/workspace/scope';
 import { usageDashboard } from '../vendor/agy-core/analytics.mjs';
 
 const dataDirectory = resolve(
@@ -64,5 +65,44 @@ const actual = {
   errors: summary.totalErrors
 };
 
+/** @type {import('../src/workspace/scope').WorkspacePlatform} */
+const platform = process.platform === 'win32' ? 'win32' : 'posix';
+const workspacePath = resolve(process.env.EXTENSOR_WORKSPACE || process.cwd());
+const scoped = filterUsageRecordsByScope(result.records, {
+  mode: 'current',
+  workspaceFolders: [{ path: workspacePath }],
+  platform
+});
+const scopedSummary = summarizeRecords(scoped.records);
+/** @type {Map<string, number>} */
+const projectPaths = new Map();
+/** @type {Map<string, number>} */
+const projectNames = new Map();
+for (const record of result.records) {
+  if (record.projectPath) {
+    projectPaths.set(record.projectPath, (projectPaths.get(record.projectPath) || 0) + 1);
+  }
+  if (record.projectName) {
+    projectNames.set(record.projectName, (projectNames.get(record.projectName) || 0) + 1);
+  }
+}
+
 assert.deepEqual(actual, expected);
-console.log(JSON.stringify({ dataDirectory, actual, expected }));
+console.log(JSON.stringify({
+  dataDirectory,
+  all: { actual, expected },
+  current: {
+    workspacePath,
+    totalRecords: scoped.totalRecords,
+    matchedRecords: scoped.matchedRecords,
+    unattributedRecords: scoped.unattributedRecords,
+    requests: scopedSummary.totalRequests,
+    tokens: scopedSummary.totalTokens
+  },
+  projectFields: {
+    withProjectPath: [...projectPaths.values()].reduce((sum, count) => sum + count, 0),
+    withProjectName: [...projectNames.values()].reduce((sum, count) => sum + count, 0),
+    projectPaths: [...projectPaths.entries()].slice(0, 10),
+    projectNames: [...projectNames.entries()].slice(0, 10)
+  }
+}));

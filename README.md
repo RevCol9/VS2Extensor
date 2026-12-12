@@ -48,6 +48,7 @@ they run inside VS Code's CSP-constrained Webview document.
 ## Configuration
 
 - `extensor.antigravityDataDir`: override the Antigravity data directory
+- `extensor.usageScope`: use current workspace usage or all local usage
 - `extensor.includeCli`: include `agy` CLI usage
 - `extensor.refreshIntervalMinutes`: refresh interval for the visible dashboard
 

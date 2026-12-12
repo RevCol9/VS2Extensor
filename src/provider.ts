@@ -4,12 +4,15 @@ import type { UsageSnapshot } from './shared/types';
 import { AntigravityProvider } from './providers/antigravity';
 import { ProviderRegistry } from './providers/registry';
 import { summarizeRecords } from './summary-records';
+import type { UsageScopeMode } from './workspace/scope';
+import { filterUsageRecordsByScope } from './workspace/scope';
 
 export interface ReadUsageSnapshotOptions {
   dataDirectory?: string;
   includeCli?: boolean;
   force?: boolean;
   workspaceFolders?: readonly string[];
+  scope?: UsageScopeMode;
   signal?: AbortSignal;
 }
 
@@ -31,6 +34,7 @@ export async function readUsageSnapshot(
     includeCli = true,
     force = false,
     workspaceFolders = [],
+    scope = 'current',
     signal
   } = options;
   const dataDir = resolveDataDirectory(dataDirectory);
@@ -64,10 +68,19 @@ export async function readUsageSnapshot(
     };
   }
 
+  const scoped = filterUsageRecordsByScope(scan.records, {
+    mode: scope,
+    workspaceFolders: workspaceFolders.map(folder => ({ path: folder }))
+  });
+
   return {
     ok: true,
     dataDir,
-    data: summarizeRecords(scan.records),
-    durationMs: scan.durationMs
+    data: summarizeRecords(scoped.records),
+    durationMs: scan.durationMs,
+    scope: scoped.mode,
+    workspaceCount: scoped.workspaceCount,
+    totalRecords: scoped.totalRecords,
+    unattributedRecords: scoped.unattributedRecords
   };
 }

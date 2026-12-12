@@ -1,4 +1,5 @@
 import type { UsageSummary } from '../model/usage';
+import type { UsageScopeMode } from '../workspace/scope';
 
 export type {
   DaySummary,
@@ -15,6 +16,10 @@ export interface UsageSnapshotSuccess {
   dataDir: string;
   data: UsageSummary;
   durationMs: number;
+  scope: UsageScopeMode;
+  workspaceCount: number;
+  totalRecords: number;
+  unattributedRecords: number;
 }
 
 export interface UsageSnapshotFailure {

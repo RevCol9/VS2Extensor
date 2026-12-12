@@ -90,6 +90,16 @@
           "scope": "machine-overridable",
           "description": "Antigravity data directory. Leave empty to use ANTIGRAVITY_APP_DATA_DIR or ~/.gemini/antigravity."
         },
+        "extensor.usageScope": {
+          "type": "string",
+          "enum": [
+            "current",
+            "all"
+          ],
+          "default": "current",
+          "scope": "resource",
+          "description": "Limit usage to the current workspace or show all local usage."
+        },
         "extensor.includeCli": {
           "type": "boolean",
           "default": true,
