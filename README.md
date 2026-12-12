@@ -1,0 +1,69 @@
+# Extensor
+
+Extensor is a VS Code management panel for local AI coding usage. It starts with Antigravity desktop and `agy` CLI usage, then presents a compact dashboard inside the VS Code sidebar.
+
+The first release focuses on inspecting usage data. It does not inject code into the editor UI, change chat history, switch accounts, or proxy network traffic.
+
+## Features
+
+- Request, token, cache, and error totals
+- Usage split by Antigravity desktop and `agy` CLI
+- Daily activity chart
+- Model, project, and recent-request summaries
+- Manual refresh and configurable auto-refresh
+- Local-only data processing
+
+## Requirements
+
+- VS Code 1.90 or newer
+- Node.js 22.13 or newer for development
+- Antigravity data under `~/.gemini/antigravity` by default, or a configured path
+
+The extension reads the same local SQLite conversation data used by Antigravity. When the `agy` CLI data directory exists, its usage is included by default.
+
+## Development
+
+```powershell
+npm install
+npm run build
+```
+
+Open this folder in VS Code and start the `Run Extensor` launch configuration. You can also run:
+
+```powershell
+code --extensionDevelopmentPath="D:\NIII\extensor"
+```
+
+Run tests with:
+
+```powershell
+npm test
+```
+
+## Configuration
+
+- `extensor.antigravityDataDir`: override the Antigravity data directory
+- `extensor.includeCli`: include `agy` CLI usage
+- `extensor.refreshIntervalMinutes`: refresh interval for the visible dashboard
+
+Extensor writes its scan caches under `plugin_data/extensor` inside the selected data directory. It does not write to the original Powertools cache.
+
+## Privacy
+
+Extensor reads local usage records and displays aggregate values in a VS Code webview. The current version does not make network requests.
+
+## Roadmap
+
+- Codex and Claude Code local usage providers
+- Quota history and configurable date ranges
+- Export to CSV and Markdown
+- Multi-device aggregation
+- Optional cost estimates
+
+## Attribution
+
+The initial Antigravity parser is adapted from [agy-powertools](https://github.com/WhiteBr1ck/agy-powertools), licensed under MIT. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## License
+
+MIT

@@ -1,0 +1,10 @@
+.vscode/**
+scripts/**
+src/**
+tests/**
+vendor/**
+node_modules/**
+*.vsix
+*.log
+.gitignore
+.editorconfig

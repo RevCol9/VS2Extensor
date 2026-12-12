@@ -1,0 +1,118 @@
+{
+  "name": "extensor",
+  "displayName": "Extensor",
+  "description": "A local usage management panel for AI coding agents.",
+  "version": "0.1.0",
+  "publisher": "revcol",
+  "author": "revcol",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/extension.cjs",
+  "engines": {
+    "vscode": "^1.90.0",
+    "node": ">=22.13.0"
+  },
+  "categories": [
+    "Other",
+    "Visualization"
+  ],
+  "keywords": [
+    "antigravity",
+    "codex",
+    "usage",
+    "tokens",
+    "dashboard"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onView:extensor.overview",
+    "onCommand:extensor.refresh",
+    "onCommand:extensor.openDashboard",
+    "onCommand:extensor.configureDataDirectory"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "extensor",
+          "title": "Extensor",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "extensor": [
+        {
+          "type": "webview",
+          "id": "extensor.overview",
+          "name": "Usage Overview",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "extensor.openDashboard",
+        "title": "Open Dashboard",
+        "category": "Extensor",
+        "icon": "$(graph)"
+      },
+      {
+        "command": "extensor.refresh",
+        "title": "Refresh Usage Data",
+        "category": "Extensor",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "extensor.configureDataDirectory",
+        "title": "Configure Antigravity Data Directory",
+        "category": "Extensor",
+        "icon": "$(settings-gear)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "extensor.refresh",
+          "when": "view == extensor.overview",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Extensor",
+      "properties": {
+        "extensor.antigravityDataDir": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Antigravity data directory. Leave empty to use ANTIGRAVITY_APP_DATA_DIR or ~/.gemini/antigravity."
+        },
+        "extensor.includeCli": {
+          "type": "boolean",
+          "default": true,
+          "description": "Include local agy CLI usage when the CLI data directory exists."
+        },
+        "extensor.refreshIntervalMinutes": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 60,
+          "description": "How often the visible dashboard refreshes."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "test": "node --test tests/*.test.mjs",
+    "check": "node --check dist/extension.cjs",
+    "package": "npx @vscode/vsce package"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
