@@ -82,10 +82,13 @@ class UsageViewProvider implements vscode.Disposable {
 
       await new Promise<void>(resolve => setTimeout(resolve, 0));
       const config = this.config();
-      const snapshot = readUsageSnapshot({
+      const snapshot = await readUsageSnapshot({
         dataDirectory: config.get<string>('antigravityDataDir', ''),
         includeCli: config.get<boolean>('includeCli', true),
-        force
+        force,
+        workspaceFolders: vscode.workspace.workspaceFolders?.map(
+          folder => folder.uri.fsPath
+        ) ?? []
       });
 
       if (this.view) {

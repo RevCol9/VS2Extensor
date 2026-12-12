@@ -111,6 +111,7 @@
     "test": "tsx --test tests/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "check": "node --check dist/extension.cjs",
+    "verify:real": "tsx scripts/verify-real-usage.mjs",
     "package": "npx @vscode/vsce package"
   },
   "devDependencies": {

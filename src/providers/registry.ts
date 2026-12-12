@@ -56,7 +56,8 @@ export class ProviderRegistry {
             label: provider.descriptor.label,
             startedAtMs,
             durationMs,
-            error: payload.error || 'Provider scan failed.'
+            error: payload.error || 'Provider scan failed.',
+            ...(payload.code ? { code: payload.code } : {})
           });
         }
       } catch (error) {

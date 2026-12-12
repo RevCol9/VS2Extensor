@@ -23,6 +23,7 @@ export interface ProviderSuccessPayload {
 export interface ProviderFailurePayload {
   ok: false;
   error: string;
+  code?: string;
 }
 
 export type ProviderPayload = ProviderSuccessPayload | ProviderFailurePayload;
@@ -43,6 +44,7 @@ export interface ProviderSuccess extends ProviderResultBase {
 export interface ProviderFailure extends ProviderResultBase {
   ok: false;
   error: string;
+  code?: string;
 }
 
 export type ProviderResult = ProviderSuccess | ProviderFailure;
