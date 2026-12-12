@@ -13,6 +13,8 @@ test('wraps a snapshot scan in the worker response protocol', async () => {
     options: {
       dataDirectory: 'D:\\data',
       includeCli: false,
+      includeCodex: false,
+      includeClaude: false,
       force: true,
       scope: 'all',
       workspaceFolders: ['D:\\NIII\\extensor']

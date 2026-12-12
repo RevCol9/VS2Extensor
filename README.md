@@ -1,13 +1,13 @@
 # Extensor
 
-Extensor is a VS Code management panel for local AI coding usage. It starts with Antigravity desktop and `agy` CLI usage, then presents a compact dashboard inside the VS Code sidebar.
+Extensor is a VS Code management panel for local AI coding usage. It starts with Antigravity desktop, `agy` CLI, Codex, and Claude Code usage, then presents a compact dashboard inside the VS Code sidebar.
 
 The first release focuses on inspecting usage data. It does not inject code into the editor UI, change chat history, switch accounts, or proxy network traffic.
 
 ## Features
 
 - Request, token, cache, and error totals
-- Usage split by Antigravity desktop and `agy` CLI
+- Usage split by Antigravity desktop, `agy` CLI, Codex, and Claude Code
 - Daily activity chart
 - Model, project, and recent-request summaries
 - Manual refresh and configurable auto-refresh
@@ -21,6 +21,10 @@ The first release focuses on inspecting usage data. It does not inject code into
 - Antigravity data under `~/.gemini/antigravity` by default, or a configured path
 
 The extension reads the same local SQLite conversation data used by Antigravity. When the `agy` CLI data directory exists, its usage is included by default.
+
+Codex usage is read from local JSONL session records under `~/.codex/sessions`.
+
+Claude Code usage is read from local project JSONL records under `~/.claude/projects`.
 
 ## Development
 
@@ -50,6 +54,10 @@ they run inside VS Code's CSP-constrained Webview document.
 
 - `extensor.antigravityDataDir`: override the Antigravity data directory
 - `extensor.usageScope`: use current workspace usage or all local usage
+- `extensor.codexDataDir`: override the Codex data directory
+- `extensor.includeCodex`: include local Codex session usage
+- `extensor.claudeDataDir`: override the Claude Code data directory
+- `extensor.includeClaude`: include local Claude Code session usage
 - `extensor.includeCli`: include `agy` CLI usage
 - `extensor.refreshIntervalMinutes`: refresh interval for the visible dashboard
 

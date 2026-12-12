@@ -3,6 +3,8 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { AntigravityProvider } from '../src/providers/antigravity';
+import { ClaudeCodeProvider } from '../src/providers/claude-code';
+import { CodexProvider } from '../src/providers/codex';
 import { asRecord, nonNegativeNumber } from '../src/model/usage';
 import { summarizeRecords } from '../src/summary-records';
 import { filterUsageRecordsByScope } from '../src/workspace/scope';
@@ -12,6 +14,14 @@ import { usageDashboard } from '../vendor/agy-core/analytics.mjs';
 const dataDirectory = resolve(
   process.env.EXTENSOR_DATA_DIR ||
   join(homedir(), '.gemini', 'antigravity')
+);
+const codexDataDirectory = resolve(
+  process.env.CODEX_HOME ||
+  join(homedir(), '.codex')
+);
+const claudeDataDirectory = resolve(
+  process.env.CLAUDE_CONFIG_DIR ||
+  join(homedir(), '.claude')
 );
 /** @type {import('../vendor/agy-core/analytics.mjs').UsageDashboardResult | undefined} */
 let raw;
@@ -99,6 +109,8 @@ if (existsSync(workerPath)) {
     const snapshot = await client.scan({
       dataDirectory,
       includeCli: true,
+      includeCodex: false,
+      includeClaude: false,
       force: false,
       scope: 'all',
       workspaceFolders: []
@@ -121,6 +133,40 @@ if (existsSync(workerPath)) {
   }
 }
 
+const codexStartedAt = Date.now();
+const codexResult = await new CodexProvider({
+  dataDirectory: codexDataDirectory
+}).scan({
+  workspaceFolders: [workspacePath],
+  timeRange: {
+    preset: 'all',
+    startMs: 0,
+    endMs: Number.MAX_SAFE_INTEGER
+  },
+  force: false,
+  env: process.env
+});
+if (!codexResult.ok) throw new Error(codexResult.error);
+if (existsSync(join(codexDataDirectory, 'sessions'))) {
+  assert.ok(codexResult.records.length > 0, 'Codex sessions should produce usage records.');
+}
+const codexSummary = summarizeRecords(codexResult.records);
+const claudeStartedAt = Date.now();
+const claudeResult = await new ClaudeCodeProvider({
+  dataDirectory: claudeDataDirectory
+}).scan({
+  workspaceFolders: [workspacePath],
+  timeRange: {
+    preset: 'all',
+    startMs: 0,
+    endMs: Number.MAX_SAFE_INTEGER
+  },
+  force: false,
+  env: process.env
+});
+if (!claudeResult.ok) throw new Error(claudeResult.error);
+const claudeSummary = summarizeRecords(claudeResult.records);
+
 console.log(JSON.stringify({
   dataDirectory,
   all: { actual, expected },
@@ -138,5 +184,23 @@ console.log(JSON.stringify({
     projectPaths: [...projectPaths.entries()].slice(0, 10),
     projectNames: [...projectNames.entries()].slice(0, 10)
   },
-  worker: workerResult
+  worker: workerResult,
+  codex: {
+    dataDirectory: codexDataDirectory,
+    durationMs: Date.now() - codexStartedAt,
+    records: codexResult.records.length,
+    requests: codexSummary.totalRequests,
+    tokens: codexSummary.totalTokens,
+    models: codexSummary.models.slice(0, 5),
+    warning: codexResult.warning || null
+  },
+  claude: {
+    dataDirectory: claudeDataDirectory,
+    durationMs: Date.now() - claudeStartedAt,
+    records: claudeResult.records.length,
+    requests: claudeSummary.totalRequests,
+    tokens: claudeSummary.totalTokens,
+    models: claudeSummary.models.slice(0, 5),
+    warning: claudeResult.warning || null
+  }
 }));

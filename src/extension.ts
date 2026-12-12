@@ -1,7 +1,11 @@
 import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { resolveDataDirectory } from './provider';
+import {
+  resolveClaudeDataDirectory,
+  resolveCodexDataDirectory,
+  resolveDataDirectory
+} from './provider';
 import type {
   ExtensionToWebviewMessage,
   WebviewMessage
@@ -93,7 +97,11 @@ class UsageViewProvider implements vscode.Disposable {
     const config = this.config();
     const snapshot = await this.scanWorker.scan({
       dataDirectory: config.get<string>('antigravityDataDir', ''),
+      codexDataDirectory: config.get<string>('codexDataDir', ''),
+      claudeDataDirectory: config.get<string>('claudeDataDir', ''),
       includeCli: config.get<boolean>('includeCli', true),
+      includeCodex: config.get<boolean>('includeCodex', true),
+      includeClaude: config.get<boolean>('includeClaude', true),
       force,
       scope: config.get<'current' | 'all'>('usageScope', 'current'),
       workspaceFolders: vscode.workspace.workspaceFolders?.map(
@@ -141,6 +149,40 @@ class UsageViewProvider implements vscode.Disposable {
     for (const root of roots) {
       const watcher = vscode.workspace.createFileSystemWatcher(
         new vscode.RelativePattern(vscode.Uri.file(root), '*.db')
+      );
+      const schedule = (): void => {
+        if (this.view?.visible) void this.refresh(false);
+      };
+      watcher.onDidCreate(schedule);
+      watcher.onDidChange(schedule);
+      watcher.onDidDelete(schedule);
+      this.watchers.push(watcher);
+    }
+
+    if (config.get<boolean>('includeCodex', true)) {
+      const codexSessions = join(
+        resolveCodexDataDirectory(config.get<string>('codexDataDir', '')),
+        'sessions'
+      );
+      const watcher = vscode.workspace.createFileSystemWatcher(
+        new vscode.RelativePattern(vscode.Uri.file(codexSessions), '**/*.jsonl')
+      );
+      const schedule = (): void => {
+        if (this.view?.visible) void this.refresh(false);
+      };
+      watcher.onDidCreate(schedule);
+      watcher.onDidChange(schedule);
+      watcher.onDidDelete(schedule);
+      this.watchers.push(watcher);
+    }
+
+    if (config.get<boolean>('includeClaude', true)) {
+      const claudeProjects = join(
+        resolveClaudeDataDirectory(config.get<string>('claudeDataDir', '')),
+        'projects'
+      );
+      const watcher = vscode.workspace.createFileSystemWatcher(
+        new vscode.RelativePattern(vscode.Uri.file(claudeProjects), '**/*.jsonl')
       );
       const schedule = (): void => {
         if (this.view?.visible) void this.refresh(false);

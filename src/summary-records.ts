@@ -17,6 +17,8 @@ import {
 const SOURCE_LABELS = Object.freeze<Record<string, string>>({
   app: 'Antigravity',
   cli: 'agy CLI',
+  codex: 'Codex',
+  'claude-code': 'Claude Code',
   t3: 'T3 Code',
   orca: 'Orca ACP',
   acp: 'External ACP'

@@ -20,6 +20,12 @@ export interface UsageSnapshotSuccess {
   workspaceCount: number;
   totalRecords: number;
   unattributedRecords: number;
+  providerWarnings?: string[];
+  providerFailures?: Array<{
+    providerId: string;
+    label: string;
+    message: string;
+  }>;
 }
 
 export interface UsageSnapshotFailure {

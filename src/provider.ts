@@ -2,6 +2,8 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { UsageSnapshot } from './shared/types';
 import { AntigravityProvider } from './providers/antigravity';
+import { ClaudeCodeProvider } from './providers/claude-code';
+import { CodexProvider } from './providers/codex';
 import { ProviderRegistry } from './providers/registry';
 import { summarizeRecords } from './summary-records';
 import type { UsageScopeMode } from './workspace/scope';
@@ -9,7 +11,11 @@ import { filterUsageRecordsByScope } from './workspace/scope';
 
 export interface ReadUsageSnapshotOptions {
   dataDirectory?: string;
+  codexDataDirectory?: string;
+  claudeDataDirectory?: string;
   includeCli?: boolean;
+  includeCodex?: boolean;
+  includeClaude?: boolean;
   force?: boolean;
   workspaceFolders?: readonly string[];
   scope?: UsageScopeMode;
@@ -26,23 +32,55 @@ export function resolveDataDirectory(configuredPath = ''): string {
   return join(homedir(), '.gemini', 'antigravity');
 }
 
+export function resolveCodexDataDirectory(configuredPath = ''): string {
+  const configured = typeof configuredPath === 'string' ? configuredPath.trim() : '';
+  if (configured) return resolve(configured);
+
+  const environmentPath = process.env.CODEX_HOME;
+  if (environmentPath) return resolve(environmentPath);
+
+  return join(homedir(), '.codex');
+}
+
+export function resolveClaudeDataDirectory(configuredPath = ''): string {
+  const configured = typeof configuredPath === 'string' ? configuredPath.trim() : '';
+  if (configured) return resolve(configured);
+
+  const environmentPath = process.env.CLAUDE_CONFIG_DIR;
+  if (environmentPath) return resolve(environmentPath);
+
+  return join(homedir(), '.claude');
+}
+
 export async function readUsageSnapshot(
   options: ReadUsageSnapshotOptions = {}
 ): Promise<UsageSnapshot> {
   const {
     dataDirectory,
+    codexDataDirectory,
+    claudeDataDirectory,
     includeCli = true,
+    includeCodex = true,
+    includeClaude = true,
     force = false,
     workspaceFolders = [],
     scope = 'current',
     signal
   } = options;
   const dataDir = resolveDataDirectory(dataDirectory);
+  const codexDataDir = resolveCodexDataDirectory(codexDataDirectory);
+  const claudeDataDir = resolveClaudeDataDirectory(claudeDataDirectory);
   const registry = new ProviderRegistry();
   registry.register(new AntigravityProvider({
     dataDirectory: dataDir,
     includeCli
   }));
+  if (includeCodex) {
+    registry.register(new CodexProvider({ dataDirectory: codexDataDir }));
+  }
+  if (includeClaude) {
+    registry.register(new ClaudeCodeProvider({ dataDirectory: claudeDataDir }));
+  }
   const scan = await registry.scan({
     workspaceFolders,
     timeRange: {
@@ -54,21 +92,24 @@ export async function readUsageSnapshot(
     env: process.env,
     ...(signal ? { signal } : {})
   });
-  const result = scan.results[0];
+  const successfulResults = scan.results.filter(result => result.ok);
+  const failedResults = scan.results.filter(result => !result.ok);
 
-  if (!result?.ok) {
+  if (successfulResults.length === 0 && failedResults.length > 0) {
+    const firstFailure = failedResults[0];
     return {
       ok: false,
-      code: result?.code === 'DATA_DIRECTORY_NOT_FOUND'
+      code: firstFailure.code === 'DATA_DIRECTORY_NOT_FOUND'
         ? 'DATA_DIRECTORY_NOT_FOUND'
         : 'SCAN_FAILED',
-      message: result?.error || 'Usage scan failed.',
+      message: firstFailure.error || 'Usage scan failed.',
       dataDir,
       durationMs: scan.durationMs
     };
   }
 
-  const scoped = filterUsageRecordsByScope(scan.records, {
+  const records = successfulResults.flatMap(result => [...result.records]);
+  const scoped = filterUsageRecordsByScope(records, {
     mode: scope,
     workspaceFolders: workspaceFolders.map(folder => ({ path: folder }))
   });
@@ -81,6 +122,14 @@ export async function readUsageSnapshot(
     scope: scoped.mode,
     workspaceCount: scoped.workspaceCount,
     totalRecords: scoped.totalRecords,
-    unattributedRecords: scoped.unattributedRecords
+    unattributedRecords: scoped.unattributedRecords,
+    providerWarnings: successfulResults.flatMap(result =>
+      result.warning ? [result.warning] : []
+    ),
+    providerFailures: failedResults.map(result => ({
+      providerId: result.providerId,
+      label: result.label,
+      message: result.error
+    }))
   };
 }

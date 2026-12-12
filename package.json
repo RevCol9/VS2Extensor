@@ -100,6 +100,28 @@
           "scope": "resource",
           "description": "Limit usage to the current workspace or show all local usage."
         },
+        "extensor.codexDataDir": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Codex data directory. Leave empty to use CODEX_HOME or ~/.codex."
+        },
+        "extensor.includeCodex": {
+          "type": "boolean",
+          "default": true,
+          "description": "Include local Codex session usage records."
+        },
+        "extensor.claudeDataDir": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Claude Code data directory. Leave empty to use CLAUDE_CONFIG_DIR or ~/.claude."
+        },
+        "extensor.includeClaude": {
+          "type": "boolean",
+          "default": true,
+          "description": "Include local Claude Code project session usage records."
+        },
         "extensor.includeCli": {
           "type": "boolean",
           "default": true,

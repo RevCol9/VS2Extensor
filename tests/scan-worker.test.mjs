@@ -23,6 +23,8 @@ test('runs a scan through the built worker', {
     const snapshot = await client.scan({
       dataDirectory,
       includeCli: false,
+      includeCodex: false,
+      includeClaude: false,
       force: true,
       scope: 'all',
       workspaceFolders: []
@@ -44,6 +46,8 @@ test('times out a worker that never responds', async () => {
     const snapshot = await client.scan({
       dataDirectory: 'D:\\data',
       includeCli: false,
+      includeCodex: false,
+      includeClaude: false,
       force: true,
       scope: 'all',
       workspaceFolders: []
