@@ -14,6 +14,19 @@ export interface ProviderContext {
   signal?: AbortSignal;
 }
 
+export interface ProviderSuccessPayload {
+  ok: true;
+  records: readonly UsageRecord[];
+  warning?: string;
+}
+
+export interface ProviderFailurePayload {
+  ok: false;
+  error: string;
+}
+
+export type ProviderPayload = ProviderSuccessPayload | ProviderFailurePayload;
+
 interface ProviderResultBase {
   providerId: string;
   label: string;
@@ -23,7 +36,7 @@ interface ProviderResultBase {
 
 export interface ProviderSuccess extends ProviderResultBase {
   ok: true;
-  records: UsageRecord[];
+  records: readonly UsageRecord[];
   warning?: string;
 }
 
@@ -36,5 +49,15 @@ export type ProviderResult = ProviderSuccess | ProviderFailure;
 
 export interface UsageProvider {
   readonly descriptor: ProviderDescriptor;
-  scan(context: ProviderContext): Promise<ProviderResult>;
+  scan(context: ProviderContext): Promise<ProviderPayload>;
+}
+
+export interface ProviderScanResult {
+  ok: boolean;
+  startedAtMs: number;
+  durationMs: number;
+  successCount: number;
+  failureCount: number;
+  results: ProviderResult[];
+  records: UsageRecord[];
 }
