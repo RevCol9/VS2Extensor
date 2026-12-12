@@ -6,7 +6,15 @@ import type {
   RequestStatus,
   SourceSummary,
   UsageSummary
-} from './shared/types';
+} from './model/usage';
+import {
+  asRecord,
+  asText,
+  calculateCacheHitRate,
+  calculateErrorRate,
+  nonNegativeNumber,
+  sumTokens
+} from './model/usage';
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -18,25 +26,12 @@ const SOURCE_LABELS = Object.freeze<Record<string, string>>({
   acp: 'External ACP'
 });
 
-function asRecord(value: unknown): UnknownRecord | undefined {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? value as UnknownRecord
-    : undefined;
-}
-
-function asText(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function safeNumber(value: unknown): number {
-  const number = Number(value);
-  return Number.isFinite(number) && number > 0 ? number : 0;
-}
-
 function requestTokens(request: UnknownRecord): number {
-  return safeNumber(request.inputTokens) +
-    safeNumber(request.cacheReadTokens) +
-    safeNumber(request.outputTokens);
+  return sumTokens(
+    request.inputTokens,
+    request.cacheReadTokens,
+    request.outputTokens
+  );
 }
 
 function sourceLabel(source: unknown): string {
@@ -102,13 +97,13 @@ export function summarizeDashboard(
 
   for (const request of requests) {
     const tokens = requestTokens(request);
-    const input = safeNumber(request.inputTokens);
-    const cache = safeNumber(request.cacheReadTokens);
-    const output = safeNumber(request.outputTokens);
+    const input = nonNegativeNumber(request.inputTokens);
+    const cache = nonNegativeNumber(request.cacheReadTokens);
+    const output = nonNegativeNumber(request.outputTokens);
     const source = asText(request.source) || 'app';
     const model = asText(request.model) || 'Unknown model';
     const project = resolveProject(request);
-    const timestampMs = safeNumber(request.timestampMs);
+    const timestampMs = nonNegativeNumber(request.timestampMs);
     inputTokens += input;
     cacheReadTokens += cache;
     outputTokens += output;
@@ -149,12 +144,12 @@ export function summarizeDashboard(
 
   const recent: RecentRequestSummary[] = requests
     .slice()
-    .sort((a, b) => safeNumber(b.timestampMs) - safeNumber(a.timestampMs))
+    .sort((a, b) => nonNegativeNumber(b.timestampMs) - nonNegativeNumber(a.timestampMs))
     .slice(0, recentLimit)
     .map(request => {
       const status: RequestStatus = isError(request) ? 'error' : 'ok';
       return {
-        timestampMs: safeNumber(request.timestampMs),
+        timestampMs: nonNegativeNumber(request.timestampMs),
         model: asText(request.model) || 'Unknown model',
         source: sourceLabel(request.source || 'app'),
         project: resolveProject(request),
@@ -164,19 +159,18 @@ export function summarizeDashboard(
     });
 
   const totalTokens = inputTokens + cacheReadTokens + outputTokens;
-  const cacheEligibleTokens = inputTokens + cacheReadTokens;
 
   return {
     generatedAt: now,
-    updatedAtMs: safeNumber(dashboardRecord?.updatedAtMs),
+    updatedAtMs: nonNegativeNumber(dashboardRecord?.updatedAtMs),
     totalRequests: requests.length,
     totalErrors: errorCount,
     inputTokens,
     cacheReadTokens,
     outputTokens,
     totalTokens,
-    cacheHitRate: cacheEligibleTokens > 0 ? cacheReadTokens / cacheEligibleTokens : 0,
-    errorRate: requests.length > 0 ? errorCount / requests.length : 0,
+    cacheHitRate: calculateCacheHitRate(inputTokens, cacheReadTokens),
+    errorRate: calculateErrorRate(errorCount, requests.length),
     sources: [...sources.values()].sort(
       (a, b) => b.tokens - a.tokens || a.label.localeCompare(b.label)
     ),

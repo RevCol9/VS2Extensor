@@ -7,3 +7,4 @@ dist/
 Thumbs.db
 *.log
 .vscode-test/
+docs/
