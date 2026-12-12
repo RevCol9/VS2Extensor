@@ -115,9 +115,22 @@ class UsageViewProvider implements vscode.Disposable {
     }
 
     if (snapshot.ok) {
-      this.status.text = `$(graph) ${compact(snapshot.data.totalRequests)} req / ` +
+      const providerIssue = snapshot.providers.find(
+        provider => provider.status !== 'ok'
+      );
+      const statusIcon = providerIssue?.status === 'error'
+        ? '$(error)'
+        : providerIssue
+          ? '$(warning)'
+          : '$(graph)';
+      this.status.text = `${statusIcon} ${compact(snapshot.data.totalRequests)} req / ` +
         `${compact(snapshot.data.totalTokens)} tok`;
-      this.status.tooltip = `Extensor: ${snapshot.dataDir} (${snapshot.scope})`;
+      this.status.tooltip = [
+        `Extensor: ${snapshot.dataDir} (${snapshot.scope})`,
+        ...snapshot.providers.map(provider =>
+          `${provider.label}: ${provider.status}${provider.message ? ` - ${provider.message}` : ''}`
+        )
+      ].join('\n');
     } else {
       this.status.text = '$(graph) Extensor: no data';
       this.status.tooltip = snapshot.message;

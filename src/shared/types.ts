@@ -11,6 +11,17 @@ export type {
   UsageSummary
 } from '../model/usage';
 
+export type ProviderHealthStatus = 'ok' | 'warning' | 'error';
+
+export interface ProviderHealthSummary {
+  providerId: string;
+  label: string;
+  status: ProviderHealthStatus;
+  message?: string;
+  recordCount: number;
+  durationMs: number;
+}
+
 export interface UsageSnapshotSuccess {
   ok: true;
   dataDir: string;
@@ -20,6 +31,7 @@ export interface UsageSnapshotSuccess {
   workspaceCount: number;
   totalRecords: number;
   unattributedRecords: number;
+  providers: ProviderHealthSummary[];
   providerWarnings?: string[];
   providerFailures?: Array<{
     providerId: string;

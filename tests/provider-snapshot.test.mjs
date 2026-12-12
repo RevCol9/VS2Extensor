@@ -57,6 +57,11 @@ test('returns Codex usage when the Antigravity provider is unavailable', async (
     assert.equal(snapshot.data.sources[0].label, 'Codex');
     assert.equal(snapshot.providerFailures?.length, 1);
     assert.equal(snapshot.providerFailures?.[0].providerId, 'antigravity');
+    assert.equal(snapshot.providers.length, 2);
+    assert.deepEqual(
+      snapshot.providers.map(provider => [provider.providerId, provider.status]),
+      [['antigravity', 'error'], ['codex', 'ok']]
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -110,6 +115,11 @@ test('returns Claude Code usage when other providers are unavailable', async () 
     assert.equal(snapshot.data.sources[0].label, 'Claude Code');
     assert.equal(snapshot.providerFailures?.length, 1);
     assert.equal(snapshot.providerFailures?.[0].providerId, 'antigravity');
+    assert.equal(snapshot.providers.length, 2);
+    assert.deepEqual(
+      snapshot.providers.map(provider => [provider.providerId, provider.status]),
+      [['antigravity', 'error'], ['claude-code', 'ok']]
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

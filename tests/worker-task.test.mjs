@@ -29,6 +29,7 @@ test('wraps a snapshot scan in the worker response protocol', async () => {
     workspaceCount: 1,
     totalRecords: 0,
     unattributedRecords: 0,
+    providers: [],
     data: {
       generatedAt: 1,
       updatedAtMs: 0,

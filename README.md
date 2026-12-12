@@ -12,6 +12,7 @@ The first release focuses on inspecting usage data. It does not inject code into
 - Model, project, and recent-request summaries
 - Manual refresh and configurable auto-refresh
 - Worker Thread scanning keeps the extension host responsive
+- Per-provider health and partial-failure visibility
 - Local-only data processing
 
 ## Requirements

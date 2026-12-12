@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { AntigravityProvider } from '../src/providers/antigravity';
 import { ClaudeCodeProvider } from '../src/providers/claude-code';
 import { CodexProvider } from '../src/providers/codex';
+import { readUsageSnapshot } from '../src/provider';
 import { asRecord, nonNegativeNumber } from '../src/model/usage';
 import { summarizeRecords } from '../src/summary-records';
 import { filterUsageRecordsByScope } from '../src/workspace/scope';
@@ -166,6 +167,18 @@ const claudeResult = await new ClaudeCodeProvider({
 });
 if (!claudeResult.ok) throw new Error(claudeResult.error);
 const claudeSummary = summarizeRecords(claudeResult.records);
+const snapshotStartedAt = Date.now();
+const combinedSnapshot = await readUsageSnapshot({
+  dataDirectory,
+  codexDataDirectory,
+  claudeDataDirectory,
+  includeCli: true,
+  includeCodex: true,
+  includeClaude: true,
+  scope: 'all',
+  workspaceFolders: []
+});
+if (!combinedSnapshot.ok) throw new Error(combinedSnapshot.message);
 
 console.log(JSON.stringify({
   dataDirectory,
@@ -202,5 +215,11 @@ console.log(JSON.stringify({
     tokens: claudeSummary.totalTokens,
     models: claudeSummary.models.slice(0, 5),
     warning: claudeResult.warning || null
+  },
+  snapshot: {
+    durationMs: Date.now() - snapshotStartedAt,
+    requests: combinedSnapshot.data.totalRequests,
+    tokens: combinedSnapshot.data.totalTokens,
+    providers: combinedSnapshot.providers
   }
 }));

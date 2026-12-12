@@ -109,6 +109,18 @@ export async function readUsageSnapshot(
   }
 
   const records = successfulResults.flatMap(result => [...result.records]);
+  const providers = scan.results.map(result => ({
+    providerId: result.providerId,
+    label: result.label,
+    status: result.ok
+      ? result.warning ? 'warning' as const : 'ok' as const
+      : 'error' as const,
+    ...(result.ok
+      ? result.warning ? { message: result.warning } : {}
+      : { message: result.error }),
+    recordCount: result.ok ? result.records.length : 0,
+    durationMs: result.durationMs
+  }));
   const scoped = filterUsageRecordsByScope(records, {
     mode: scope,
     workspaceFolders: workspaceFolders.map(folder => ({ path: folder }))
@@ -123,6 +135,7 @@ export async function readUsageSnapshot(
     workspaceCount: scoped.workspaceCount,
     totalRecords: scoped.totalRecords,
     unattributedRecords: scoped.unattributedRecords,
+    providers,
     providerWarnings: successfulResults.flatMap(result =>
       result.warning ? [result.warning] : []
     ),
