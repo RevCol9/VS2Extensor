@@ -24,7 +24,12 @@ export interface UsageSnapshotSuccess {
 
 export interface UsageSnapshotFailure {
   ok: false;
-  code: 'DATA_DIRECTORY_NOT_FOUND' | 'SCAN_FAILED';
+  code:
+    | 'DATA_DIRECTORY_NOT_FOUND'
+    | 'SCAN_FAILED'
+    | 'WORKER_FAILED'
+    | 'WORKER_TIMEOUT'
+    | 'WORKER_CANCELLED';
   message: string;
   dataDir: string;
   durationMs: number;

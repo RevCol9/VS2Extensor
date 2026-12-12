@@ -120,7 +120,7 @@
     "watch": "node scripts/build.mjs --watch",
     "test": "tsx --test tests/*.test.mjs",
     "typecheck": "tsc --noEmit",
-    "check": "node --check dist/extension.cjs",
+    "check": "node --check dist/extension.cjs && node --check dist/scan-worker.cjs",
     "verify:real": "tsx scripts/verify-real-usage.mjs",
     "package": "npx @vscode/vsce package"
   },

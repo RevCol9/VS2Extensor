@@ -1,19 +1,22 @@
 import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { readUsageSnapshot, resolveDataDirectory } from './provider';
+import { resolveDataDirectory } from './provider';
 import type {
   ExtensionToWebviewMessage,
   WebviewMessage
 } from './shared/types';
+import { ScanWorkerClient } from './worker/client';
+import { RefreshQueue } from './worker/refresh-queue';
 import { getWebviewHtml } from './webview.mjs';
 
 const VIEW_ID = 'extensor.overview';
 
 class UsageViewProvider implements vscode.Disposable {
   private readonly status: vscode.StatusBarItem;
+  private readonly scanWorker: ScanWorkerClient;
+  private readonly refreshQueue = new RefreshQueue<boolean>();
   private view: vscode.WebviewView | undefined;
-  private refreshing = false;
   private timer: ReturnType<typeof setInterval> | undefined;
   private watchers: vscode.FileSystemWatcher[] = [];
   private viewDisposables: vscode.Disposable[] = [];
@@ -24,6 +27,9 @@ class UsageViewProvider implements vscode.Disposable {
     this.status.name = 'Extensor';
     this.status.text = '$(graph) Extensor';
     this.status.show();
+    this.scanWorker = new ScanWorkerClient(
+      vscode.Uri.joinPath(context.extensionUri, 'dist', 'scan-worker.cjs').fsPath
+    );
     this.configureRefreshTimer();
     this.configureWatchers();
   }
@@ -32,6 +38,7 @@ class UsageViewProvider implements vscode.Disposable {
     if (this.timer) clearInterval(this.timer);
     for (const watcher of this.watchers) watcher.dispose();
     for (const disposable of this.viewDisposables) disposable.dispose();
+    this.scanWorker.dispose();
     this.status.dispose();
   }
 
@@ -71,42 +78,41 @@ class UsageViewProvider implements vscode.Disposable {
   }
 
   async refresh(force = false): Promise<void> {
-    if (this.refreshing) return;
-    this.refreshing = true;
+    await this.refreshQueue.request(
+      force,
+      nextForce => this.performRefresh(nextForce)
+    );
+  }
 
-    try {
-      if (this.view?.visible) {
-        const message: ExtensionToWebviewMessage = { type: 'loading', force };
-        void this.view.webview.postMessage(message);
-      }
+  private async performRefresh(force: boolean): Promise<void> {
+    if (this.view?.visible) {
+      const message: ExtensionToWebviewMessage = { type: 'loading', force };
+      void this.view.webview.postMessage(message);
+    }
 
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
-      const config = this.config();
-      const snapshot = await readUsageSnapshot({
-        dataDirectory: config.get<string>('antigravityDataDir', ''),
-        includeCli: config.get<boolean>('includeCli', true),
-        force,
-        scope: config.get<'current' | 'all'>('usageScope', 'current'),
-        workspaceFolders: vscode.workspace.workspaceFolders?.map(
-          folder => folder.uri.fsPath
-        ) ?? []
-      });
+    const config = this.config();
+    const snapshot = await this.scanWorker.scan({
+      dataDirectory: config.get<string>('antigravityDataDir', ''),
+      includeCli: config.get<boolean>('includeCli', true),
+      force,
+      scope: config.get<'current' | 'all'>('usageScope', 'current'),
+      workspaceFolders: vscode.workspace.workspaceFolders?.map(
+        folder => folder.uri.fsPath
+      ) ?? []
+    });
 
-      if (this.view) {
-        const message = { type: 'snapshot', ...snapshot } as ExtensionToWebviewMessage;
-        void this.view.webview.postMessage(message);
-      }
+    if (this.view) {
+      const message = { type: 'snapshot', ...snapshot } as ExtensionToWebviewMessage;
+      void this.view.webview.postMessage(message);
+    }
 
-      if (snapshot.ok) {
-        this.status.text = `$(graph) ${compact(snapshot.data.totalRequests)} req / ` +
-          `${compact(snapshot.data.totalTokens)} tok`;
-        this.status.tooltip = `Extensor: ${snapshot.dataDir} (${snapshot.scope})`;
-      } else {
-        this.status.text = '$(graph) Extensor: no data';
-        this.status.tooltip = snapshot.message;
-      }
-    } finally {
-      this.refreshing = false;
+    if (snapshot.ok) {
+      this.status.text = `$(graph) ${compact(snapshot.data.totalRequests)} req / ` +
+        `${compact(snapshot.data.totalTokens)} tok`;
+      this.status.tooltip = `Extensor: ${snapshot.dataDir} (${snapshot.scope})`;
+    } else {
+      this.status.text = '$(graph) Extensor: no data';
+      this.status.tooltip = snapshot.message;
     }
   }
 

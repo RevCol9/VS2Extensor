@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ScanWorkerClient } from '../src/worker/client';
+
+const workerPath = join(process.cwd(), 'dist', 'scan-worker.cjs');
+const hangingWorkerPath = fileURLToPath(
+  new URL('./fixtures/hanging-worker.cjs', import.meta.url)
+);
+
+test('runs a scan through the built worker', {
+  skip: !existsSync(workerPath)
+}, async () => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), 'extensor-worker-'));
+  await mkdir(join(dataDirectory, 'conversations'));
+  const client = new ScanWorkerClient(workerPath);
+
+  try {
+    const snapshot = await client.scan({
+      dataDirectory,
+      includeCli: false,
+      force: true,
+      scope: 'all',
+      workspaceFolders: []
+    }, 10_000);
+
+    if (!snapshot.ok) assert.fail(snapshot.message);
+    assert.equal(snapshot.data.totalRequests, 0);
+    assert.equal(snapshot.scope, 'all');
+  } finally {
+    client.dispose();
+    await rm(dataDirectory, { recursive: true, force: true });
+  }
+});
+
+test('times out a worker that never responds', async () => {
+  const client = new ScanWorkerClient(hangingWorkerPath);
+
+  try {
+    const snapshot = await client.scan({
+      dataDirectory: 'D:\\data',
+      includeCli: false,
+      force: true,
+      scope: 'all',
+      workspaceFolders: []
+    }, 50);
+
+    if (snapshot.ok) assert.fail('worker should time out');
+    assert.equal(snapshot.code, 'WORKER_TIMEOUT');
+  } finally {
+    client.dispose();
+  }
+});

@@ -11,6 +11,7 @@ The first release focuses on inspecting usage data. It does not inject code into
 - Daily activity chart
 - Model, project, and recent-request summaries
 - Manual refresh and configurable auto-refresh
+- Worker Thread scanning keeps the extension host responsive
 - Local-only data processing
 
 ## Requirements

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { AntigravityProvider } from '../src/providers/antigravity';
 import { asRecord, nonNegativeNumber } from '../src/model/usage';
 import { summarizeRecords } from '../src/summary-records';
 import { filterUsageRecordsByScope } from '../src/workspace/scope';
+import { ScanWorkerClient } from '../src/worker/client';
 import { usageDashboard } from '../vendor/agy-core/analytics.mjs';
 
 const dataDirectory = resolve(
@@ -88,6 +90,37 @@ for (const record of result.records) {
 }
 
 assert.deepEqual(actual, expected);
+const workerPath = join(process.cwd(), 'dist', 'scan-worker.cjs');
+/** @type {{ available: boolean; requests?: number; tokens?: number }} */
+let workerResult = { available: false };
+if (existsSync(workerPath)) {
+  const client = new ScanWorkerClient(workerPath);
+  try {
+    const snapshot = await client.scan({
+      dataDirectory,
+      includeCli: true,
+      force: false,
+      scope: 'all',
+      workspaceFolders: []
+    });
+    if (!snapshot.ok) throw new Error(snapshot.message);
+    assert.deepEqual({
+      requests: snapshot.data.totalRequests,
+      input: snapshot.data.inputTokens,
+      cache: snapshot.data.cacheReadTokens,
+      output: snapshot.data.outputTokens,
+      errors: snapshot.data.totalErrors
+    }, actual);
+    workerResult = {
+      available: true,
+      requests: snapshot.data.totalRequests,
+      tokens: snapshot.data.totalTokens
+    };
+  } finally {
+    client.dispose();
+  }
+}
+
 console.log(JSON.stringify({
   dataDirectory,
   all: { actual, expected },
@@ -104,5 +137,6 @@ console.log(JSON.stringify({
     withProjectName: [...projectNames.values()].reduce((sum, count) => sum + count, 0),
     projectPaths: [...projectPaths.entries()].slice(0, 10),
     projectNames: [...projectNames.entries()].slice(0, 10)
-  }
+  },
+  worker: workerResult
 }));

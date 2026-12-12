@@ -158,6 +158,7 @@ export function getWebviewHtml(nonce) {
     function setLoading(isLoading) {
       refresh.disabled = isLoading;
       if (!isLoading) return;
+      if (lastPayload) return;
       content.replaceChildren();
       const loading = element('div', 'loading');
       loading.append(element('span', 'spinner'), element('span', undefined, 'Scanning local usage...'));
