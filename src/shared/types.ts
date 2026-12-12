@@ -58,7 +58,8 @@ export type UsageSnapshot = UsageSnapshotSuccess | UsageSnapshotFailure;
 export type WebviewMessage =
   | { type: 'ready' }
   | { type: 'refresh' }
-  | { type: 'openSettings' };
+  | { type: 'openSettings' }
+  | { type: 'setScope'; scope: UsageScopeMode };
 
 export interface LoadingMessage {
   type: 'loading';

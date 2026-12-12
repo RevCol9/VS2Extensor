@@ -8,6 +8,7 @@ The first release focuses on inspecting usage data. It does not inject code into
 
 - Request, token, cache, and error totals
 - Usage split by Antigravity desktop, `agy` CLI, Codex, and Claude Code
+- Current workspace filtering with per-Agent token distribution
 - Daily activity chart
 - Model, project, and recent-request summaries
 - Manual refresh and configurable auto-refresh

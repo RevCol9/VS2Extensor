@@ -179,6 +179,18 @@ const combinedSnapshot = await readUsageSnapshot({
   workspaceFolders: []
 });
 if (!combinedSnapshot.ok) throw new Error(combinedSnapshot.message);
+const currentSnapshotStartedAt = Date.now();
+const currentSnapshot = await readUsageSnapshot({
+  dataDirectory,
+  codexDataDirectory,
+  claudeDataDirectory,
+  includeCli: true,
+  includeCodex: true,
+  includeClaude: true,
+  scope: 'current',
+  workspaceFolders: [process.cwd()]
+});
+if (!currentSnapshot.ok) throw new Error(currentSnapshot.message);
 
 console.log(JSON.stringify({
   dataDirectory,
@@ -221,5 +233,15 @@ console.log(JSON.stringify({
     requests: combinedSnapshot.data.totalRequests,
     tokens: combinedSnapshot.data.totalTokens,
     providers: combinedSnapshot.providers
+  },
+  currentSnapshot: {
+    durationMs: Date.now() - currentSnapshotStartedAt,
+    workspacePath: process.cwd(),
+    scope: currentSnapshot.scope,
+    workspaceCount: currentSnapshot.workspaceCount,
+    unattributedRecords: currentSnapshot.unattributedRecords,
+    requests: currentSnapshot.data.totalRequests,
+    tokens: currentSnapshot.data.totalTokens,
+    agents: currentSnapshot.data.sources
   }
 }));

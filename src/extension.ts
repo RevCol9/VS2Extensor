@@ -64,6 +64,8 @@ class UsageViewProvider implements vscode.Disposable {
             'workbench.action.openSettings',
             '@ext:revcol.extensor'
           );
+        } else if (message?.type === 'setScope') {
+          void this.setScope(message.scope);
         }
       }),
       view.onDidChangeVisibility(() => {
@@ -79,6 +81,14 @@ class UsageViewProvider implements vscode.Disposable {
 
   private config(): vscode.WorkspaceConfiguration {
     return vscode.workspace.getConfiguration('extensor');
+  }
+
+  private async setScope(scope: 'current' | 'all'): Promise<void> {
+    const target = vscode.workspace.workspaceFolders?.length
+      ? vscode.ConfigurationTarget.Workspace
+      : vscode.ConfigurationTarget.Global;
+    await this.config().update('usageScope', scope, target);
+    await this.refresh(false);
   }
 
   async refresh(force = false): Promise<void> {

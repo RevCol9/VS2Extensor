@@ -44,6 +44,25 @@ export function getWebviewHtml(nonce) {
     .icon-button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
     .icon-button[disabled] { opacity: .5; cursor: default; }
     .icon-button svg { width: 16px; height: 16px; }
+    .scope-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; min-width: 0; }
+    .segmented { display: inline-flex; min-width: 0; border: 1px solid var(--vscode-widget-border); border-radius: 5px; overflow: hidden; }
+    .scope-button {
+      min-width: 72px;
+      height: 26px;
+      padding: 0 9px;
+      border: 0;
+      border-right: 1px solid var(--vscode-widget-border);
+      color: var(--vscode-foreground);
+      background: transparent;
+      font-size: 10px;
+      cursor: pointer;
+    }
+    .scope-button:last-child { border-right: 0; }
+    .scope-button:hover { background: var(--vscode-toolbar-hoverBackground); }
+    .scope-button[aria-pressed="true"] { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+    .scope-button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+    .scope-button[disabled] { opacity: .5; cursor: default; }
+    .scope-meta { min-width: 0; color: var(--vscode-descriptionForeground); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .content { display: grid; gap: 12px; }
     .metric-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     .metric {
@@ -87,13 +106,29 @@ export function getWebviewHtml(nonce) {
     .provider-state { color: var(--vscode-descriptionForeground); font-size: 10px; white-space: nowrap; }
     .provider-row.warning .provider-state { color: var(--vscode-editorWarning-foreground); }
     .provider-row.error .provider-state { color: var(--vscode-errorForeground); }
-    .source-list { display: flex; flex-wrap: wrap; gap: 6px; padding: 9px 10px; }
-    .source-chip { display: inline-flex; align-items: center; gap: 5px; min-width: 0; padding: 3px 7px; border-radius: 999px; color: var(--vscode-foreground); background: var(--vscode-badge-background); font-size: 10px; }
+    .agent-list { display: grid; }
+    .agent-row { min-width: 0; padding: 8px 10px; border-bottom: 1px solid var(--vscode-widget-border); }
+    .agent-row:last-child { border-bottom: 0; }
+    .agent-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; min-width: 0; }
+    .agent-name-wrap { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .agent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; }
+    .agent-share { color: var(--vscode-descriptionForeground); font-size: 10px; font-variant-numeric: tabular-nums; }
+    .agent-track { height: 4px; margin-top: 6px; overflow: hidden; border-radius: 2px; background: var(--vscode-progressBar-background); opacity: .55; }
+    .agent-fill { height: 100%; min-width: 2px; border-radius: 2px; background: var(--vscode-charts-blue); }
+    .agent-detail { margin-top: 4px; color: var(--vscode-descriptionForeground); font-size: 10px; font-variant-numeric: tabular-nums; }
     .source-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--vscode-charts-blue); flex: 0 0 auto; }
     .source-dot.cli { background: var(--vscode-charts-green); }
+    .source-dot.codex { background: var(--vscode-charts-yellow); }
+    .source-dot.claude-code { background: var(--vscode-charts-orange); }
     .source-dot.t3 { background: var(--vscode-charts-yellow); }
     .source-dot.orca { background: var(--vscode-charts-orange); }
     .source-dot.acp { background: var(--vscode-charts-purple); }
+    .agent-fill.cli { background: var(--vscode-charts-green); }
+    .agent-fill.codex { background: var(--vscode-charts-yellow); }
+    .agent-fill.claude-code { background: var(--vscode-charts-orange); }
+    .agent-fill.t3 { background: var(--vscode-charts-yellow); }
+    .agent-fill.orca { background: var(--vscode-charts-orange); }
+    .agent-fill.acp { background: var(--vscode-charts-purple); }
     .chart { display: flex; align-items: flex-end; gap: 3px; height: 72px; padding: 10px; }
     .bar-wrap { display: flex; flex: 1 1 0; min-width: 2px; height: 100%; align-items: flex-end; }
     .bar { width: 100%; min-height: 3px; border-radius: 2px 2px 0 0; background: var(--vscode-charts-blue); opacity: .82; }
@@ -133,6 +168,13 @@ export function getWebviewHtml(nonce) {
       </button>
     </div>
   </header>
+  <div class="scope-bar">
+    <div class="segmented" role="group" aria-label="Usage scope">
+      <button class="scope-button" type="button" data-scope="current" aria-pressed="false">Workspace</button>
+      <button class="scope-button" type="button" data-scope="all" aria-pressed="false">All</button>
+    </div>
+    <span id="scope-meta" class="scope-meta"></span>
+  </div>
   <main id="content" class="content">
     <div class="loading"><span class="spinner"></span><span>Scanning local usage...</span></div>
   </main>
@@ -142,10 +184,17 @@ export function getWebviewHtml(nonce) {
     const content = document.getElementById('content');
     const footer = document.getElementById('footer');
     const refresh = document.getElementById('refresh');
+    const scopeMeta = document.getElementById('scope-meta');
+    const scopeButtons = Array.from(document.querySelectorAll('.scope-button'));
     let lastPayload = null;
 
     document.getElementById('settings').addEventListener('click', () => vscode.postMessage({ type: 'openSettings' }));
     refresh.addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
+    for (const button of scopeButtons) {
+      button.addEventListener('click', () => {
+        vscode.postMessage({ type: 'setScope', scope: button.dataset.scope });
+      });
+    }
 
     function element(tag, className, text) {
       const node = document.createElement(tag);
@@ -203,15 +252,47 @@ export function getWebviewHtml(nonce) {
       return root;
     }
 
-    function renderSources(sources) {
-      const root = section('Sources', sources.reduce((sum, item) => sum + item.requests, 0) + ' requests');
-      const list = element('div', 'source-list');
+    function renderScope(payload) {
+      for (const button of scopeButtons) {
+        const selected = button.dataset.scope === payload.scope;
+        button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+        if (button.dataset.scope === 'current') button.disabled = payload.workspaceCount === 0;
+      }
+      scopeMeta.textContent = payload.scope === 'current'
+        ? payload.workspaceCount + (payload.workspaceCount === 1 ? ' workspace' : ' workspaces')
+        : payload.totalRecords + ' records';
+      scopeMeta.title = payload.unattributedRecords > 0
+        ? payload.unattributedRecords + ' unattributed records'
+        : '';
+    }
+
+    function renderAgents(sources, totalTokens) {
+      const root = section('Agents', sources.length + ' active');
+      const list = element('div', 'agent-list');
       if (!sources.length) list.append(element('span', 'section-note', 'No usage recorded'));
       for (const source of sources) {
-        const chip = element('span', 'source-chip');
+        const total = Math.max(1, Number(totalTokens) || 0);
+        const share = Math.max(0, Math.min(1, source.tokens / total));
+        const row = element('div', 'agent-row');
+        const head = element('div', 'agent-head');
+        const nameWrap = element('div', 'agent-name-wrap');
         const dot = element('span', 'source-dot ' + source.id);
-        chip.append(dot, element('span', undefined, source.label + ' / ' + compactNumber(source.tokens)));
-        list.append(chip);
+        nameWrap.append(dot, element('span', 'agent-name', source.label));
+        head.append(nameWrap, element('span', 'agent-share', formatPercent(share)));
+        const track = element('div', 'agent-track');
+        const fill = element('div', 'agent-fill ' + source.id);
+        fill.style.width = Math.max(2, Math.round(share * 100)) + '%';
+        track.append(fill);
+        row.append(
+          head,
+          track,
+          element(
+            'div',
+            'agent-detail',
+            compactNumber(source.tokens) + ' tokens / ' + source.requests + ' requests'
+          )
+        );
+        list.append(row);
       }
       root.append(list);
       return root;
@@ -299,6 +380,7 @@ export function getWebviewHtml(nonce) {
 
     function renderData(payload) {
       const data = payload.data;
+      renderScope(payload);
       const grid = element('div', 'metric-grid');
       grid.append(
         metric('Requests', compactNumber(data.totalRequests), data.totalErrors + ' errors'),
@@ -309,7 +391,7 @@ export function getWebviewHtml(nonce) {
       content.replaceChildren(
         grid,
         renderProviderHealth(payload.providers || []),
-        renderSources(data.sources),
+        renderAgents(data.sources, data.totalTokens),
         renderActivity(data.days)
       );
 
