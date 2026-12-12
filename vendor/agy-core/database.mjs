@@ -83,7 +83,7 @@ export function decodeGeneration(bytes) {
     thinkingTokens: first(usage, 9, 0), responseTokens: first(usage, 10, 0),
     requestId: (() => { for (const bytes of chat.get(20) || []) { const entry = fields(bytes); if (string(entry, 1) === 'request_id') return string(entry, 2); } return ''; })(),
     retries: first(chat, 14, 0),
-    retryErrors: (chat.get(17) || []).map(bytes=>string(fields(bytes),3)).filter(Boolean),
+    retryErrors: (chat.get(17) || []).map(bytes => string(fields(bytes), 3)).filter(Boolean),
     ttftMs: milliseconds(first(chat, 11)), streamingMs: milliseconds(first(chat, 12)),
     context: first(context, 4, 0) > 0 ? {
       usedTokens: first(context, 1, 0), maxTokens: first(context, 4),
@@ -316,7 +316,7 @@ function rollbackJournalState(journalPath) {
     return { active: true, sig: null };
   } finally {
     if (fd !== undefined) {
-      try { closeSync(fd); } catch {}
+      try { closeSync(fd); } catch { }
     }
   }
   return { active: buf.some(byte => byte !== 0), sig };
@@ -352,8 +352,8 @@ function copyFileBounded(src, dest, maxBytes) {
     }
     return copied;
   } finally {
-    if (inFd !== undefined) { try { closeSync(inFd); } catch {} }
-    if (outFd !== undefined) { try { closeSync(outFd); } catch {} }
+    if (inFd !== undefined) { try { closeSync(inFd); } catch { } }
+    if (outFd !== undefined) { try { closeSync(outFd); } catch { } }
   }
 }
 
@@ -466,7 +466,7 @@ function openReadOnlyDatabase(path, {
         const snapshotStamp = `${dbBefore.mtimeMs}:${dbBefore.size}|${walPart}`;
         return {
           db: new DatabaseSync(stagedPath),
-          cleanup: () => { try { rmSync(stageDir, { recursive: true, force: true }); } catch {} },
+          cleanup: () => { try { rmSync(stageDir, { recursive: true, force: true }); } catch { } },
           verifyConsistent: null,
           snapshotStamp
         };
@@ -476,7 +476,7 @@ function openReadOnlyDatabase(path, {
     }
     throw new Error('SQLite source changed during staging');
   } catch (error) {
-    try { rmSync(stageDir, { recursive: true, force: true }); } catch {}
+    try { rmSync(stageDir, { recursive: true, force: true }); } catch { }
     throw error;
   }
 }
@@ -566,7 +566,7 @@ function parseOpenDatabase(db, toolCallOwnerStepIndices) {
   for (const row of checkpointRows) {
     let stepPayload = null;
     if (payloadStmt) {
-      try { stepPayload = payloadStmt.get(row.idx)?.step_payload ?? null; } catch {}
+      try { stepPayload = payloadStmt.get(row.idx)?.step_payload ?? null; } catch { }
     }
     const { isCompaction, summaryTokens } = classifyCheckpoint(stepPayload, {
       status: row.status,
@@ -665,7 +665,7 @@ export function readDatabase(appDataDir, conversationId, {
   const stamp = walStamp === null ? null : `${mainStamp}|${walStamp}`;
   const cached = cache.get(path);
   if (!force && stamp !== null && cached?.stamp === stamp &&
-      toolCallOwnerStepIndices.every(index => cached.value.plannerToolCallIds.has(index))) {
+    toolCallOwnerStepIndices.every(index => cached.value.plannerToolCallIds.has(index))) {
     cache.delete(path);
     cache.set(path, cached);
     return cached.value;

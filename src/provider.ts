@@ -2,16 +2,33 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { usageDashboard } from '../vendor/agy-core/analytics.mjs';
-import { summarizeDashboard } from './summary.mjs';
+import type { UsageSnapshot } from './shared/types';
+import { summarizeDashboard } from './summary';
 
-export function resolveDataDirectory(configuredPath = '') {
+export interface ReadUsageSnapshotOptions {
+  dataDirectory?: string;
+  includeCli?: boolean;
+  force?: boolean;
+}
+
+export function resolveDataDirectory(configuredPath = ''): string {
   const configured = typeof configuredPath === 'string' ? configuredPath.trim() : '';
   if (configured) return resolve(configured);
-  if (process.env.ANTIGRAVITY_APP_DATA_DIR) return resolve(process.env.ANTIGRAVITY_APP_DATA_DIR);
+
+  const environmentPath = process.env.ANTIGRAVITY_APP_DATA_DIR;
+  if (environmentPath) return resolve(environmentPath);
+
   return join(homedir(), '.gemini', 'antigravity');
 }
 
-export function readUsageSnapshot({ dataDirectory, includeCli = true, force = false } = {}) {
+export function readUsageSnapshot(
+  options: ReadUsageSnapshotOptions = {}
+): UsageSnapshot {
+  const {
+    dataDirectory,
+    includeCli = true,
+    force = false
+  } = options;
   const dataDir = resolveDataDirectory(dataDirectory);
   const startedAt = Date.now();
 
@@ -27,9 +44,9 @@ export function readUsageSnapshot({ dataDirectory, includeCli = true, force = fa
 
   try {
     const raw = usageDashboard(dataDir, {
-      force: force === true,
-      maxAgeMs: force === true ? 0 : 30000,
-      includeCli: includeCli !== false,
+      force,
+      maxAgeMs: force ? 0 : 30_000,
+      includeCli,
       includeT3Acp: false,
       includeOrcaAcp: false,
       includeExternalAcp: false,

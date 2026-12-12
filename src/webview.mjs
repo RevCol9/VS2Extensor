@@ -1,3 +1,9 @@
+/**
+ * Browser-side rendering remains JavaScript because it runs inside the
+ * CSP-constrained Webview document rather than the extension host.
+ * @param {string} nonce
+ * @returns {string}
+ */
 export function getWebviewHtml(nonce) {
   return `<!doctype html>
 <html lang="en">

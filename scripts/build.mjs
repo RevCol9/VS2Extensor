@@ -2,11 +2,11 @@ import { context } from 'esbuild';
 
 const watch = process.argv.includes('--watch');
 const buildContext = await context({
-  entryPoints: ['src/extension.mjs'],
+  entryPoints: ['src/extension.ts'],
   bundle: true,
   platform: 'node',
   format: 'cjs',
-  target: 'node20',
+  target: 'node22',
   outfile: 'dist/extension.cjs',
   external: ['vscode'],
   sourcemap: true,

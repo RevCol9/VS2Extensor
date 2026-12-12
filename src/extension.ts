@@ -1,74 +1,101 @@
 import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { readUsageSnapshot, resolveDataDirectory } from './provider.mjs';
+import { readUsageSnapshot, resolveDataDirectory } from './provider';
+import type {
+  ExtensionToWebviewMessage,
+  WebviewMessage
+} from './shared/types';
 import { getWebviewHtml } from './webview.mjs';
 
 const VIEW_ID = 'extensor.overview';
 
-class UsageViewProvider {
-  constructor(context) {
-    this.context = context;
-    this.view = null;
-    this.refreshing = false;
+class UsageViewProvider implements vscode.Disposable {
+  private readonly status: vscode.StatusBarItem;
+  private view: vscode.WebviewView | undefined;
+  private refreshing = false;
+  private timer: ReturnType<typeof setInterval> | undefined;
+  private watchers: vscode.FileSystemWatcher[] = [];
+  private viewDisposables: vscode.Disposable[] = [];
+
+  constructor(private readonly context: vscode.ExtensionContext) {
     this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 85);
     this.status.command = 'extensor.openDashboard';
     this.status.name = 'Extensor';
     this.status.text = '$(graph) Extensor';
     this.status.show();
-    this.timer = null;
-    this.watchers = [];
     this.configureRefreshTimer();
     this.configureWatchers();
   }
 
-  dispose() {
+  dispose(): void {
     if (this.timer) clearInterval(this.timer);
     for (const watcher of this.watchers) watcher.dispose();
+    for (const disposable of this.viewDisposables) disposable.dispose();
     this.status.dispose();
   }
 
-  resolveWebviewView(view) {
+  resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
-    view.webview.options = { enableScripts: true };
+    view.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')]
+    };
     const nonce = randomBytes(16).toString('base64');
     view.webview.html = getWebviewHtml(nonce);
-    view.webview.onDidReceiveMessage(async message => {
-      if (message?.type === 'ready' || message?.type === 'refresh') {
-        await this.refresh(message.type === 'refresh');
-      } else if (message?.type === 'openSettings') {
-        await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:revcol.extensor');
-      }
-    });
-    view.onDidChangeVisibility(() => {
-      if (view.visible) void this.refresh(false);
-    });
+
+    this.viewDisposables = [
+      view.webview.onDidReceiveMessage((message: WebviewMessage) => {
+        if (message?.type === 'ready' || message?.type === 'refresh') {
+          void this.refresh(message.type === 'refresh');
+        } else if (message?.type === 'openSettings') {
+          void vscode.commands.executeCommand(
+            'workbench.action.openSettings',
+            '@ext:revcol.extensor'
+          );
+        }
+      }),
+      view.onDidChangeVisibility(() => {
+        if (view.visible) void this.refresh(false);
+      }),
+      view.onDidDispose(() => {
+        if (this.view === view) this.view = undefined;
+      })
+    ];
+
     void this.refresh(false);
   }
 
-  config() {
+  private config(): vscode.WorkspaceConfiguration {
     return vscode.workspace.getConfiguration('extensor');
   }
 
-  async refresh(force = false) {
+  async refresh(force = false): Promise<void> {
     if (this.refreshing) return;
     this.refreshing = true;
+
     try {
       if (this.view?.visible) {
-        void this.view.webview.postMessage({ type: 'loading', force });
+        const message: ExtensionToWebviewMessage = { type: 'loading', force };
+        void this.view.webview.postMessage(message);
       }
-      await new Promise(resolve => setTimeout(resolve, 0));
+
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
       const config = this.config();
       const snapshot = readUsageSnapshot({
-        dataDirectory: config.get('antigravityDataDir', ''),
-        includeCli: config.get('includeCli', true),
+        dataDirectory: config.get<string>('antigravityDataDir', ''),
+        includeCli: config.get<boolean>('includeCli', true),
         force
       });
+
       if (this.view) {
-        void this.view.webview.postMessage({ type: 'snapshot', ...snapshot });
+        const message = { type: 'snapshot', ...snapshot } as ExtensionToWebviewMessage;
+        void this.view.webview.postMessage(message);
       }
+
       if (snapshot.ok) {
-        this.status.text = `$(graph) ${compact(snapshot.data.totalRequests)} req / ${compact(snapshot.data.totalTokens)} tok`;
+        this.status.text = `$(graph) ${compact(snapshot.data.totalRequests)} req / ` +
+          `${compact(snapshot.data.totalTokens)} tok`;
         this.status.tooltip = `Extensor: ${snapshot.dataDir}`;
       } else {
         this.status.text = '$(graph) Extensor: no data';
@@ -79,26 +106,33 @@ class UsageViewProvider {
     }
   }
 
-  configureRefreshTimer() {
+  private configureRefreshTimer(): void {
     if (this.timer) clearInterval(this.timer);
-    const minutes = Math.max(1, Math.min(60, Number(this.config().get('refreshIntervalMinutes', 5)) || 5));
+    const configured = this.config().get<number>('refreshIntervalMinutes', 5);
+    const minutes = Math.max(1, Math.min(60, Number(configured) || 5));
     this.timer = setInterval(() => {
       if (this.view?.visible) void this.refresh(false);
     }, minutes * 60_000);
   }
 
-  configureWatchers() {
+  private configureWatchers(): void {
     for (const watcher of this.watchers) watcher.dispose();
     this.watchers = [];
+
     const config = this.config();
-    const dataDir = resolveDataDirectory(config.get('antigravityDataDir', ''));
+    const dataDir = resolveDataDirectory(
+      config.get<string>('antigravityDataDir', '')
+    );
     const roots = [join(dataDir, 'conversations')];
-    if (config.get('includeCli', true)) roots.push(join(dataDir, '..', 'antigravity-cli', 'conversations'));
+    if (config.get<boolean>('includeCli', true)) {
+      roots.push(join(dataDir, '..', 'antigravity-cli', 'conversations'));
+    }
+
     for (const root of roots) {
       const watcher = vscode.workspace.createFileSystemWatcher(
         new vscode.RelativePattern(vscode.Uri.file(root), '*.db')
       );
-      const schedule = () => {
+      const schedule = (): void => {
         if (this.view?.visible) void this.refresh(false);
       };
       watcher.onDidCreate(schedule);
@@ -108,14 +142,14 @@ class UsageViewProvider {
     }
   }
 
-  reloadConfiguration() {
+  reloadConfiguration(): void {
     this.configureRefreshTimer();
     this.configureWatchers();
     void this.refresh(false);
   }
 }
 
-function compact(value) {
+function compact(value: number): string {
   const number = Number(value) || 0;
   if (number < 1000) return String(number);
   if (number < 1e6) return (number / 1000).toFixed(number < 1e4 ? 1 : 0) + 'K';
@@ -123,7 +157,7 @@ function compact(value) {
   return (number / 1e9).toFixed(1) + 'B';
 }
 
-export function activate(context) {
+export function activate(context: vscode.ExtensionContext): void {
   const provider = new UsageViewProvider(context);
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(VIEW_ID, provider),
@@ -133,7 +167,10 @@ export function activate(context) {
       await provider.refresh(false);
     }),
     vscode.commands.registerCommand('extensor.configureDataDirectory', () =>
-      vscode.commands.executeCommand('workbench.action.openSettings', 'extensor.antigravityDataDir')),
+      vscode.commands.executeCommand(
+        'workbench.action.openSettings',
+        'extensor.antigravityDataDir'
+      )),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration('extensor')) provider.reloadConfiguration();
     }),
@@ -141,4 +178,4 @@ export function activate(context) {
   );
 }
 
-export function deactivate() {}
+export function deactivate(): void {}

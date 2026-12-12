@@ -22,8 +22,7 @@
 
 ## 目录
 
-- 当前构建副本：`C:\Users\Lenovo\Desktop\extensor-build`
-- 目标开源仓库：`D:\NIII\extensor`
+- 唯一开发目录：`D:\NIII\extensor`
 - 原始参考仓库：`C:\Users\Lenovo\Desktop\agy-powertools`
 
 ## 已完成
@@ -35,42 +34,41 @@
   - `extensor.antigravityDataDir`
   - `extensor.includeCli`
   - `extensor.refreshIntervalMinutes`
-- 已实现 Antigravity 数据适配层 `src/provider.mjs`。
-- 已实现纯汇总层 `src/summary.mjs`。
-- 已实现 VS Code 主题适配的密集型管理面板 `src/webview.mjs`。
+- 已实现 Antigravity 数据适配层 `src/provider.ts`。
+- 已实现严格类型化的纯汇总层 `src/summary.ts`。
+- 已实现共享消息和数据模型 `src/shared/types.ts`。
+- 已实现 VS Code 主题适配的密集型管理面板 `src/webview.mjs`。浏览器侧内联代码继续使用 JS，并受 `tsc` 的 JS 检查约束。
+- 扩展入口已迁移到 `src/extension.ts`。
 - 已实现文件变更监听和可见视图定时刷新。
 - 已 vendor 7 个 MIT 许可的 `agy-powertools` 数据模块。
 - 已将 vendor 缓存目录从 `plugin_data/agy-powertools` 改为 `plugin_data/extensor`。
 - 已添加 README、CONTRIBUTING、SECURITY、THIRD_PARTY_NOTICES、MIT LICENSE。
-- 已添加 TypeScript-free 的 esbuild 构建流程。
+- 已添加 TypeScript 类型检查和 esbuild 构建流程。
 - 已添加汇总层单元测试。
-- 已将构建副本同步到 `D:\NIII\extensor`。
-- 已在目标目录初始化 `main` 分支并创建本地初始提交。
+- 已安装 npm 开发依赖并生成 `package-lock.json`。
+- 已生成 `dist/extension.cjs`。
 
 ## 已验证
 
 ```text
-node --test tests/summary.test.mjs
+npm run typecheck
+passed
+
+node scripts/build.mjs
+dist/extension.cjs generated
+
+npm test
 2 tests passed
 
-node --check src/summary.mjs
-node --check src/provider.mjs
-node --check src/webview.mjs
-node --check src/extension.mjs
-node --check scripts/build.mjs
+npm run check
 passed
 ```
 
 ## 尚未完成
 
-- 尚未安装 `esbuild`。
-- 尚未执行 `npm run build`。
-- 尚未生成 `dist/extension.cjs`。
 - 尚未在 VS Code Extension Host 中实际启动验证。
 - 尚未使用真实 Antigravity 数据库验证扫描结果。
 - 尚未打包 VSIX。
-- 尚未创建 GitHub remote。
-- 本机没有 `gh` CLI，GitHub 凭据助手也未配置。
 
 ## 建议下一步
 
@@ -78,6 +76,7 @@ passed
 
 ```powershell
 npm install
+npm run typecheck
 npm run build
 npm test
 ```
@@ -91,7 +90,7 @@ npm test
 4. 如果扫描明显耗时，把 `readUsageSnapshot` 移到 Worker Thread 或子进程。
 5. 添加 Codex / Claude Code 数据 Provider。
 6. 使用 `npx @vscode/vsce package` 生成 VSIX。
-7. 在 GitHub 创建 `extensor` 仓库，然后设置 remote 并推送。
+7. 安装 VSIX 做一次真实环境冒烟验证。
 
 ## GitHub 状态
 
@@ -100,7 +99,7 @@ npm test
 - name: `revcol`
 - email: `491788535@qq.com`
 
-目前已有本地 `main` 分支和首个提交，但没有 GitHub CLI，也没有 remote。推送前需要用户提供或创建 GitHub 仓库地址，并完成 GitHub 认证。
+远程仓库为 `https://github.com/RevCol9/VS2Extensor.git`，本地 `main` 已跟踪 `origin/main`。GitHub 仓库与本地仓库均使用 SHA-1 对象格式。
 
 ## 重要约束
 

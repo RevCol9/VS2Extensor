@@ -69,7 +69,8 @@ export function requestEvents(database, conversationId, generationOwners, genera
     const { isStreamed, ...speed } = resolveRequestSpeed({ outputTokens: g.outputTokens, ttftMs, streamingMs, durationMs: stepDurationMs });
     generationSpeeds?.set(g, { ...speed, ttftMs, streamingMs, stepDurationMs });
     const stepIndex = g.stepIndices.reduce((first, index) => Number.isInteger(index) && (first == null || index < first) ? index : first, null);
-    return { stepIndex, ...(generationOwners && { turnStepIndexStart: generationOwners.get(g) ?? null }),
+    return {
+      stepIndex, ...(generationOwners && { turnStepIndexStart: generationOwners.get(g) ?? null }),
       id: g.requestId || `${conversationId}:${g.executionId}:${g.index}:${timestampMs}:${g.modelName}`, conversationId, projectName, projectPath, timestampMs,
       model: g.modelName,
       ...(g.responseModel ? { responseModel: g.responseModel } : {}),
@@ -81,7 +82,8 @@ export function requestEvents(database, conversationId, generationOwners, genera
       cacheHitPercent: g.inputTokens + g.cacheReadTokens > 0 ? Number((g.cacheReadTokens / (g.inputTokens + g.cacheReadTokens) * 100).toFixed(1)) : null,
       thinkingTokens: g.thinkingTokens, responseTokens: g.responseTokens, ttftMs, streamingMs,
       ...speed,
-      error: g.error || '', status: g.error ? 'error' : g.outputTokens > 0 ? 'success' : 'recorded', retries: g.retries, retryErrors:g.retryErrors||[] };
+      error: g.error || '', status: g.error ? 'error' : g.outputTokens > 0 ? 'success' : 'recorded', retries: g.retries, retryErrors: g.retryErrors || []
+    };
   });
   const checkpointEvents = (database?.checkpointRequests || []).map(cp => {
     const isCompaction = cp.isCompaction !== false;
@@ -130,7 +132,7 @@ export function requestEvents(database, conversationId, generationOwners, genera
 
 function externalCacheDirForCanon(primaryDir, canonKey) {
   const keyHash = createHash('sha256').update(canonKey).digest('hex').slice(0, 16);
-return join(primaryDir, 'plugin_data', 'extensor', 'external', keyHash);
+  return join(primaryDir, 'plugin_data', 'extensor', 'external', keyHash);
 }
 
 function resolveUsageDataSourcesWithMeta(appDataDir, options = {}) {
@@ -141,8 +143,8 @@ function resolveUsageDataSourcesWithMeta(appDataDir, options = {}) {
   const cliDir = typeof configuredCliDir === 'string'
     ? (configuredCliDir.trim() ? resolve(configuredCliDir.trim()) : '')
     : (basename(resolvedPrimaryDir).toLowerCase() === DESKTOP_APP_DIR_NAME
-        ? join(dirname(resolvedPrimaryDir), CLI_APP_DIR_NAME)
-        : '');
+      ? join(dirname(resolvedPrimaryDir), CLI_APP_DIR_NAME)
+      : '');
   const cliKey = usageDirKey(cliDir);
   const includeCli = options?.includeCli !== false;
   const candidates = [];
@@ -202,10 +204,10 @@ function resolveUsageDataSourcesWithMeta(appDataDir, options = {}) {
       canonKey: ident.canonPath,
       ...(isExternalAcpSource(candidate.source)
         ? {
-            accountEmail: candidate.accountEmail || '',
-            sourceId: candidate.sourceId || '',
-            sourceLabel: candidate.sourceLabel || ''
-          }
+          accountEmail: candidate.accountEmail || '',
+          sourceId: candidate.sourceId || '',
+          sourceLabel: candidate.sourceLabel || ''
+        }
         : {})
     };
     sources.push(entry);
@@ -295,10 +297,10 @@ function fileStamp(filePath) {
 
 function usageCacheDir(entry, primaryDir) {
   if (!entry.readOnly) {
-return join(entry.dataDir, 'plugin_data', 'extensor');
+    return join(entry.dataDir, 'plugin_data', 'extensor');
   }
   const keyHash = createHash('sha256').update(entry.canonKey || usageDirKey(entry.dataDir)).digest('hex').slice(0, 16);
-return join(primaryDir, 'plugin_data', 'extensor', 'external', keyHash);
+  return join(primaryDir, 'plugin_data', 'extensor', 'external', keyHash);
 }
 
 function loadDbEventsCache(dataDir, convDir, source, cacheDir = join(dataDir, 'plugin_data', 'extensor')) {
@@ -412,8 +414,8 @@ function scheduleDbEventsCacheWriteAsync(dataDir, snapshot, capturedDirtySeq = d
       }
     } catch { /* Read-only profiles or deleted temp dirs keep using in-memory cache. */ }
     finally {
-      if (fh) { try { await fh.close(); } catch {} }
-      if (temp && !renamed) { try { await fsp.rm(temp, { force: true }); } catch {} }
+      if (fh) { try { await fh.close(); } catch { } }
+      if (temp && !renamed) { try { await fsp.rm(temp, { force: true }); } catch { } }
       if (dbWriteInFlight.get(dataDir) === task) {
         dbWriteInFlight.delete(dataDir);
       }
@@ -421,7 +423,7 @@ function scheduleDbEventsCacheWriteAsync(dataDir, snapshot, capturedDirtySeq = d
       if (reconcile) {
         dbPostSyncReconcile.delete(dataDir);
         if (renamed && reconcile.gen > gen) {
-          try { atomicWriteFile(reconcile.cachePath, reconcile.serialized, { mode: 0o600, dirMode: 0o700 }); } catch {}
+          try { atomicWriteFile(reconcile.cachePath, reconcile.serialized, { mode: 0o600, dirMode: 0o700 }); } catch { }
         }
       }
       const pending = dbWritePending.get(dataDir);
@@ -483,8 +485,8 @@ function scheduleUsageArchiveWriteAsync(dataDir, memKey, archivePath, records) {
       }
     } catch { /* Live statistics remain available on read-only profiles. */ }
     finally {
-      if (fh) { try { await fh.close(); } catch {} }
-      if (temp && !renamed) { try { await fsp.rm(temp, { force: true }); } catch {} }
+      if (fh) { try { await fh.close(); } catch { } }
+      if (temp && !renamed) { try { await fsp.rm(temp, { force: true }); } catch { } }
       if (archiveWriteInFlight.get(dataDir) === task) {
         archiveWriteInFlight.delete(dataDir);
       }
@@ -498,7 +500,7 @@ function scheduleUsageArchiveWriteAsync(dataDir, memKey, archivePath, records) {
             if (mem && archiveWriteGen.get(dataDir) === reconcile.gen) {
               mem.stamp = fileStamp(reconcile.archivePath);
             }
-          } catch {}
+          } catch { }
         }
       }
       const pending = archiveWritePending.get(dataDir);
@@ -658,7 +660,7 @@ function loadOrphanedExternalArchives(
   } = {}
 ) {
   if (!primaryDir || (!includeT3Acp && !includeOrcaAcp && !includeExternalAcp)) return [];
-const externalRoot = join(primaryDir, 'plugin_data', 'extensor', 'external');
+  const externalRoot = join(primaryDir, 'plugin_data', 'extensor', 'external');
   let entries = [];
   try {
     entries = readdirSync(externalRoot, { withFileTypes: true });
@@ -706,7 +708,7 @@ function mergeUsageArchive(dataDir, source, parsedIds, liveEvents, now, {
   memKey,
   allowWrite = true
 } = {}) {
-const directory = join(dataDir, 'plugin_data', 'extensor');
+  const directory = join(dataDir, 'plugin_data', 'extensor');
   const path = archivePath || join(directory, 'usage-history-cache.json');
   const resolvedMemKey = memKey || `${dataDir}\0${source}`;
   const currentStamp = archiveStamp !== undefined ? archiveStamp : fileStamp(path);
@@ -729,22 +731,22 @@ const directory = join(dataDir, 'plugin_data', 'extensor');
   const retained = archived.filter(r => r.timestampMs >= cutoff && !parsedIds.has(r.conversationId));
   const mergedArchived = removedEvents.length
     ? (() => {
-        const seen = new Set();
-        const combined = [];
-        for (const r of removedEvents) {
-          if (r && r.timestampMs >= cutoff && !parsedIds.has(r.conversationId) && !seen.has(r.id)) {
-            seen.add(r.id);
-            combined.push(r);
-          }
+      const seen = new Set();
+      const combined = [];
+      for (const r of removedEvents) {
+        if (r && r.timestampMs >= cutoff && !parsedIds.has(r.conversationId) && !seen.has(r.id)) {
+          seen.add(r.id);
+          combined.push(r);
         }
-        for (const r of retained) {
-          if (!seen.has(r.id)) {
-            seen.add(r.id);
-            combined.push(r);
-          }
+      }
+      for (const r of retained) {
+        if (!seen.has(r.id)) {
+          seen.add(r.id);
+          combined.push(r);
         }
-        return combined;
-      })()
+      }
+      return combined;
+    })()
     : retained;
   const records = liveEvents.filter(r => r.timestampMs >= cutoff).concat(mergedArchived)
     .sort((a, b) => b.timestampMs - a.timestampMs).slice(0, ARCHIVE_MAX_REQUESTS);
@@ -848,7 +850,7 @@ export function usageDashboard(appDataDir, options = {}) {
     }
     loadDbEventsCache(dataDir, convDir, source, cacheDir);
     let entries = [];
-    try { entries = readdirSync(convDir); } catch {}
+    try { entries = readdirSync(convDir); } catch { }
     const files = entries.filter(name => DB_FILE_NAME_RE.test(name));
     const cacheableFiles = [];
     let dirChanged = false, dirStampChanged = false, dirParsedCount = 0;
@@ -986,16 +988,16 @@ export function usageDashboard(appDataDir, options = {}) {
   for (const cachedPath of fileEventsCache.keys()) {
     if (!activeFiles.has(cachedPath)) fileEventsCache.delete(cachedPath);
   }
-  const requests = [...unique.values()].sort((a,b) => (b.timestampMs || 0) - (a.timestampMs || 0));
+  const requests = [...unique.values()].sort((a, b) => (b.timestampMs || 0) - (a.timestampMs || 0));
   const days = new Map();
   for (const r of requests) {
     if (!r.timestampMs) continue;
     const date = new Date(r.timestampMs);
-    const key = `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
+    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
     if (!days.has(key)) days.set(key, { date: key, requests: 0, tokens: 0 });
     const day = days.get(key); day.requests++; day.tokens += r.inputTokens + r.cacheReadTokens + r.outputTokens;
   }
-  const errors=requests.flatMap(r=>[...(r.error?[r]:[]),...requestRetryErrors(r).map((error,index)=>({...r,id:`${r.id}:retry:${index}`,status:'error',error}))]);
-  const value = { requests, totalRequests: requests.length, errors, totalErrors:errors.length, days:[...days.values()], updatedAtMs:Date.now() };
+  const errors = requests.flatMap(r => [...(r.error ? [r] : []), ...requestRetryErrors(r).map((error, index) => ({ ...r, id: `${r.id}:retry:${index}`, status: 'error', error }))]);
+  const value = { requests, totalRequests: requests.length, errors, totalErrors: errors.length, days: [...days.values()], updatedAtMs: Date.now() };
   cache = { dir: cacheKey, at: Date.now(), value }; return value;
 }

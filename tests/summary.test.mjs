@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { summarizeDashboard } from '../src/summary.mjs';
+import { summarizeDashboard } from '../src/summary';
 
 test('summarizes usage by model, source, project and day', () => {
   const now = Date.parse('2026-12-12T12:00:00+08:00');

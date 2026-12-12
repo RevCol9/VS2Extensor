@@ -25,6 +25,7 @@ The extension reads the same local SQLite conversation data used by Antigravity.
 
 ```powershell
 npm install
+npm run typecheck
 npm run build
 ```
 
@@ -39,6 +40,10 @@ Run tests with:
 ```powershell
 npm test
 ```
+
+Extension logic and data aggregation are written in TypeScript. The Webview
+template and browser-side rendering intentionally remain JavaScript because
+they run inside VS Code's CSP-constrained Webview document.
 
 ## Configuration
 

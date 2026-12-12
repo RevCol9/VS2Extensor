@@ -35,7 +35,7 @@ export function atomicWriteFile(filePath, content, { encoding = 'utf8', mode, di
     };
     writeFileSync(temp, content, writeOpts);
     if (process.platform !== 'win32' && mode != null) {
-      try { chmodSync(temp, mode); } catch {}
+      try { chmodSync(temp, mode); } catch { }
     }
     const retryUntil = performance.now() + 1500;
     for (let attempt = 0; ; attempt++) {
@@ -51,11 +51,11 @@ export function atomicWriteFile(filePath, content, { encoding = 'utf8', mode, di
       }
     }
     if (process.platform !== 'win32' && mode != null) {
-      try { chmodSync(filePath, mode); } catch {}
+      try { chmodSync(filePath, mode); } catch { }
     }
   } finally {
     if (!renamed) {
-      try { unlinkSync(temp); } catch {}
+      try { unlinkSync(temp); } catch { }
     }
   }
 }
@@ -70,7 +70,7 @@ export async function atomicRenameAsync(tempPath, targetPath, {
 } = {}) {
   if (platform !== 'win32' && mode != null) {
     if (shouldAbort?.()) return { renamed: false, aborted: true };
-    try { await chmodFn(tempPath, mode); } catch {}
+    try { await chmodFn(tempPath, mode); } catch { }
   }
   const retryUntil = performance.now() + maxWaitMs;
   for (let attempt = 0; ; attempt++) {

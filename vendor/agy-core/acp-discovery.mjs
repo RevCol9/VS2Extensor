@@ -435,11 +435,11 @@ export function scanRunningAcpProcesses({
     const file = platform === 'win32' ? 'powershell.exe' : '/bin/ps';
     const args = platform === 'win32'
       ? [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          "Get-CimInstance Win32_Process -Filter \"CommandLine LIKE '%agy%' OR CommandLine LIKE '%antigravity%' OR CommandLine LIKE '%language_server%'\" | ForEach-Object { $_.CommandLine }"
-        ]
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "Get-CimInstance Win32_Process -Filter \"CommandLine LIKE '%agy%' OR CommandLine LIKE '%antigravity%' OR CommandLine LIKE '%language_server%'\" | ForEach-Object { $_.CommandLine }"
+      ]
       : ['-axww', '-o', 'args='];
     const raw = runner(file, args, {
       encoding: 'utf8',
@@ -706,8 +706,8 @@ function resolveExcludedIdentities(resolvedPrimaryDir, options = {}) {
   const cliDir = typeof configuredCliDir === 'string'
     ? (configuredCliDir.trim() ? resolve(configuredCliDir.trim()) : '')
     : (basename(resolvedPrimaryDir).toLowerCase() === DESKTOP_APP_DIR_NAME
-        ? join(dirname(resolvedPrimaryDir), CLI_APP_DIR_NAME)
-        : '');
+      ? join(dirname(resolvedPrimaryDir), CLI_APP_DIR_NAME)
+      : '');
   if (cliDir) addExclude(cliDir);
   return { excludedCanon, excludedDevIno };
 }

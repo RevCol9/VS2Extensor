@@ -3,6 +3,7 @@ scripts/**
 src/**
 tests/**
 vendor/**
+tsconfig.json
 node_modules/**
 *.vsix
 *.log
