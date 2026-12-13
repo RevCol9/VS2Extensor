@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   filterUsageRecordsByScope,
   findWorkspaceForPath,
+  isUsageScopeMode,
   isPathWithinWorkspace,
   normalizeWorkspacePath
 } from '../src/workspace/scope';
@@ -28,6 +29,13 @@ function record(id, projectPath) {
     status: 'ok'
   };
 }
+
+test('accepts only supported usage scope values', () => {
+  assert.equal(isUsageScopeMode('current'), true);
+  assert.equal(isUsageScopeMode('all'), true);
+  assert.equal(isUsageScopeMode('workspace'), false);
+  assert.equal(isUsageScopeMode(undefined), false);
+});
 
 test('normalizes Windows paths and respects directory boundaries', () => {
   assert.equal(

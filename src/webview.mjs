@@ -145,6 +145,18 @@ export function getWebviewHtml(nonce) {
     .empty { padding: 18px 12px; text-align: left; }
     .empty-title { margin: 0 0 5px; font-size: 13px; font-weight: 600; }
     .empty-copy { margin: 0; color: var(--vscode-descriptionForeground); font-size: 11px; line-height: 1.5; }
+    .empty-actions { display: flex; gap: 6px; margin-top: 10px; }
+    .primary-button {
+      min-height: 28px;
+      padding: 0 10px;
+      border: 1px solid transparent;
+      border-radius: 4px;
+      color: var(--vscode-button-foreground);
+      background: var(--vscode-button-background);
+      cursor: pointer;
+    }
+    .primary-button:hover { background: var(--vscode-button-hoverBackground); }
+    .primary-button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
     .path { margin-top: 8px; padding: 6px 7px; border-radius: 4px; color: var(--vscode-descriptionForeground); background: var(--vscode-textCodeBlock-background); font-family: var(--vscode-editor-font-family); font-size: 10px; word-break: break-all; }
     .footer { margin-top: 10px; color: var(--vscode-descriptionForeground); font-size: 10px; line-height: 1.45; word-break: break-word; }
     .loading { display: flex; align-items: center; gap: 8px; padding: 10px 2px; color: var(--vscode-descriptionForeground); font-size: 11px; }
@@ -319,7 +331,7 @@ export function getWebviewHtml(nonce) {
         const detail = provider.message ||
           (provider.recordCount + (provider.recordCount === 1 ? ' record' : ' records'));
         const detailNode = element('div', 'provider-detail', detail);
-        detailNode.title = [detail, provider.path].filter(Boolean).join('\n');
+        detailNode.title = [detail, provider.path].filter(Boolean).join('\\n');
         const state = element(
           'span',
           'provider-state',
@@ -418,7 +430,7 @@ export function getWebviewHtml(nonce) {
       footer.textContent = payload.providers.length + ' providers / scanned in ' + payload.durationMs + ' ms';
       footer.title = payload.providers
         .map(provider => provider.label + (provider.path ? ': ' + provider.path : ''))
-        .join('\n');
+        .join('\\n');
     }
 
     function renderUnavailable(payload) {
@@ -427,6 +439,12 @@ export function getWebviewHtml(nonce) {
       empty.append(element('h2', 'empty-title', payload.code === 'DATA_DIRECTORY_NOT_FOUND' ? 'Antigravity data not found' : 'Scan failed'));
       empty.append(element('p', 'empty-copy', payload.message || 'Extensor could not read the selected usage data.'));
       empty.append(element('div', 'path', payload.dataDir || 'No data directory selected'));
+      const actions = element('div', 'empty-actions');
+      const retry = element('button', 'primary-button', 'Retry');
+      retry.type = 'button';
+      retry.addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
+      actions.append(retry);
+      empty.append(actions);
       root.append(empty);
       content.replaceChildren(root);
       footer.textContent = 'Open Extensor settings to configure provider data directories.';

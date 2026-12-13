@@ -72,11 +72,11 @@ Extensor reads local usage records and displays aggregate values in a VS Code we
 
 ## Roadmap
 
-- Codex and Claude Code local usage providers
-- Quota history and configurable date ranges
-- Export to CSV and Markdown
-- Multi-device aggregation
-- Optional cost estimates
+- Track a task's goal, progress, constraints, and next step in the current workspace.
+- Review Git changes and explicitly select related files without staging or modifying them.
+- Record checks manually and flag results that need verification after code changes.
+- Preview and copy a Markdown handoff with selected project references. Nothing is sent automatically.
+- Keep usage reporting available separately. Budget alerts and deeper usage analysis are deferred.
 
 ## Attribution
 

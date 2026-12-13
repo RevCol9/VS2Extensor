@@ -6,6 +6,22 @@
       "type": "extensionHost",
       "request": "launch",
       "args": [
+        "--extensionDevelopmentPath=${workspaceFolder}",
+        "--user-data-dir=${workspaceFolder}/.vscode-test/user-data",
+        "--extensions-dir=${workspaceFolder}/.vscode-test/extensions"
+      ],
+      "env": {
+        "ANTIGRAVITY_APP_DATA_DIR": "${workspaceFolder}/.vscode-test/providers/antigravity",
+        "CODEX_HOME": "${workspaceFolder}/.vscode-test/providers/codex",
+        "CLAUDE_CONFIG_DIR": "${workspaceFolder}/.vscode-test/providers/claude"
+      },
+      "preLaunchTask": "npm: build"
+    },
+    {
+      "name": "Run Extensor (User Data)",
+      "type": "extensionHost",
+      "request": "launch",
+      "args": [
         "--extensionDevelopmentPath=${workspaceFolder}"
       ],
       "preLaunchTask": "npm: build"

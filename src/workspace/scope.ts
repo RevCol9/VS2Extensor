@@ -3,6 +3,10 @@ import type { UsageRecord } from '../model/usage';
 export type UsageScopeMode = 'current' | 'all';
 export type WorkspacePlatform = 'win32' | 'posix';
 
+export function isUsageScopeMode(value: unknown): value is UsageScopeMode {
+  return value === 'current' || value === 'all';
+}
+
 export interface WorkspaceFolderDescriptor {
   path: string;
   name?: string;

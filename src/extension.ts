@@ -13,6 +13,10 @@ import type {
 import { ScanWorkerClient } from './worker/client';
 import { RefreshQueue } from './worker/refresh-queue';
 import { getWebviewHtml } from './webview.mjs';
+import {
+  isUsageScopeMode,
+  type UsageScopeMode
+} from './workspace/scope';
 
 const VIEW_ID = 'extensor.overview';
 const SCOPE_STATE_KEY = 'usageScopeOverride';
@@ -20,8 +24,11 @@ const SCOPE_STATE_KEY = 'usageScopeOverride';
 class UsageViewProvider implements vscode.Disposable {
   private readonly status: vscode.StatusBarItem;
   private readonly scanWorker: ScanWorkerClient;
-  private readonly refreshQueue = new RefreshQueue<boolean>();
+  private readonly refreshQueue = new RefreshQueue<boolean>(
+    (queued, incoming) => queued || incoming
+  );
   private view: vscode.WebviewView | undefined;
+  private webviewReady = false;
   private timer: ReturnType<typeof setInterval> | undefined;
   private watchers: vscode.FileSystemWatcher[] = [];
   private viewDisposables: vscode.Disposable[] = [];
@@ -48,7 +55,9 @@ class UsageViewProvider implements vscode.Disposable {
   }
 
   resolveWebviewView(view: vscode.WebviewView): void {
+    for (const disposable of this.viewDisposables) disposable.dispose();
     this.view = view;
+    this.webviewReady = false;
     view.webview.options = {
       enableScripts: true,
       localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')]
@@ -58,42 +67,46 @@ class UsageViewProvider implements vscode.Disposable {
 
     this.viewDisposables = [
       view.webview.onDidReceiveMessage((message: WebviewMessage) => {
-        if (message?.type === 'ready' || message?.type === 'refresh') {
+        if (message?.type === 'ready') {
+          this.webviewReady = true;
+          void this.refresh(false);
+        } else if (message?.type === 'refresh') {
           void this.refresh(message.type === 'refresh');
         } else if (message?.type === 'openSettings') {
           void vscode.commands.executeCommand(
             'workbench.action.openSettings',
             '@ext:revcol.extensor'
           );
-        } else if (message?.type === 'setScope') {
+        } else if (message?.type === 'setScope' && isUsageScopeMode(message.scope)) {
           void this.setScope(message.scope);
         }
       }),
       view.onDidChangeVisibility(() => {
-        if (view.visible) void this.refresh(false);
+        if (view.visible && this.webviewReady) void this.refresh(false);
       }),
       view.onDidDispose(() => {
-        if (this.view === view) this.view = undefined;
+        if (this.view === view) {
+          this.view = undefined;
+          this.webviewReady = false;
+        }
       })
     ];
-
-    void this.refresh(false);
   }
 
   private config(): vscode.WorkspaceConfiguration {
     return vscode.workspace.getConfiguration('extensor');
   }
 
-  private async setScope(scope: 'current' | 'all'): Promise<void> {
+  private async setScope(scope: UsageScopeMode): Promise<void> {
     await this.context.workspaceState.update(SCOPE_STATE_KEY, scope);
     await this.refresh(false);
   }
 
-  private scope(): 'current' | 'all' {
-    return this.context.workspaceState.get<'current' | 'all'>(
-      SCOPE_STATE_KEY,
-      this.config().get<'current' | 'all'>('usageScope', 'current')
-    );
+  private scope(): UsageScopeMode {
+    const override = this.context.workspaceState.get<unknown>(SCOPE_STATE_KEY);
+    if (isUsageScopeMode(override)) return override;
+    const configured = this.config().get<unknown>('usageScope');
+    return isUsageScopeMode(configured) ? configured : 'current';
   }
 
   async refresh(force = false): Promise<void> {
@@ -103,10 +116,15 @@ class UsageViewProvider implements vscode.Disposable {
     );
   }
 
+  refreshIfReady(force = false): void {
+    if (this.webviewReady && this.view?.visible) void this.refresh(force);
+  }
+
   private async performRefresh(force: boolean): Promise<void> {
-    if (this.view?.visible) {
+    const view = this.view;
+    if (view?.visible) {
       const message: ExtensionToWebviewMessage = { type: 'loading', force };
-      void this.view.webview.postMessage(message);
+      void view.webview.postMessage(message);
     }
 
     const config = this.config();
@@ -124,9 +142,9 @@ class UsageViewProvider implements vscode.Disposable {
       ) ?? []
     });
 
-    if (this.view) {
+    if (this.view === view && view) {
       const message = { type: 'snapshot', ...snapshot } as ExtensionToWebviewMessage;
-      void this.view.webview.postMessage(message);
+      void view.webview.postMessage(message);
     }
 
     if (snapshot.ok) {
@@ -159,7 +177,7 @@ class UsageViewProvider implements vscode.Disposable {
     const configured = this.config().get<number>('refreshIntervalMinutes', 5);
     const minutes = Math.max(1, Math.min(60, Number(configured) || 5));
     this.timer = setInterval(() => {
-      if (this.view?.visible) void this.refresh(false);
+      if (this.webviewReady && this.view?.visible) void this.refresh(false);
     }, minutes * 60_000);
   }
 
@@ -181,7 +199,7 @@ class UsageViewProvider implements vscode.Disposable {
         new vscode.RelativePattern(vscode.Uri.file(root), '*.db')
       );
       const schedule = (): void => {
-        if (this.view?.visible) void this.refresh(false);
+        if (this.webviewReady && this.view?.visible) void this.refresh(false);
       };
       watcher.onDidCreate(schedule);
       watcher.onDidChange(schedule);
@@ -198,7 +216,7 @@ class UsageViewProvider implements vscode.Disposable {
         new vscode.RelativePattern(vscode.Uri.file(codexSessions), '**/*.jsonl')
       );
       const schedule = (): void => {
-        if (this.view?.visible) void this.refresh(false);
+        if (this.webviewReady && this.view?.visible) void this.refresh(false);
       };
       watcher.onDidCreate(schedule);
       watcher.onDidChange(schedule);
@@ -215,7 +233,7 @@ class UsageViewProvider implements vscode.Disposable {
         new vscode.RelativePattern(vscode.Uri.file(claudeProjects), '**/*.jsonl')
       );
       const schedule = (): void => {
-        if (this.view?.visible) void this.refresh(false);
+        if (this.webviewReady && this.view?.visible) void this.refresh(false);
       };
       watcher.onDidCreate(schedule);
       watcher.onDidChange(schedule);
@@ -246,7 +264,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('extensor.refresh', () => provider.refresh(true)),
     vscode.commands.registerCommand('extensor.openDashboard', async () => {
       await vscode.commands.executeCommand('workbench.view.extension.extensor');
-      await provider.refresh(false);
+      provider.refreshIfReady(false);
     }),
     vscode.commands.registerCommand('extensor.configureDataDirectory', () =>
       vscode.commands.executeCommand(
