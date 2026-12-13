@@ -26,9 +26,25 @@ export function normalizeSequences(values: readonly number[]): number[] | undefi
   return unique.sort((left, right) => left - right);
 }
 
+export interface NameCursor {
+  name: string;
+  id: string;
+}
+
+export function isNameCursor(value: unknown): value is NameCursor {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).length === 2 && 'name' in value && 'id' in value &&
+    typeof value.name === 'string' && value.name.length > 0 &&
+    normalizeLabel(value.name, limits.session) === value.name && isOpaqueId(value.id);
+}
+
+export function isPageSize(value: unknown): value is number {
+  return isSequence(value) && value <= 100;
+}
+
 export function validPage(groupId: string, beforeSeq: number | undefined, limit: number): boolean {
   return isOpaqueId(groupId) && (beforeSeq === undefined || isSequence(beforeSeq)) &&
-    isSequence(limit) && limit <= 100;
+    isPageSize(limit);
 }
 
 export function isText(value: unknown, maximum: number): value is string {

@@ -1,0 +1,143 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { CollaborationStore } from '../src/collaboration/storage/store';
+import { projectId, recipient, receiptBatch, samples, seed, traceStatements }
+  from './fixtures/collaboration-scale.mjs';
+
+/** @template T @param {import('../src/collaboration/storage/types').StorageResult<T>} result */
+function success(result) {
+  if (!result.ok) assert.fail(result.message);
+  return result;
+}
+
+/** @param {import('node:test').TestContext} t @param {typeof samples[number]} sample */
+function setup(t, sample) {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  seed(db, sample);
+  return { db, store: new CollaborationStore(db, projectId, ':memory:') };
+}
+
+for (const sample of samples) {
+  test(`R3 ${sample.name} bounds first pages, query counts and messages without fetching bodies`, t => {
+    const { store, db } = setup(t, sample);
+    const { calls } = traceStatements(db);
+    const members = success(store.listMembers('main'));
+    assert.equal(members.data.length, Math.min(sample.members, 30));
+    assert.equal(calls.length, 2);
+    const history = success(store.listRevisions('main'));
+    assert.equal(history.data.length, 30);
+    assert.equal(calls.length, 4);
+    const inbox = success(store.projectInbox('main', 'm0'));
+    assert.equal(inbox.data.counts.total, sample.active);
+    assert.equal(inbox.data.items.length, 30);
+    assert.ok(calls.length <= 8);
+    assert.doesNotMatch(calls.join(' '), /\b(body|rules|work_note)\b|SELECT\s+\*/i);
+    for (const result of [members, history, inbox]) {
+      assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 64 * 1024);
+    }
+    assert.equal(success(store.getRevision('main', sample.revisions)).data.body.length, 800);
+  });
+
+  test(`R3 ${sample.name} uses a bounded number of statements for 1 and 100 receipts`, t => {
+    const { db, store } = setup(t, sample);
+    const { calls } = traceStatements(db);
+    const payload = receiptBatch(sample, 0);
+    const first = success(store.confirmReceipts({ ...payload, requestId: 'one',
+      seqs: [sample.revisions], receivedAtMs: 1 }));
+    const single = calls.length;
+    calls.length = 0;
+    const batch = success(store.confirmReceipts({ ...payload, requestId: 'many' }));
+    assert.equal(calls.length, single);
+    assert.ok(single <= 7);
+    assert.equal(batch.stateRevision, first.stateRevision + 1);
+    const replay = success(store.confirmReceipts({ ...payload, requestId: 'many',
+      seqs: [...payload.seqs].reverse() }));
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.data, batch.data);
+    const repeated = success(store.confirmReceipts({ ...payload, requestId: 'again' }));
+    assert.equal(repeated.stateRevision, batch.stateRevision);
+    assert.equal(success(store.projectInbox('main', 'm0')).data.counts.received, 100);
+    assert.equal(db.prepare('SELECT received_ms FROM receipts WHERE seq = ?')
+      .get(sample.revisions)?.received_ms, 1);
+  });
+}
+
+test('R3 a missing, foreign, authored, unapproved or unsubscribed item rejects the entire batch', t => {
+  const { store, db } = setup(t, samples[0]);
+  db.exec(`
+    UPDATE revisions SET author_member = 'm0' WHERE seq = 497;
+    UPDATE revisions SET topic = 'model' WHERE seq = 498;
+    UPDATE revisions SET status = 'review' WHERE seq = 499;
+    INSERT INTO revisions(group_id, seq, subject, topic, title, body, critical, status, published_ms)
+      VALUES ('other', 501, 'other', 'api', 'Other', 'body', 0, 'active', 501);
+  `);
+  for (const seq of [1, 497, 498, 499, 501, 502]) {
+    const input = { ...recipient, seqs: [500, seq], receivedAtMs: 1, requestId: 'retry' };
+    const result = store.confirmReceipts(input);
+    assert.equal(result.ok ? null : result.code, 'NOT_AUTHORIZED');
+    assert.equal(success(store.hasCommand(input.requestId)).data, false);
+    assert.equal(success(store.getStateRevision()).data, 0);
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM receipts').get()?.n, 0);
+});
+
+test('R3 a new revision between pages cannot duplicate a prior row or shrink the inbox total', t => {
+  const { store } = setup(t, samples[0]);
+  const first = success(store.projectInbox('main', 'm0', undefined, 100)).data;
+  const history = success(store.listRevisions('main')).data;
+  success(store.publishRevision({
+    groupId: 'main', subject: 'new', title: 'New', body: 'detail', topic: 'api',
+    risk: 'normal', status: 'active', requestId: 'add', publishedAtMs: 501
+  }));
+  const next = success(store.projectInbox('main', 'm0', first.nextCursor, 100)).data;
+  assert.equal(next.counts.total, 201);
+  assert.equal(next.items[0].seq, 400);
+  assert.equal(next.nextCursor, undefined);
+  assert.equal(success(store.listRevisions('main', history.at(-1)?.seq)).data[0].seq, 470);
+});
+
+test('R3 pages groups and same-name members without skipping ties or including departed members', t => {
+  const { db, store } = setup(t, samples[1]);
+  db.exec("UPDATE memberships SET left_ms = 2 WHERE id = 'm0'");
+  const create = db.prepare('INSERT INTO groups VALUES (?, ?)');
+  for (let i = 0; i < 35; i++) create.run('g' + i, 'Group ' + i);
+  const groups = success(store.listGroups()).data;
+  assert.equal(groups.length, 30);
+  const rest = success(store.listGroups(groups.at(-1))).data;
+  assert.equal(rest.length, 7);
+  assert.equal(new Set([...groups, ...rest].map(g => g.id)).size, 37);
+
+  const ids = [];
+  /** @type {import('../src/collaboration/storage/validation').NameCursor | undefined} */
+  let after;
+  for (const size of [30, 30, 30, 9]) {
+    const page = success(store.listMembers('main', after)).data;
+    assert.equal(page.length, size);
+    ids.push(...page.map(m => m.membershipId));
+    const last = page.at(-1);
+    assert.ok(last);
+    after = { name: last.name, id: last.membershipId };
+  }
+  assert.equal(new Set(ids).size, 99);
+  assert.ok(!ids.includes('m0'));
+  assert.deepEqual(success(store.listMembers('main', after)).data, []);
+  for (const page of [store.listMembers('main', undefined, 101), store.listGroups(undefined, 0),
+    store.listMembers('main', { name: '', id: 'm0' }), store.listGroups({ name: 'Main', id: '' })]) {
+    assert.equal(page.ok ? null : page.code, 'INVALID_INPUT');
+  }
+});
+
+test('R3 a rejected insert rolls back the batch and permits the same command to retry', t => {
+  const { db, store } = setup(t, samples[0]);
+  const payload = { ...receiptBatch(samples[0], 0), requestId: 'retry' };
+  db.exec(`CREATE TEMP TRIGGER reject_receipt BEFORE INSERT ON receipts WHEN NEW.seq = 450
+    BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`);
+  assert.equal(store.confirmReceipts(payload).ok, false);
+  assert.equal(success(store.hasCommand('retry')).data, false);
+  assert.equal(success(store.projectInbox('main', 'm0')).data.counts.received, 0);
+  db.exec('DROP TRIGGER reject_receipt');
+  assert.equal(success(store.confirmReceipts(payload)).stateRevision, 1);
+  assert.equal(success(store.projectInbox('main', 'm0')).data.counts.received, 100);
+});

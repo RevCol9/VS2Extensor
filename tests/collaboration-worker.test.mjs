@@ -377,3 +377,43 @@ test('settles worker failures and disposal without waiting for the original time
   assert.equal((await opening).ok, false);
   assert.equal((await client.open('unused', PROJECT_ID)).ok, false);
 });
+
+test('R3 worker accepts bounded name cursors and rejects invalid page payloads', {
+  skip: !existsSync(workerPath)
+}, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-worker-page-'));
+  const client = new CollaborationWorkerClient(workerPath);
+  try {
+    const opened = await client.open(root, PROJECT_ID);
+    if (!opened.ok) assert.fail(opened.message);
+    const connection = opened.data;
+    const db = new DatabaseSync(connection.databasePath);
+    try {
+      db.exec(`
+        INSERT INTO groups VALUES ('g', 'Alpha'), ('h', 'Beta');
+        INSERT INTO sessions(id, agent, name, role) VALUES
+          ('s1', 'codex', 'Same', 'A'), ('s2', 'codex', 'Same', 'B');
+        INSERT INTO memberships VALUES ('g', 'm1', 's1', 1, NULL), ('g', 'm2', 's2', 1, NULL);
+      `);
+    } finally {
+      db.close();
+    }
+    const groups = await connection.query('listGroups', { after: { name: 'Alpha', id: 'g' }, limit: 1 });
+    if (!groups.ok) assert.fail(groups.message);
+    assert.deepEqual(groups.data, [{ id: 'h', name: 'Beta' }]);
+    const members = await connection.query('listMembers', {
+      groupId: 'g', after: { name: 'Same', id: 'm1' }, limit: 1
+    });
+    if (!members.ok) assert.fail(members.message);
+    assert.ok(Array.isArray(members.data));
+    assert.deepEqual(members.data.map(m => m.membershipId), ['m2']);
+    for (const bad of [{ limit: 101 }, { limit: 1.5 }, { after: null },
+      { after: { name: 'Same' } }, { after: { name: 'Same', id: 'm1', extra: 1 } }]) {
+      const result = await connection.query('listMembers', { groupId: 'g', ...bad });
+      assert.equal(result.ok ? null : result.code, 'INVALID_INPUT');
+    }
+  } finally {
+    await client.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});

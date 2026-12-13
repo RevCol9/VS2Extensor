@@ -1,13 +1,13 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { validateGroupSwitch } from '../domain/membership';
 import { validateRevisionIntent } from '../domain/revisions';
 import type { ReceiveMode, RevisionStatus, Risk } from '../domain/types';
 import { commandHash, resultRef } from './command';
 import {
-  isOpaqueId, isReceiveMode, isRisk, isSequence, isText, isTimestamp, isTopic, limits,
+  isNameCursor, isOpaqueId, isPageSize, isReceiveMode, isRisk, isSequence, isText, isTimestamp, isTopic, limits,
   normalizeLabel, normalizeProfileInput, normalizeSequences, normalizeSessionInput, normalizeTopics,
-  validPage
+  validPage, type NameCursor
 } from './validation';
 import { runMigrations, SCHEMA_VERSION } from './migrations';
 import { backupProject, ensureCollaborationStorage } from './paths';
@@ -231,25 +231,34 @@ export class CollaborationStore {
     ).get(requestId)));
   }
 
-  listGroups(): StorageResult<GroupRecord[]> {
-    return this.read(() => this.database.prepare(
-      'SELECT id, name FROM groups ORDER BY name, id'
-    ).all().map(row => ({
+  listGroups(after?: NameCursor, limit = 30): StorageResult<GroupRecord[]> {
+    if (!isPageSize(limit) || (after !== undefined && !isNameCursor(after))) {
+      return invalidInput('Invalid group page.');
+    }
+    return this.read(() => this.database.prepare(`
+      SELECT id, name FROM groups
+      ${after ? 'WHERE (name, id) > (?, ?)' : ''}
+      ORDER BY name, id LIMIT ?
+    `).all(...(after ? [after.name, after.id] : []), limit).map(row => ({
       id: text(row.id),
       name: text(row.name)
     })));
   }
 
-  listMembers(groupId: string): StorageResult<MemberSummary[]> {
-    if (!isOpaqueId(groupId)) return invalidInput('Invalid group id.');
+  listMembers(groupId: string, after?: NameCursor, limit = 30): StorageResult<MemberSummary[]> {
+    if (!isOpaqueId(groupId) || !isPageSize(limit) ||
+      (after !== undefined && !isNameCursor(after))) {
+      return invalidInput('Invalid member page.');
+    }
     return this.read(() => this.database.prepare(`
       SELECT m.group_id, m.id, m.session_id, m.joined_ms,
         s.agent, s.name, s.role, s.mode
       FROM memberships m
       JOIN sessions s ON s.id = m.session_id
       WHERE m.group_id = ? AND m.left_ms IS NULL
-      ORDER BY s.name, m.id
-    `).all(groupId).map(row => ({
+        ${after ? 'AND (s.name, m.id) > (?, ?)' : ''}
+      ORDER BY s.name, m.id LIMIT ?
+    `).all(groupId, ...(after ? [after.name, after.id] : []), limit).map(row => ({
       groupId: text(row.group_id),
       membershipId: text(row.id),
       sessionId: text(row.session_id),
@@ -686,37 +695,28 @@ export class CollaborationStore {
           return notAuthorized('Active membership not found.');
         }
 
-        let changedReceipt = false;
-        for (const seq of seqs) {
-          const revision = this.database.prepare(`
-            SELECT r.status, r.author_member, r.topic
-            FROM revisions r
-            WHERE r.group_id = ? AND r.seq = ?
-          `).get(input.groupId, seq);
-          if (!revision || revisionStatus(revision.status) !== 'active') {
-            return notAuthorized('Revision is not currently deliverable.');
-          }
-          if (nullableText(revision.author_member) === input.membershipId) {
-            return notAuthorized('Authors cannot confirm their own revision.');
-          }
-          const subscribed = this.database.prepare(`
-            SELECT 1 AS found FROM subscriptions
-            WHERE group_id = ? AND member_id = ? AND topic = ?
-          `).get(input.groupId, input.membershipId, text(revision.topic));
-          if (!subscribed) {
-            return notAuthorized('Membership is not subscribed to this topic.');
-          }
-
-          const insert = this.database.prepare(`
-            INSERT OR IGNORE INTO receipts (group_id, member_id, seq, received_ms)
-            VALUES (?, ?, ?, ?)
-          `).run(input.groupId, input.membershipId, seq, input.receivedAtMs);
-          changedReceipt ||= Number(insert.changes) === 1;
+        // Sequences are unique and bounded. Both queries share the same write transaction.
+        const slots = seqs.map(() => '?').join(',');
+        const eligible = this.database.prepare(`
+          SELECT COUNT(*) AS n
+          FROM revisions r
+          JOIN subscriptions t ON t.group_id = r.group_id AND t.topic = r.topic
+          WHERE r.group_id = ? AND t.member_id = ? AND r.seq IN (${slots})
+            AND r.status = 'active'
+            AND (r.author_member IS NULL OR r.author_member <> t.member_id)
+        `).get(input.groupId, input.membershipId, ...seqs);
+        if (eligible?.n !== seqs.length) {
+          return notAuthorized('One or more revisions are not currently deliverable to this member.');
         }
 
-        return changedReceipt
-          ? changed(resultRef([input.groupId, input.membershipId, seqs]))
-          : unchanged(resultRef([input.groupId, input.membershipId, seqs]));
+        const insert = this.database.prepare(`
+          INSERT INTO receipts (group_id, member_id, seq, received_ms)
+          SELECT group_id, ?, seq, ? FROM revisions
+          WHERE group_id = ? AND seq IN (${slots})
+          ON CONFLICT(group_id, member_id, seq) DO NOTHING
+        `).run(input.membershipId, input.receivedAtMs, input.groupId, ...seqs);
+        const ref = resultRef([input.groupId, input.membershipId, seqs]);
+        return Number(insert.changes) > 0 ? changed(ref) : unchanged(ref);
       }
     );
   }
@@ -735,10 +735,18 @@ export class CollaborationStore {
         throw storeFailure('NOT_FOUND', 'Active membership not found.');
       }
 
-      const where = `
-        m.group_id = ? AND m.id = ? AND m.left_ms IS NULL
-        AND r.status = 'active'
-        AND (r.author_member IS NULL OR r.author_member <> m.id)
+      // Keep the aggregate independent of the page cursor, with identical visibility rules.
+      const visible = `
+        FROM memberships m
+        JOIN sessions s ON s.id = m.session_id
+        JOIN revisions r ON r.group_id = m.group_id
+        JOIN subscriptions t ON t.group_id = m.group_id
+          AND t.member_id = m.id AND t.topic = r.topic
+        LEFT JOIN receipts rc ON rc.group_id = m.group_id
+          AND rc.member_id = m.id AND rc.seq = r.seq
+        WHERE m.group_id = ? AND m.id = ? AND m.left_ms IS NULL
+          AND r.status = 'active'
+          AND (r.author_member IS NULL OR r.author_member <> m.id)
       `;
       const counts = this.database.prepare(`
         SELECT
@@ -749,33 +757,18 @@ export class CollaborationStore {
             AND (r.critical = 1 OR s.mode = 'confirm') THEN 1 ELSE 0 END) AS approval,
           SUM(CASE WHEN rc.received_ms IS NULL AND s.mode = 'auto'
             AND r.critical = 0 THEN 1 ELSE 0 END) AS ready
-        FROM memberships m
-        JOIN sessions s ON s.id = m.session_id
-        JOIN revisions r ON r.group_id = m.group_id
-        JOIN subscriptions t ON t.group_id = m.group_id
-          AND t.member_id = m.id AND t.topic = r.topic
-        LEFT JOIN receipts rc ON rc.group_id = m.group_id
-          AND rc.member_id = m.id AND rc.seq = r.seq
-        WHERE ${where}
+        ${visible}
       `).get(groupId, membershipId);
 
-      const filters = beforeSeq !== undefined
-        ? { sql: 'AND r.seq < ?', values: [groupId, membershipId, beforeSeq, limit] }
-        : { sql: '', values: [groupId, membershipId, limit] };
       const rows = this.database.prepare(`
         SELECT r.seq, r.title, r.critical, s.mode, rc.received_ms
-        FROM memberships m
-        JOIN sessions s ON s.id = m.session_id
-        JOIN revisions r ON r.group_id = m.group_id
-        JOIN subscriptions t ON t.group_id = m.group_id
-          AND t.member_id = m.id AND t.topic = r.topic
-        LEFT JOIN receipts rc ON rc.group_id = m.group_id
-          AND rc.member_id = m.id AND rc.seq = r.seq
-        WHERE ${where} ${filters.sql}
+        ${visible} ${beforeSeq === undefined ? '' : 'AND r.seq < ?'}
         ORDER BY r.seq DESC
         LIMIT ?
-      `).all(...filters.values as SQLInputValue[]);
+      `).all(groupId, membershipId, ...(beforeSeq === undefined ? [] : [beforeSeq]), limit + 1);
 
+      const hasMore = rows.length > limit;
+      if (hasMore) rows.pop();
       const items = rows.map(row => ({
         seq: integer(row.seq),
         title: text(row.title),
@@ -791,7 +784,7 @@ export class CollaborationStore {
           approval: integer(counts?.approval),
           ready: integer(counts?.ready)
         },
-        ...(items.length === limit ? { nextCursor: items.at(-1)?.seq } : {})
+        ...(hasMore ? { nextCursor: items.at(-1)?.seq } : {})
       };
     });
   }

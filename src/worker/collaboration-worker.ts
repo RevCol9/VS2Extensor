@@ -1,4 +1,5 @@
 import { parentPort } from 'node:worker_threads';
+import { isNameCursor } from '../collaboration/storage/validation';
 import {
   openCollaborationStore,
   type CollaborationStore,
@@ -117,11 +118,11 @@ function handleQuery(
       if (!matches(payload, { commandId: string })) break;
       return current.hasCommand(payload.commandId);
     case 'listGroups':
-      if (Object.keys(payload).length) break;
-      return current.listGroups();
+      if (!matches(payload, namePage)) break;
+      return current.listGroups(payload.after, payload.limit);
     case 'listMembers':
-      if (!matches(payload, { groupId: string })) break;
-      return current.listMembers(payload.groupId);
+      if (!matches(payload, { ...namePage, groupId: string })) break;
+      return current.listMembers(payload.groupId, payload.after, payload.limit);
     case 'getSession':
       if (!matches(payload, { sessionId: string })) break;
       return current.getSession(payload.sessionId);
@@ -158,6 +159,7 @@ function optional<T>(check: Check<T>): Check<T | undefined> {
 
 const string: Check<string> = value => typeof value === 'string';
 const integer: Check<number> = (value): value is number => Number.isSafeInteger(value);
+const namePage = { after: optional(isNameCursor), limit: optional(integer) };
 const page = { groupId: string, beforeSeq: optional(integer), limit: optional(integer) };
 const topics: Check<string[]> = (value): value is string[] =>
   Array.isArray(value) && value.every(string);
