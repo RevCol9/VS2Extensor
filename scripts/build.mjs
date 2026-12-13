@@ -24,6 +24,17 @@ const buildContexts = await Promise.all([
     sourcemap: true,
     legalComments: 'none',
     logLevel: 'info'
+  }),
+  context({
+    entryPoints: ['src/worker/collaboration-worker.ts'],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node22',
+    outfile: 'dist/collaboration-worker.cjs',
+    sourcemap: true,
+    legalComments: 'none',
+    logLevel: 'info'
   })
 ]);
 

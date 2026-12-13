@@ -1,0 +1,94 @@
+export type StorageErrorCode =
+  | 'INVALID_DATA_ROOT'
+  | 'INVALID_PROJECT_ID'
+  | 'STORAGE_UNAVAILABLE'
+  | 'STORAGE_BUSY'
+  | 'STORAGE_IO'
+  | 'SCHEMA_UNKNOWN'
+  | 'SCHEMA_UNSUPPORTED'
+  | 'PROJECT_MISMATCH'
+  | 'INVALID_INPUT'
+  | 'NOT_FOUND'
+  | 'CONFLICT'
+  | 'REVISION_CONFLICT'
+  | 'IDEMPOTENCY_MISMATCH'
+  | 'NOT_AUTHORIZED'
+  | 'INVALID_STATE';
+
+export type StorageResult<T> =
+  | {
+    ok: true;
+    data: T;
+    stateRevision: number;
+    replayed: boolean;
+  }
+  | {
+    ok: false;
+    code: StorageErrorCode;
+    message: string;
+  };
+
+export interface GroupRecord {
+  id: string;
+  name: string;
+}
+
+export interface SessionRecord {
+  id: string;
+  agent: string;
+  name: string;
+  role: string;
+  rules: string;
+  fileLabel?: string;
+  workNote: string;
+  mode: 'confirm' | 'auto' | 'paused';
+}
+
+export interface MemberSummary {
+  groupId: string;
+  membershipId: string;
+  sessionId: string;
+  agent: string;
+  name: string;
+  role: string;
+  mode: SessionRecord['mode'];
+  joinedAtMs: number;
+}
+
+export interface RevisionSummary {
+  groupId: string;
+  seq: number;
+  subject: string;
+  topic: string;
+  title: string;
+  risk: 'normal' | 'critical';
+  status: 'active' | 'review' | 'replaced' | 'withdrawn';
+  publishedAtMs: number;
+}
+
+export interface RevisionDetail extends RevisionSummary {
+  baseSeq?: number;
+  authorMembershipId?: string;
+  body: string;
+}
+
+export interface InboxCounts {
+  total: number;
+  received: number;
+  paused: number;
+  approval: number;
+  ready: number;
+}
+
+export interface InboxItemSummary {
+  seq: number;
+  title: string;
+  state: 'received' | 'paused' | 'approval' | 'ready';
+}
+
+export interface InboxPage {
+  membershipId: string;
+  items: InboxItemSummary[];
+  counts: InboxCounts;
+  nextCursor?: number;
+}
