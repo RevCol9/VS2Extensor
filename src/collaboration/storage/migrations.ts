@@ -20,6 +20,12 @@ export interface MigrationOptions {
   backup?: (currentVersion: number) => void;
 }
 
+const indexes = {
+  one_live_membership: 'CREATE UNIQUE INDEX one_live_membership ON memberships(session_id) WHERE left_ms IS NULL',
+  one_current_subject: "CREATE UNIQUE INDEX one_current_subject ON revisions(group_id, subject) WHERE status IN ('active', 'review')",
+  revisions_summary: 'CREATE INDEX revisions_summary ON revisions(group_id, status, seq DESC)'
+};
+
 export const MIGRATIONS: readonly Migration[] = Object.freeze([{
   version: 1,
   up(database, projectId) {
@@ -56,9 +62,6 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([{
         PRIMARY KEY (group_id, id)
       ) STRICT;
 
-      CREATE UNIQUE INDEX one_live_membership
-        ON memberships(session_id) WHERE left_ms IS NULL;
-
       CREATE TABLE subscriptions (
         group_id TEXT NOT NULL,
         member_id TEXT NOT NULL,
@@ -84,12 +87,6 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([{
         FOREIGN KEY (group_id, author_member) REFERENCES memberships(group_id, id)
       ) STRICT;
 
-      CREATE UNIQUE INDEX one_current_subject
-        ON revisions(group_id, subject) WHERE status IN ('active', 'review');
-
-      CREATE INDEX revisions_summary
-        ON revisions(group_id, status, seq DESC);
-
       CREATE TABLE receipts (
         group_id TEXT NOT NULL,
         member_id TEXT NOT NULL,
@@ -107,11 +104,69 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([{
         result_ref TEXT NOT NULL
       ) STRICT;
     `);
+    for (const sql of Object.values(indexes)) database.exec(sql);
     database.prepare(
       'INSERT INTO meta (singleton, project_id, state_rev) VALUES (1, ?, 0)'
     ).run(projectId);
   }
 }]);
+
+// Only migration paths scan data. Reopening v1 checks the catalog and the singleton row.
+const columns = {
+  meta: 'singleton, project_id, state_rev',
+  groups: 'id, name',
+  sessions: 'id, agent, name, role, rules, file_label, work_note, mode',
+  memberships: 'group_id, id, session_id, joined_ms, left_ms',
+  subscriptions: 'group_id, member_id, topic',
+  revisions: 'group_id, seq, subject, base_seq, author_member, topic, title, body, critical, status, published_ms',
+  receipts: 'group_id, member_id, seq, received_ms',
+  commands: 'request_id, operation, input_hash, result_ref'
+};
+
+export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
+
+function checkSchema(database: DatabaseSync, projectId: string): number {
+  const catalog = new Map(database.prepare(
+    "SELECT name, type, sql FROM sqlite_schema WHERE type IN ('table', 'index')"
+  ).all().map(row => [row.name, row]));
+  for (const [table, names] of Object.entries(columns)) {
+    if (catalog.get(table)?.type !== 'table') throw new SchemaError('SCHEMA_UNKNOWN', 'Missing table: ' + table);
+    try {
+      database.prepare(`SELECT ${names} FROM ${table} LIMIT 0`);
+    } catch {
+      throw new SchemaError('SCHEMA_UNKNOWN', 'Invalid columns: ' + table);
+    }
+  }
+  for (const [index, expected] of Object.entries(indexes)) {
+    // Earlier v1 builds formatted the same CREATE INDEX statements across multiple lines.
+    const sql = catalog.get(index)?.sql;
+    if (typeof sql !== 'string' || sql.replace(/\s+/g, ' ') !== expected) {
+      throw new SchemaError('SCHEMA_UNKNOWN', 'Missing or invalid index: ' + index);
+    }
+  }
+  const meta = database.prepare('SELECT singleton, project_id, state_rev FROM meta LIMIT 2').all();
+  const row = meta[0];
+  if (meta.length !== 1 || row.singleton !== 1 || typeof row.state_rev !== 'number' ||
+    !Number.isSafeInteger(row.state_rev) || row.state_rev < 0) {
+    throw new SchemaError('SCHEMA_UNKNOWN', 'Invalid project metadata.');
+  }
+  if (row.project_id !== projectId) {
+    throw new SchemaError('PROJECT_MISMATCH', 'Database belongs to another project.');
+  }
+  return row.state_rev;
+}
+
+class SchemaError extends Error {
+  constructor(readonly code: StorageErrorCode, message: string) {
+    super(message);
+  }
+}
+
+function rowCounts(database: DatabaseSync): number[] {
+  return Object.keys(columns).map(table =>
+    Number(database.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()?.count)
+  );
+}
 
 export function runMigrations(
   database: DatabaseSync,
@@ -119,71 +174,53 @@ export function runMigrations(
   options: MigrationOptions = {}
 ): MigrationResult {
   const migrations = options.migrations ?? MIGRATIONS;
-  const version = readUserVersion(database);
-  const targetVersion = migrations.reduce(
-    (maximum, migration) => Math.max(maximum, migration.version),
-    0
-  );
-  if (version > targetVersion) {
-    return failure('SCHEMA_UNSUPPORTED', `Database version ${version} is newer than supported.`);
-  }
-  if (version === 0 && hasUserTables(database)) {
-    return failure('SCHEMA_UNKNOWN', 'Database has tables but no supported schema version.');
+  const target = migrations.length;
+  if (!target || migrations.some((migration, i) => migration.version !== i + 1)) {
+    return failure('SCHEMA_UNSUPPORTED', 'Database migration sequence has a gap.');
   }
 
-  let currentVersion = version;
+  let started = false;
   try {
-    for (const migration of [...migrations].sort((left, right) =>
-      left.version - right.version
-    )) {
-      if (migration.version <= currentVersion) continue;
-      if (migration.version !== currentVersion + 1) {
-        return failure('SCHEMA_UNSUPPORTED', 'Database migration sequence has a gap.');
+    // The preflight version only selects the lock. Another opener may finish before we acquire it.
+    database.exec(readUserVersion(database) < target ? 'BEGIN IMMEDIATE' : 'BEGIN');
+    started = true;
+    const version = readUserVersion(database);
+    if (version < 0 || version > target) {
+      throw new SchemaError('SCHEMA_UNSUPPORTED', 'Unsupported database version: ' + version);
+    }
+    if (version === 0 && hasUserTables(database)) {
+      throw new SchemaError('SCHEMA_UNKNOWN', 'Existing database has no supported schema version.');
+    }
+    const stateRevision = version ? checkSchema(database, projectId) : 0;
+    if (version > 0 && version < target) {
+      if (!options.backup && database.prepare('PRAGMA database_list').get()?.file) {
+        throw new SchemaError('STORAGE_IO', 'Upgrading a file database requires a backup.');
       }
-      if (currentVersion > 0) options.backup?.(currentVersion);
-
-      database.exec('BEGIN IMMEDIATE');
-      try {
-        migration.up(database, projectId);
-        database.exec(`PRAGMA user_version = ${migration.version}`);
-        database.exec('COMMIT');
-        currentVersion = migration.version;
-      } catch (error) {
-        rollback(database);
-        throw error;
+      options.backup?.(version);
+    }
+    for (const migration of migrations.slice(version)) {
+      const before = migration.version > 1 ? rowCounts(database) : [];
+      migration.up(database, projectId);
+      const nextRevision = checkSchema(database, projectId);
+      const after = before.length ? rowCounts(database) : [];
+      if (nextRevision !== stateRevision || before.some((count, i) => count !== after[i])) {
+        throw new SchemaError('SCHEMA_UNKNOWN', 'Migration did not preserve project data.');
+      }
+      if (database.prepare('PRAGMA foreign_key_check').get() ||
+        database.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok') {
+        throw new SchemaError('SCHEMA_UNKNOWN', 'Database integrity check failed.');
+      }
+      database.exec(`PRAGMA user_version = ${migration.version}`);
+      if (readUserVersion(database) !== migration.version) {
+        throw new SchemaError('SCHEMA_UNKNOWN', 'Schema version verification failed.');
       }
     }
-
-    const project = database.prepare(
-      'SELECT project_id, state_rev FROM meta WHERE singleton = 1'
-    ).get() as { project_id?: unknown; state_rev?: unknown } | undefined;
-    if (
-      !project ||
-      project.project_id !== projectId ||
-      !Number.isSafeInteger(project.state_rev)
-    ) {
-      return failure('PROJECT_MISMATCH', 'Database belongs to another project.');
-    }
-
-    const foreignKeyIssues = database.prepare('PRAGMA foreign_key_check').all();
-    if (foreignKeyIssues.length > 0) {
-      return failure('SCHEMA_UNKNOWN', 'Database contains foreign key violations.');
-    }
-    const quickCheck = database.prepare('PRAGMA quick_check').get() as
-      { quick_check?: unknown } | undefined;
-    if (quickCheck?.quick_check !== 'ok') {
-      return failure('SCHEMA_UNKNOWN', 'Database integrity check failed.');
-    }
-
-    return {
-      ok: true,
-      version: currentVersion,
-      stateRevision: project.state_rev as number,
-      upgraded: currentVersion > version
-    };
+    database.exec('COMMIT');
+    return { ok: true, version: target, stateRevision, upgraded: version < target };
   } catch (error) {
+    if (started) rollback(database);
     return failure(
-      isBusy(error) ? 'STORAGE_BUSY' : 'STORAGE_IO',
+      error instanceof SchemaError ? error.code : isBusy(error) ? 'STORAGE_BUSY' : 'STORAGE_IO',
       error instanceof Error ? error.message : String(error)
     );
   }
@@ -198,7 +235,7 @@ export function readUserVersion(database: DatabaseSync): number {
 function hasUserTables(database: DatabaseSync): boolean {
   return database.prepare(`
     SELECT name FROM sqlite_master
-    WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+    WHERE name NOT GLOB 'sqlite_*'
     LIMIT 1
   `).all().length > 0;
 }

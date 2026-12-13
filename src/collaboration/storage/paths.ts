@@ -1,4 +1,7 @@
+import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { lstat, mkdir, realpath, stat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import { isAbsolute, join } from 'node:path';
 import { isPathWithinWorkspace } from '../../workspace/scope';
 
@@ -19,6 +22,10 @@ export interface StoragePathOptions {
   projectId: string;
 }
 
+function forbiddenRoot(path: string): boolean {
+  return /^(?:\\\\|\/\/)/.test(path) || /(?:^|[\\/])(?:plugin_data|agy-powertools)(?:[\\/]|$)/i.test(path);
+}
+
 export async function ensureCollaborationStorage(
   options: StoragePathOptions
 ): Promise<StoragePathResult> {
@@ -26,15 +33,12 @@ export async function ensureCollaborationStorage(
     return failure('INVALID_PROJECT_ID', 'Project id must be a lowercase SHA-256 value.');
   }
 
-  const requestedRoot = options.dataRoot.trim();
+  const requestedRoot = options.dataRoot;
   if (!requestedRoot || !isAbsolute(requestedRoot)) {
     return failure('INVALID_DATA_ROOT', 'Data root must be an absolute path.');
   }
-  if (/^(?:\\\\|\/\/)/.test(requestedRoot)) {
-    return failure('INVALID_DATA_ROOT', 'Network data roots are not supported.');
-  }
-  if (/(?:^|[\\/])agy-powertools(?:[\\/]|$)/i.test(requestedRoot)) {
-    return failure('INVALID_DATA_ROOT', 'Data root cannot target another plugin directory.');
+  if (forbiddenRoot(requestedRoot)) {
+    return failure('INVALID_DATA_ROOT', 'Network and plugin directories are not data roots.');
   }
 
   try {
@@ -44,6 +48,7 @@ export async function ensureCollaborationStorage(
     }
     let current = await realpath(requestedRoot);
     const root = current;
+    if (forbiddenRoot(root)) return failure('INVALID_DATA_ROOT', 'Unsafe resolved data root.');
     const segments = [
       'plugin_data',
       'extensor',
@@ -54,17 +59,19 @@ export async function ensureCollaborationStorage(
 
     for (const segment of segments) {
       const next = join(current, segment);
-      try {
-        const info = await lstat(next);
-        if (info.isSymbolicLink()) {
-          return failure('INVALID_DATA_ROOT', 'Storage path cannot contain symbolic links.');
-        }
-        if (!info.isDirectory()) {
-          return failure('INVALID_DATA_ROOT', 'Storage path component is not a directory.');
-        }
-      } catch (error) {
+      const info = await lstat(next).catch(async error => {
         if (!isMissing(error)) throw error;
-        await mkdir(next);
+        try {
+          await mkdir(next, { mode: 0o700 });
+        } catch (creationError) {
+          if (!(creationError instanceof Error && 'code' in creationError && creationError.code === 'EEXIST')) {
+            throw creationError;
+          }
+        }
+        return lstat(next);
+      });
+      if (!info.isDirectory() || info.isSymbolicLink()) {
+        return failure('INVALID_DATA_ROOT', 'Storage path must contain only real directories.');
       }
 
       current = await realpath(next);
@@ -93,6 +100,27 @@ export async function ensureCollaborationStorage(
       isBusy(error) ? 'STORAGE_BUSY' : 'STORAGE_IO',
       error instanceof Error ? error.message : String(error)
     );
+  }
+}
+
+// Called only after the migration writer lock is held. A second reader includes committed WAL pages.
+export function backupProject(
+  Database: typeof DatabaseSync,
+  path: Extract<StoragePathResult, { ok: true }>,
+  version: number
+): void {
+  const directory = join(path.projectDirectory, 'backups');
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const info = lstatSync(directory);
+  if (!info.isDirectory() || info.isSymbolicLink() || realpathSync(directory) !== directory) {
+    throw new Error('Unsafe backup directory.');
+  }
+  const source = new Database(path.databasePath, { readOnly: true });
+  try {
+    const destination = join(directory, `state-v${version}-${randomUUID()}.sqlite`);
+    source.prepare('VACUUM INTO ?').run(destination);
+  } finally {
+    source.close();
   }
 }
 

@@ -1,23 +1,256 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ensureCollaborationStorage } from '../src/collaboration/storage/paths';
+import { backupProject, ensureCollaborationStorage } from '../src/collaboration/storage/paths';
 import {
   MIGRATIONS,
   readUserVersion,
   runMigrations
 } from '../src/collaboration/storage/migrations';
-import {
-  openCollaborationStore
-} from '../src/collaboration/storage/store';
-
-/** @typedef {import('../src/collaboration/storage/store').CollaborationStore} CollaborationStore */
+import { CollaborationStore, openCollaborationStore } from '../src/collaboration/storage/store';
 
 const PROJECT_ID = 'a'.repeat(64);
+
+/** @param {import('node:test').TestContext} t */
+async function temporaryRoot(t) {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-storage-r2-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  return root;
+}
+
+/** @param {import('node:test').TestContext} t */
+function memoryStore(t) {
+  const db = new DatabaseSync(':memory:');
+  const migrated = runMigrations(db, PROJECT_ID);
+  if (!migrated.ok) assert.fail(migrated.message);
+  const store = new CollaborationStore(db, PROJECT_ID, ':memory:');
+  t.after(() => store.close());
+  seedGroupAndMember(store);
+  return { db, store };
+}
+
+const revision = /** @type {const} */ ({
+  requestId: 'revision', groupId: 'group-main', subject: 'api.one',
+  topic: 'api', title: 'One', body: 'one', risk: 'normal', status: 'active', publishedAtMs: 1
+});
+
+test('R2 reads inbox counts, rows and revision from the same WAL snapshot', async t => {
+  const root = await temporaryRoot(t);
+  const writer = requireOpen(await openCollaborationStore({ dataRoot: root, projectId: PROJECT_ID }));
+  const readerDb = new DatabaseSync(writer.databasePath);
+  const reader = new CollaborationStore(readerDb, PROJECT_ID, writer.databasePath);
+  try {
+    seedGroupAndMember(writer);
+    assertResult(writer.publishRevision(revision));
+    const before = assertResult(writer.getStateRevision()).data;
+    const prepare = readerDb.prepare.bind(readerDb);
+    let injected = false;
+    readerDb.prepare = sql => {
+      if (!injected && sql.includes('SELECT r.seq, r.title')) {
+        injected = true;
+        assertResult(writer.setSubscriptions({
+          requestId: 'unsubscribe', groupId: 'group-main', membershipId: 'member-a', topics: []
+        }));
+      }
+      return prepare(sql);
+    };
+    const snapshot = assertResult(reader.projectInbox('group-main', 'member-a'));
+    assert.ok(injected);
+    assert.equal(snapshot.data.counts.total, 1);
+    assert.equal(snapshot.data.items.length, 1);
+    assert.equal(snapshot.stateRevision, before);
+    assert.equal(reader.getSession('missing').ok, false);
+    const next = assertResult(reader.projectInbox('group-main', 'member-a'));
+    assert.equal(next.data.counts.total, 0);
+    assert.equal(next.stateRevision, before + 1);
+  } finally {
+    reader.close();
+    writer.close();
+  }
+});
+
+test('R2 initializes a shared storage directory concurrently without EEXIST', async t => {
+  const dataRoot = await temporaryRoot(t);
+  const paths = await Promise.all(Array.from({ length: 8 }, () =>
+    ensureCollaborationStorage({ dataRoot, projectId: PROJECT_ID })));
+  for (const path of paths) assert.deepEqual(path, paths[0]);
+  assert.ok(paths[0].ok);
+});
+
+test('R2 blocks wrong projects before backup, migration or changing journal mode', async t => {
+  const dataRoot = await temporaryRoot(t);
+  const path = await ensureCollaborationStorage({ dataRoot, projectId: PROJECT_ID });
+  if (!path.ok) assert.fail(path.message);
+  const db = new DatabaseSync(path.databasePath);
+  try {
+    assert.ok(runMigrations(db, 'b'.repeat(64)).ok);
+    const journal = () => db.prepare('PRAGMA journal_mode').get()?.journal_mode;
+    const before = journal();
+    let touches = 0;
+    const result = runMigrations(db, PROJECT_ID, {
+      migrations: [...MIGRATIONS, { version: 2, up() { touches++; } }],
+      backup() { touches++; }
+    });
+    assert.equal(result.ok ? null : result.code, 'PROJECT_MISMATCH');
+    assert.equal(touches, 0);
+    assert.equal(readUserVersion(db), 1);
+    const opened = await openCollaborationStore({ dataRoot, projectId: PROJECT_ID });
+    if (opened.ok) opened.store.close();
+    assert.equal(opened.ok ? null : opened.code, 'PROJECT_MISMATCH');
+    assert.equal(journal(), before);
+  } finally {
+    db.close();
+  }
+});
+
+test('R2 rejects an incomplete v1 and avoids scanning history on a normal reopen', t => {
+  const { db } = memoryStore(t);
+  const prepare = db.prepare.bind(db);
+  /** @type {string[]} */
+  const scans = [];
+  db.prepare = sql => {
+    if (/foreign_key_check|integrity_check|quick_check|count\(\*\)/i.test(sql)) scans.push(sql);
+    return prepare(sql);
+  };
+  assert.ok(runMigrations(db, PROJECT_ID).ok);
+  assert.deepEqual(scans, []);
+  db.exec('DROP TABLE commands');
+  const broken = runMigrations(db, PROJECT_ID);
+  assert.equal(broken.ok ? null : broken.code, 'SCHEMA_UNKNOWN');
+});
+
+test('R2 rejects a non-unique substitute for a mandatory partial index', t => {
+  const { db } = memoryStore(t);
+  db.exec('DROP INDEX one_current_subject; CREATE INDEX one_current_subject ON revisions(subject)');
+  const broken = runMigrations(db, PROJECT_ID);
+  assert.equal(broken.ok ? null : broken.code, 'SCHEMA_UNKNOWN');
+});
+
+test('R2 refuses linked backup directories and aliases to other plugin roots', async t => {
+  const dataRoot = await temporaryRoot(t);
+  const path = await ensureCollaborationStorage({ dataRoot, projectId: PROJECT_ID });
+  if (!path.ok) assert.fail(path.message);
+  const foreign = join(dataRoot, 'plugin_data', 'other-plugin');
+  const alias = join(dataRoot, 'alias');
+  await mkdir(foreign);
+  const kind = process.platform === 'win32' ? 'junction' : 'dir';
+  try {
+    await symlink(foreign, alias, kind);
+    await symlink(foreign, join(path.projectDirectory, 'backups'), kind);
+  } catch (error) {
+    t.skip('Symlink creation unavailable: ' + String(error));
+    return;
+  }
+  const result = await ensureCollaborationStorage({ dataRoot: alias, projectId: PROJECT_ID });
+  assert.equal(result.ok ? null : result.code, 'INVALID_DATA_ROOT');
+  assert.throws(() => backupProject(DatabaseSync, path, 1), /Unsafe backup directory/);
+  assert.deepEqual(await readdir(foreign), []);
+});
+
+test('R2 normalizes labels without truncation and only accepts explicit valid subscriptions', t => {
+  const { store } = memoryStore(t);
+  const create = { requestId: 'different', id: 'different' };
+  assert.equal(store.createGroup({ ...create, name: 'g'.repeat(33) }).ok, false);
+  assertResult(store.createGroup({ ...create, name: ' Cafe\u0301 ' }));
+  assert.equal(assertResult(store.createGroup({ ...create, name: 'Café' })).replayed, true);
+  const pair = { groupId: 'group-main', membershipId: 'member-a' };
+  const command = { ...pair, requestId: 'settings', topics: ['model', 'api'] };
+  assertResult(store.setSubscriptions(command));
+  assert.equal(assertResult(store.setSubscriptions({ ...command, topics: ['api', 'model'] })).replayed, true);
+  const malformed = { ...command, requestId: 'bad-settings' };
+  Reflect.set(malformed, 'topics', [null]);
+  const result = store.setSubscriptions(malformed);
+  assert.equal(result.ok ? null : result.code, 'INVALID_INPUT');
+  assertResult(store.publishRevision(revision));
+  assert.equal(assertResult(store.projectInbox(pair.groupId, pair.membershipId)).data.counts.total, 1);
+});
+
+test('R2 rolls back failed migration postconditions and preserves the original version', t => {
+  const { db } = memoryStore(t);
+  for (const sql of [
+    'DELETE FROM meta', 'DROP INDEX one_current_subject', 'DELETE FROM subscriptions',
+    "PRAGMA defer_foreign_keys = ON; UPDATE subscriptions SET member_id = 'missing'"
+  ]) {
+    const result = runMigrations(db, PROJECT_ID, {
+      migrations: [...MIGRATIONS, { version: 2, up(d) { d.exec(sql); } }]
+    });
+    assert.equal(result.ok, false, sql);
+    assert.equal(readUserVersion(db), 1);
+    assert.ok(runMigrations(db, PROJECT_ID).ok);
+    assert.equal(db.prepare('SELECT member_id FROM subscriptions').get()?.member_id, 'member-a');
+  }
+});
+
+test('R2 rejects partial batches and preserves subscriptions, receipts and command ids', t => {
+  const { store } = memoryStore(t);
+  const pair = { groupId: 'group-main', membershipId: 'member-a' };
+  assertResult(store.publishRevision(revision));
+  const before = assertResult(store.projectInbox(pair.groupId, pair.membershipId));
+  for (const seqs of [[1, 0], [1, 1], [1, -1], [1, 1.5], [1, Number.NaN]]) {
+    const result = store.confirmReceipts({ ...pair, seqs, requestId: 'receipt', receivedAtMs: 0 });
+    assert.equal(result.ok ? null : result.code, 'INVALID_INPUT');
+  }
+  for (const topics of [[''], ['api', '  '], ['api', 'api'], ['unknown']]) {
+    const result = store.setSubscriptions({ ...pair, topics, requestId: 'subs' });
+    assert.equal(result.ok ? null : result.code, 'INVALID_INPUT');
+  }
+  assert.deepEqual(store.projectInbox(pair.groupId, pair.membershipId), before);
+  assert.equal(assertResult(store.hasCommand('receipt')).data, false);
+  assert.equal(assertResult(store.hasCommand('subs')).data, false);
+  assertResult(store.confirmReceipts({ ...pair, seqs: [1], requestId: 'receipt', receivedAtMs: 0 }));
+  assertResult(store.setSubscriptions({ ...pair, topics: [], requestId: 'subs' }));
+  assert.equal(assertResult(store.projectInbox(pair.groupId, pair.membershipId)).data.counts.total, 0);
+});
+
+test('R2 rejects lossy writes before hashing and preserves exact Markdown whitespace', t => {
+  const { store } = memoryStore(t);
+  const profile = { requestId: 'profile', id: 'session-a' };
+  const before = assertResult(store.getSession(profile.id));
+  for (const patch of [
+    { name: '  ' }, { role: 'a'.repeat(29) }, { rules: 'x'.repeat(1201) },
+    { workNote: 'x'.repeat(8001) }, { fileLabel: '../rule.md' }, { fileLabel: '.md' },
+    { fileLabel: 'rule.txt' }, { fileLabel: 'a\nb.md' }
+  ]) {
+    const result = store.saveProfile({ ...profile, ...patch });
+    assert.equal(result.ok ? null : result.code, 'INVALID_INPUT');
+  }
+  assert.deepEqual(store.getSession(profile.id), before);
+  assertResult(store.saveProfile({ ...profile, rules: 'x'.repeat(1200), fileLabel: 'role.md' }));
+  const updated = assertResult(store.getSession(profile.id)).data;
+  assert.equal(updated.role, before.data.role);
+  assert.equal(updated.rules.length, 1200);
+  for (const patch of [
+    { body: 'x'.repeat(801) }, { title: 'x'.repeat(65) }, { subject: 'x'.repeat(129) },
+    { topic: 'unsupported' }, { body: ' \n' }, { sourceMemberId: '' }, { baseSeq: 0 }
+  ]) {
+    const result = store.publishRevision({ ...revision, ...patch });
+    assert.equal(result.ok ? null : result.code, 'INVALID_INPUT');
+  }
+  const body = '    indented code\n\n';
+  assertResult(store.publishRevision({ ...revision, body }));
+  assert.equal(assertResult(store.getRevision(revision.groupId, 1)).data.body, body);
+  const mismatch = store.publishRevision({ ...revision, body: body.trim() });
+  assert.equal(mismatch.ok ? null : mismatch.code, 'IDEMPOTENCY_MISMATCH');
+});
+
+test('R2 reports stale business baselines before stale views and preserves valid retries', t => {
+  const { store } = memoryStore(t);
+  const created = assertResult(store.publishRevision(revision));
+  const replacement = {
+    ...revision, baseSeq: 1, requestId: 'next', expectedStateRevision: created.stateRevision
+  };
+  assertResult(store.publishRevision(replacement));
+  const race = store.publishRevision({ ...replacement, requestId: 'other' });
+  assert.equal(race.ok ? null : race.code, 'REVISION_CONFLICT');
+  const stale = store.publishRevision({ ...replacement, baseSeq: 2, requestId: 'other' });
+  assert.equal(stale.ok ? null : stale.code, 'CONFLICT');
+  assert.equal(assertResult(store.publishRevision(replacement)).replayed, true);
+  assert.equal(assertResult(store.hasCommand('other')).data, false);
+});
 
 test('creates an isolated project storage path', async () => {
   const root = await mkdtemp(join(tmpdir(), 'extensor-path-'));
@@ -342,32 +575,146 @@ test('projects the inbox and rolls back an invalid receipt batch', async () => {
   }
 });
 
-test('keeps the previous schema when an upgrade fails', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'extensor-migration-'));
+test('backs up WAL data under lock and rolls back an interrupted file migration', async t => {
+  const dataRoot = await temporaryRoot(t);
+  const path = await ensureCollaborationStorage({ dataRoot, projectId: PROJECT_ID });
+  if (!path.ok) assert.fail(path.message);
+  const database = new DatabaseSync(path.databasePath);
+  const other = new DatabaseSync(path.databasePath);
   try {
-    const path = join(root, 'state.sqlite');
-    const database = new DatabaseSync(path);
     const migrated = runMigrations(database, PROJECT_ID);
     if (!migrated.ok) assert.fail(migrated.message);
+    database.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0');
     database.prepare('INSERT INTO groups (id, name) VALUES (?, ?)')
       .run('group-main', 'Main');
-
+    let started = false;
     const failed = runMigrations(database, PROJECT_ID, {
+      backup(version) {
+        assert.throws(() => other.exec('BEGIN IMMEDIATE'), /locked|busy/i);
+        backupProject(DatabaseSync, path, version);
+      },
       migrations: [...MIGRATIONS, {
         version: 2,
-        up() {
+        up(db) {
+          started = true;
+          db.exec("UPDATE groups SET name = 'Corrupted'");
           throw new Error('interrupted');
         }
       }]
     });
-    assert.equal(failed.ok, false);
+    assert.equal(started, true);
+    assert.equal(failed.ok ? null : failed.message, 'interrupted');
     assert.equal(readUserVersion(database), 1);
-    const count = database.prepare('SELECT COUNT(*) AS count FROM groups').get();
-    assert.equal(count?.count, 1);
-    database.close();
+    const directory = join(path.projectDirectory, 'backups');
+    const files = await readdir(directory);
+    assert.equal(files.length, 1);
+    const backup = new DatabaseSync(join(directory, files[0]), { readOnly: true });
+    try {
+      assert.equal(readUserVersion(backup), 1);
+      assert.equal(backup.prepare('SELECT name FROM groups').get()?.name, 'Main');
+    } finally {
+      backup.close();
+    }
   } finally {
-    await rm(root, { recursive: true, force: true });
+    other.close();
+    database.close();
   }
+  const reopened = requireOpen(await openCollaborationStore({ dataRoot, projectId: PROJECT_ID }));
+  try {
+    assert.deepEqual(assertResult(reopened.listGroups()).data, [{ id: 'group-main', name: 'Main' }]);
+  } finally {
+    reopened.close();
+  }
+});
+
+test('R2 stops before applying changes if the backup fails, then upgrades only once', t => {
+  const { db, store } = memoryStore(t);
+  let calls = 0;
+  /** @type {import('../src/collaboration/storage/migrations').Migration[]} */
+  const migrations = [...MIGRATIONS, {
+    version: 2,
+    up(database) {
+      calls++;
+      database.exec('CREATE TABLE test_only(id INTEGER PRIMARY KEY)');
+    }
+  }];
+  const failure = runMigrations(db, PROJECT_ID, {
+    migrations, backup() { throw new Error('ENOSPC'); }
+  });
+  assert.equal(failure.ok ? null : failure.code, 'STORAGE_IO');
+  assert.equal(calls, 0);
+  assert.equal(readUserVersion(db), 1);
+  assert.ok(runMigrations(db, PROJECT_ID, { migrations }).ok);
+  assert.ok(runMigrations(db, PROJECT_ID, { migrations }).ok);
+  assert.equal(calls, 1);
+  assert.equal(readUserVersion(db), 2);
+  const stale = store.createGroup({ id: 'stale', name: 'Stale', requestId: 'stale' });
+  assert.equal(stale.ok ? null : stale.code, 'SCHEMA_UNSUPPORTED');
+  assert.equal(store.listGroups().ok, false);
+});
+
+test('R2 rechecks schema version after another opener initializes the database', async t => {
+  const root = await temporaryRoot(t);
+  const file = join(root, 'race.sqlite');
+  const first = new DatabaseSync(file);
+  const second = new DatabaseSync(file);
+  try {
+    const exec = second.exec.bind(second);
+    let initialized = false;
+    second.exec = sql => {
+      if (!initialized && sql === 'BEGIN IMMEDIATE') {
+        initialized = true;
+        assert.ok(runMigrations(first, PROJECT_ID).ok);
+      }
+      exec(sql);
+    };
+    const result = runMigrations(second, PROJECT_ID);
+    if (!result.ok) assert.fail(result.message);
+    assert.ok(initialized);
+    assert.equal(result.upgraded, false);
+    assert.equal(result.version, 1);
+  } finally {
+    second.close();
+    first.close();
+  }
+});
+
+test('R2 rolls back replacement, version and receipt on command-log failure', t => {
+  const { db, store } = memoryStore(t);
+  assertResult(store.publishRevision(revision));
+  const before = assertResult(store.getRevision(revision.groupId, 1));
+  db.exec(`CREATE TRIGGER fail_command BEFORE INSERT ON commands
+    BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END`);
+  const replacement = { ...revision, requestId: 'replace', baseSeq: 1 };
+  const receipt = {
+    requestId: 'receive', groupId: revision.groupId, membershipId: 'member-a',
+    seqs: [1], receivedAtMs: 1
+  };
+  assert.equal(store.publishRevision(replacement).ok, false);
+  assert.equal(store.confirmReceipts(receipt).ok, false);
+  assert.deepEqual(store.getRevision(revision.groupId, 1), before);
+  assert.equal(assertResult(store.hasCommand('replace')).data, false);
+  assert.equal(assertResult(store.hasCommand('receive')).data, false);
+  assert.equal(assertResult(store.projectInbox(revision.groupId, 'member-a')).data.counts.received, 0);
+  db.exec('DROP TRIGGER fail_command');
+  assertResult(store.confirmReceipts(receipt));
+  assert.equal(assertResult(store.publishRevision(replacement)).data, '["group-main",2]');
+});
+
+test('R2 isolates group sequence numbers and refuses invalid query bounds', t => {
+  const { store } = memoryStore(t);
+  assertResult(store.createGroup({ id: 'other', requestId: 'other', name: 'Other' }));
+  assertResult(store.publishRevision(revision));
+  const other = { ...revision, groupId: 'other', requestId: 'second', title: 'Second' };
+  const foreign = store.publishRevision({ ...other, sourceMemberId: 'member-a' });
+  assert.equal(foreign.ok ? null : foreign.code, 'NOT_AUTHORIZED');
+  assert.equal(assertResult(store.publishRevision(other)).data, '["other",1]');
+  assert.equal(assertResult(store.getRevision('other', 1)).data.title, 'Second');
+  assert.equal(assertResult(store.getRevision('group-main', 1)).data.title, 'One');
+  for (const result of [
+    store.listRevisions('group-main', 0), store.listRevisions('group-main', 2, 101),
+    store.projectInbox('group-main', 'member-a', -1), store.getRevision('group-main', 1.1)
+  ]) assert.equal(result.ok ? null : result.code, 'INVALID_INPUT');
 });
 
 test('returns storage busy without replacing the database', async () => {

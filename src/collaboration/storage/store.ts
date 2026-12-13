@@ -1,11 +1,16 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { validateGroupSwitch } from '../domain/membership';
 import { validateRevisionIntent } from '../domain/revisions';
 import type { ReceiveMode, RevisionStatus, Risk } from '../domain/types';
 import { commandHash, resultRef } from './command';
-import { runMigrations } from './migrations';
-import { ensureCollaborationStorage } from './paths';
+import {
+  isOpaqueId, isReceiveMode, isRisk, isSequence, isText, isTimestamp, isTopic, limits,
+  normalizeLabel, normalizeProfileInput, normalizeSequences, normalizeSessionInput, normalizeTopics,
+  validPage
+} from './validation';
+import { runMigrations, SCHEMA_VERSION } from './migrations';
+import { backupProject, ensureCollaborationStorage } from './paths';
 import type {
   GroupRecord,
   InboxPage,
@@ -128,6 +133,10 @@ export function loadSqliteModule(): Promise<typeof import('node:sqlite')> {
 export async function openCollaborationStore(
   options: OpenStoreOptions
 ): Promise<OpenStoreResult> {
+  const timeout = options.busyTimeoutMs ?? 1_000;
+  if (!Number.isSafeInteger(timeout) || timeout < 0 || timeout > 60_000) {
+    return openFailure('INVALID_INPUT', 'Invalid busy timeout.');
+  }
   const storagePath = await ensureCollaborationStorage({
     dataRoot: options.dataRoot,
     projectId: options.projectId
@@ -146,11 +155,7 @@ export async function openCollaborationStore(
     database = new sqlite.DatabaseSync(storagePath.databasePath, {
       enableForeignKeyConstraints: true
     });
-    database.exec(`
-      PRAGMA busy_timeout = ${Math.max(1, options.busyTimeoutMs ?? 1_000)};
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
-    `);
+    database.exec(`PRAGMA busy_timeout = ${timeout}`);
     const foreignKeys = database.prepare('PRAGMA foreign_keys').get() as
       { foreign_keys?: unknown } | undefined;
     if (Number(foreignKeys?.foreign_keys) !== 1) {
@@ -161,23 +166,27 @@ export async function openCollaborationStore(
     }
 
     const migration = runMigrations(database, options.projectId, {
-      backup(currentVersion) {
-        const backupDirectory = `${storagePath.projectDirectory}/backups`;
-        mkdirSync(backupDirectory, { recursive: true });
-        const serializable = database as DatabaseSync & {
-          serialize(): Uint8Array;
-        };
-        writeFileSync(
-          `${backupDirectory}/state-v${currentVersion}-${Date.now()}.sqlite`,
-          serializable.serialize()
-        );
-      }
+      backup: version => backupProject(sqlite.DatabaseSync, storagePath, version)
     });
     if (!migration.ok) {
       database.close();
       return migration;
     }
 
+    // A journal change persists on disk. Only verified projects may enter WAL mode.
+    const deadline = Date.now() + timeout;
+    while (true) {
+      try {
+        if (database.prepare('PRAGMA journal_mode = WAL').get()?.journal_mode !== 'wal') {
+          throw new Error('WAL mode is unavailable.');
+        }
+        break;
+      } catch (error) {
+        if (mapErrorCode(error) !== 'STORAGE_BUSY' || Date.now() >= deadline) throw error;
+        await delay(10);
+      }
+    }
+    database.exec('PRAGMA synchronous = NORMAL');
     return {
       ok: true,
       store: new CollaborationStore(
@@ -212,7 +221,7 @@ export class CollaborationStore {
   }
 
   getStateRevision(): StorageResult<number> {
-    return this.read(() => this.currentStateRevision());
+    return this.read(revision => revision);
   }
 
   hasCommand(requestId: string): StorageResult<boolean> {
@@ -232,6 +241,7 @@ export class CollaborationStore {
   }
 
   listMembers(groupId: string): StorageResult<MemberSummary[]> {
+    if (!isOpaqueId(groupId)) return invalidInput('Invalid group id.');
     return this.read(() => this.database.prepare(`
       SELECT m.group_id, m.id, m.session_id, m.joined_ms,
         s.agent, s.name, s.role, s.mode
@@ -252,6 +262,7 @@ export class CollaborationStore {
   }
 
   getSession(sessionId: string): StorageResult<SessionRecord> {
+    if (!isOpaqueId(sessionId)) return invalidInput('Invalid session id.');
     return this.read(() => {
       const row = this.database.prepare(`
         SELECT id, agent, name, role, rules, file_label, work_note, mode
@@ -263,14 +274,13 @@ export class CollaborationStore {
   }
 
   createGroup(input: CreateGroupInput): StorageResult<string> {
-    const name = normalizeLabel(input.name, 32);
+    const name = normalizeLabel(input.name, limits.group);
+    if (!name || !isOpaqueId(input.id)) return invalidInput('Invalid group id or name.');
     return this.executeCommand(
       input,
       'createGroup',
       { id: input.id, name },
       () => {
-        if (!isOpaqueId(input.id)) return invalidInput('Invalid group id.');
-        if (!name) return invalidInput('Group name is required.');
         this.database.prepare('INSERT INTO groups (id, name) VALUES (?, ?)')
           .run(input.id, name);
         return changed(resultRef([input.id]));
@@ -280,15 +290,12 @@ export class CollaborationStore {
 
   createSession(input: CreateSessionInput): StorageResult<string> {
     const values = normalizeSessionInput(input);
+    if (!values || !isOpaqueId(input.id)) return invalidInput('Invalid session data.');
     return this.executeCommand(
       input,
       'createSession',
       { id: input.id, ...values },
       () => {
-        if (!isOpaqueId(input.id)) return invalidInput('Invalid session id.');
-        if (!values.agent || !values.name || !values.role) {
-          return invalidInput('Agent, name, and role are required.');
-        }
         this.database.prepare(`
           INSERT INTO sessions (id, agent, name, role, rules, work_note, mode)
           VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -308,12 +315,12 @@ export class CollaborationStore {
 
   saveProfile(input: SaveProfileInput): StorageResult<string> {
     const normalized = normalizeProfileInput(input);
+    if (!normalized || !isOpaqueId(input.id)) return invalidInput('Invalid session profile.');
     return this.executeCommand(
       input,
       'saveProfile',
       { id: input.id, ...normalized },
       () => {
-        if (!isOpaqueId(input.id)) return invalidInput('Invalid session id.');
         const current = this.database.prepare(`
           SELECT id, agent, name, role, rules, file_label, work_note, mode
           FROM sessions WHERE id = ?
@@ -350,6 +357,7 @@ export class CollaborationStore {
 
   joinGroup(input: JoinGroupInput): StorageResult<string> {
     const topics = normalizeTopics(input.topics);
+    if (!topics) return invalidInput('Invalid or duplicate subscription topic.');
     return this.executeCommand(
       input,
       'joinGroup',
@@ -362,9 +370,7 @@ export class CollaborationStore {
       },
       () => {
         if (
-          !isOpaqueId(input.groupId) ||
           !isOpaqueId(input.sessionId) ||
-          !isOpaqueId(input.membershipId) ||
           !isTimestamp(input.joinedAtMs)
         ) {
           return invalidInput('Invalid membership data.');
@@ -398,6 +404,7 @@ export class CollaborationStore {
 
   switchGroup(input: SwitchGroupInput): StorageResult<string> {
     const topics = normalizeTopics(input.topics);
+    if (!topics) return invalidInput('Invalid or duplicate subscription topic.');
     return this.executeCommand(
       input,
       'switchGroup',
@@ -490,6 +497,7 @@ export class CollaborationStore {
 
   setSubscriptions(input: SetSubscriptionsInput): StorageResult<string> {
     const topics = normalizeTopics(input.topics);
+    if (!topics) return invalidInput('Invalid or duplicate subscription topic.');
     return this.executeCommand(
       input,
       'setSubscriptions',
@@ -524,10 +532,16 @@ export class CollaborationStore {
   }
 
   publishRevision(input: PublishRevisionInput): StorageResult<string> {
-    const subject = normalizeLabel(input.subject, 128);
-    const topic = normalizeLabel(input.topic, 64);
-    const title = normalizeLabel(input.title, 120);
-    const body = input.body.trim();
+    const subject = normalizeLabel(input.subject, limits.subject);
+    const title = normalizeLabel(input.title, limits.title);
+    const { topic, body } = input;
+    if (!subject || !title || !isTopic(topic) || !isText(body, limits.body) || !body.trim() ||
+      !isTimestamp(input.publishedAtMs) || !isRisk(input.risk) ||
+      (input.sourceMemberId !== undefined && !isOpaqueId(input.sourceMemberId)) ||
+      (input.baseSeq !== undefined && !isSequence(input.baseSeq)) ||
+      (input.status !== 'active' && input.status !== 'review')) {
+      return invalidInput('Invalid revision data.');
+    }
     return this.executeCommand(
       input,
       'publishRevision',
@@ -543,18 +557,7 @@ export class CollaborationStore {
         status: input.status,
         publishedAtMs: input.publishedAtMs
       },
-      () => {
-        if (
-          !subject ||
-          !topic ||
-          !title ||
-          !body ||
-          !isTimestamp(input.publishedAtMs) ||
-          !isRisk(input.risk) ||
-          (input.status !== 'active' && input.status !== 'review')
-        ) {
-          return invalidInput('Invalid revision data.');
-        }
+      staleView => {
         if (!this.exists('groups', input.groupId)) {
           return notFound('Group not found.');
         }
@@ -590,6 +593,8 @@ export class CollaborationStore {
             ? revisionConflict(validation.code)
             : invalidInput(validation.code);
         }
+
+        if (staleView) return staleView;
 
         if (current) {
           const replaced = this.database.prepare(`
@@ -666,6 +671,7 @@ export class CollaborationStore {
 
   confirmReceipts(input: ConfirmReceiptsInput): StorageResult<string> {
     const seqs = normalizeSequences(input.seqs);
+    if (!seqs || !isTimestamp(input.receivedAtMs)) return invalidInput('Invalid receipt batch.');
     return this.executeCommand(
       input,
       'confirmReceipts',
@@ -676,9 +682,6 @@ export class CollaborationStore {
         receivedAtMs: input.receivedAtMs
       },
       () => {
-        if (!seqs.length || !isTimestamp(input.receivedAtMs)) {
-          return invalidInput('Receipt data is required.');
-        }
         if (!this.activeMembership(input.groupId, input.membershipId)) {
           return notAuthorized('Active membership not found.');
         }
@@ -724,8 +727,10 @@ export class CollaborationStore {
     beforeSeq?: number,
     limit = 30
   ): StorageResult<InboxPage> {
+    if (!isOpaqueId(membershipId) || !validPage(groupId, beforeSeq, limit)) {
+      return invalidInput('Invalid inbox page.');
+    }
     return this.read(() => {
-      const boundLimit = Math.max(1, Math.min(100, Math.trunc(limit)));
       if (!this.activeMembership(groupId, membershipId)) {
         throw storeFailure('NOT_FOUND', 'Active membership not found.');
       }
@@ -754,9 +759,9 @@ export class CollaborationStore {
         WHERE ${where}
       `).get(groupId, membershipId);
 
-      const filters = beforeSeq && isSequence(beforeSeq)
-        ? { sql: 'AND r.seq < ?', values: [groupId, membershipId, beforeSeq, boundLimit] }
-        : { sql: '', values: [groupId, membershipId, boundLimit] };
+      const filters = beforeSeq !== undefined
+        ? { sql: 'AND r.seq < ?', values: [groupId, membershipId, beforeSeq, limit] }
+        : { sql: '', values: [groupId, membershipId, limit] };
       const rows = this.database.prepare(`
         SELECT r.seq, r.title, r.critical, s.mode, rc.received_ms
         FROM memberships m
@@ -786,7 +791,7 @@ export class CollaborationStore {
           approval: integer(counts?.approval),
           ready: integer(counts?.ready)
         },
-        ...(items.length === boundLimit ? { nextCursor: items.at(-1)?.seq } : {})
+        ...(items.length === limit ? { nextCursor: items.at(-1)?.seq } : {})
       };
     });
   }
@@ -796,24 +801,25 @@ export class CollaborationStore {
     beforeSeq?: number,
     limit = 30
   ): StorageResult<RevisionSummary[]> {
+    if (!validPage(groupId, beforeSeq, limit)) return invalidInput('Invalid revision page.');
     return this.read(() => {
-      const boundLimit = Math.max(1, Math.min(100, Math.trunc(limit)));
-      const rows = beforeSeq && isSequence(beforeSeq)
+      const rows = beforeSeq !== undefined
         ? this.database.prepare(`
           SELECT group_id, seq, subject, topic, title, critical, status, published_ms
           FROM revisions WHERE group_id = ? AND seq < ?
           ORDER BY seq DESC LIMIT ?
-        `).all(groupId, beforeSeq, boundLimit)
+        `).all(groupId, beforeSeq, limit)
         : this.database.prepare(`
           SELECT group_id, seq, subject, topic, title, critical, status, published_ms
           FROM revisions WHERE group_id = ?
           ORDER BY seq DESC LIMIT ?
-        `).all(groupId, boundLimit);
+        `).all(groupId, limit);
       return rows.map(revisionSummary);
     });
   }
 
   getRevision(groupId: string, seq: number): StorageResult<RevisionDetail> {
+    if (!isOpaqueId(groupId) || !isSequence(seq)) return invalidInput('Invalid revision reference.');
     return this.read(() => {
       const row = this.database.prepare(`
         SELECT group_id, seq, subject, base_seq, author_member, topic,
@@ -836,15 +842,22 @@ export class CollaborationStore {
     input: CommandInput,
     operation: string,
     businessInput: Readonly<Record<string, unknown>>,
-    action: () => CommandStep
+    action: (staleView?: CommandFailure) => CommandStep
   ): StorageResult<string> {
-    if (!isOpaqueId(input.requestId)) {
-      return failure('INVALID_INPUT', 'Request id is required.');
+    if (this.closed) return failure('STORAGE_UNAVAILABLE', 'Store is closed.');
+    if (input.expectedStateRevision !== undefined && !isTimestamp(input.expectedStateRevision)) {
+      return invalidInput('Invalid expected state revision.');
+    }
+    if (!isOpaqueId(input.requestId) ||
+      ('groupId' in businessInput && !isOpaqueId(businessInput.groupId)) ||
+      ('membershipId' in businessInput && !isOpaqueId(businessInput.membershipId))) {
+      return invalidInput('Invalid command identity.');
     }
     const hash = commandHash(operation, businessInput);
 
     try {
       this.database.exec('BEGIN IMMEDIATE');
+      const stateRevision = this.currentStateRevision();
       const replay = this.database.prepare(`
         SELECT operation, input_hash, result_ref
         FROM commands WHERE request_id = ?
@@ -863,24 +876,17 @@ export class CollaborationStore {
         return {
           ok: true,
           data: text(replay.result_ref),
-          stateRevision: this.currentStateRevision(),
+          stateRevision,
           replayed: true
         };
       }
 
-      const stateRevision = this.currentStateRevision();
-      if (
-        input.expectedStateRevision !== undefined &&
+      const staleView = input.expectedStateRevision !== undefined &&
         input.expectedStateRevision !== stateRevision
-      ) {
-        this.database.exec('ROLLBACK');
-        return failure(
-          'CONFLICT',
-          `Expected state revision ${input.expectedStateRevision}, found ${stateRevision}.`
-        );
-      }
-
-      const result = action();
+        ? failure('CONFLICT', `Expected state revision ${input.expectedStateRevision}, found ${stateRevision}.`)
+        : undefined;
+      // Publishing checks the subject's baseline before reporting a stale page.
+      const result = staleView && operation !== 'publishRevision' ? staleView : action(staleView);
       if (!result.ok) {
         this.database.exec('ROLLBACK');
         return result;
@@ -910,26 +916,35 @@ export class CollaborationStore {
     }
   }
 
-  private read<T>(reader: () => T): StorageResult<T> {
+  private read<T>(reader: (revision: number) => T): StorageResult<T> {
     if (this.closed) return failure('STORAGE_UNAVAILABLE', 'Store is closed.');
     try {
-      return {
-        ok: true,
-        data: reader(),
-        stateRevision: this.currentStateRevision(),
-        replayed: false
-      };
+      this.database.exec('BEGIN');
+      const stateRevision = this.currentStateRevision();
+      const data = reader(stateRevision);
+      this.database.exec('COMMIT');
+      return { ok: true, data, stateRevision, replayed: false };
     } catch (error) {
+      rollback(this.database);
       return failure(mapErrorCode(error), error);
     }
   }
 
   private currentStateRevision(): number {
-    const row = this.database.prepare(
-      'SELECT state_rev FROM meta WHERE singleton = 1'
-    ).get();
-    if (!row) throw storeFailure('SCHEMA_UNKNOWN', 'Metadata row is missing.');
-    return integer(row.state_rev);
+    const row = this.database.prepare(`
+      SELECT project_id, state_rev, user_version
+      FROM meta, pragma_user_version WHERE singleton = 1
+    `).get();
+    if (!row || !Number.isSafeInteger(row.state_rev)) {
+      throw storeFailure('SCHEMA_UNKNOWN', 'Invalid project metadata.');
+    }
+    if (row.user_version !== SCHEMA_VERSION) {
+      throw storeFailure('SCHEMA_UNSUPPORTED', 'Database version changed. Reopen the project.');
+    }
+    if (row.project_id !== this.projectId) {
+      throw storeFailure('PROJECT_MISMATCH', 'Project binding changed.');
+    }
+    return Number(row.state_rev);
   }
 
   private exists(table: 'groups' | 'sessions', id: string): boolean {
@@ -955,84 +970,6 @@ export class CollaborationStore {
     `);
     for (const topic of topics) insert.run(groupId, membershipId, topic);
   }
-}
-
-function normalizeSessionInput(input: CreateSessionInput) {
-  return {
-    agent: normalizeLabel(input.agent, 64),
-    name: normalizeLabel(input.name, 64),
-    role: normalizeLabel(input.role, 64),
-    rules: '',
-    workNote: '',
-    mode: isReceiveMode(input.mode) ? input.mode : 'confirm' as const
-  };
-}
-
-function normalizeProfileInput(input: SaveProfileInput) {
-  return {
-    ...(input.name === undefined
-      ? {}
-      : { name: normalizeLabel(input.name, 64) }),
-    ...(input.role === undefined
-      ? {}
-      : { role: normalizeLabel(input.role, 64) }),
-    ...(input.rules === undefined
-      ? {}
-      : { rules: limitText(input.rules, 4_000) }),
-    ...(input.fileLabel === undefined
-      ? {}
-      : { fileLabel: input.fileLabel === null
-        ? null
-        : normalizeLabel(input.fileLabel, 80) }),
-    ...(input.workNote === undefined
-      ? {}
-      : { workNote: limitText(input.workNote, 8_000) }),
-    ...(input.mode === undefined
-      ? {}
-      : { mode: input.mode })
-  };
-}
-
-function normalizeTopics(topics: readonly string[]): string[] {
-  return [...new Set(topics.map(topic => normalizeLabel(topic, 64)).filter(Boolean))]
-    .sort();
-}
-
-function normalizeSequences(seqs: readonly number[]): number[] {
-  return [...new Set(seqs.filter(isSequence))].sort((left, right) => left - right);
-}
-
-function normalizeLabel(value: string, maximum: number): string {
-  return typeof value === 'string'
-    ? value.normalize('NFC').trim().slice(0, maximum)
-    : '';
-}
-
-function limitText(value: string, maximum: number): string {
-  return typeof value === 'string' ? value.normalize('NFC').slice(0, maximum) : '';
-}
-
-function isOpaqueId(value: unknown): value is string {
-  return typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= 128 &&
-    /^[A-Za-z0-9._:-]+$/.test(value);
-}
-
-function isTimestamp(value: unknown): value is number {
-  return Number.isSafeInteger(value) && (value as number) >= 0;
-}
-
-function isSequence(value: unknown): value is number {
-  return Number.isSafeInteger(value) && (value as number) > 0;
-}
-
-function isReceiveMode(value: unknown): value is ReceiveMode {
-  return value === 'confirm' || value === 'auto' || value === 'paused';
-}
-
-function isRisk(value: unknown): value is Risk {
-  return value === 'normal' || value === 'critical';
 }
 
 function sameStrings(left: readonly string[], right: readonly string[]): boolean {
@@ -1103,7 +1040,7 @@ function revisionConflict(message: string): CommandFailure {
   return { ok: false, code: 'REVISION_CONFLICT', message };
 }
 
-function failure<T>(code: StorageErrorCode, error: unknown): StorageResult<T> {
+function failure(code: StorageErrorCode, error: unknown): CommandFailure {
   return {
     ok: false,
     code,

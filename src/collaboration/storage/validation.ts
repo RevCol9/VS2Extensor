@@ -1,0 +1,89 @@
+import type { CreateSessionInput, SaveProfileInput } from './store';
+import type { ReceiveMode, Risk } from '../domain/types';
+
+export const limits = {
+  group: 32, agent: 64, session: 36, role: 28, rules: 1200, fileLabel: 50,
+  workNote: 8000, subject: 128, title: 64, body: 800, receipts: 100
+} as const;
+
+const topics = new Set(['model', 'api', 'implementation', 'test', 'data']);
+
+export function isTopic(value: string): boolean {
+  return topics.has(value);
+}
+
+export function normalizeTopics(values: readonly string[]): string[] | undefined {
+  if (!Array.isArray(values) || values.length > topics.size) return;
+  const unique = [...new Set(values)];
+  if (unique.length !== values.length || !unique.every(isTopic)) return;
+  return unique.sort();
+}
+
+export function normalizeSequences(values: readonly number[]): number[] | undefined {
+  if (!Array.isArray(values) || !values.length || values.length > limits.receipts) return;
+  const unique = [...new Set(values)];
+  if (unique.length !== values.length || !unique.every(isSequence)) return;
+  return unique.sort((left, right) => left - right);
+}
+
+export function validPage(groupId: string, beforeSeq: number | undefined, limit: number): boolean {
+  return isOpaqueId(groupId) && (beforeSeq === undefined || isSequence(beforeSeq)) &&
+    isSequence(limit) && limit <= 100;
+}
+
+export function isText(value: unknown, maximum: number): value is string {
+  return typeof value === 'string' && value.length <= maximum &&
+    !/[\u0000\uD800-\uDFFF]/u.test(value);
+}
+
+export function normalizeLabel(value: string, maximum: number): string {
+  if (typeof value !== 'string') return '';
+  const label = value.normalize('NFC').trim();
+  return isText(label, maximum) && !/[\x00-\x1f\x7f]/.test(label) ? label : '';
+}
+
+export function normalizeSessionInput(input: CreateSessionInput) {
+  const agent = normalizeLabel(input.agent, limits.agent);
+  const name = normalizeLabel(input.name, limits.session);
+  const role = normalizeLabel(input.role, limits.role);
+  const mode = input.mode === undefined ? 'confirm' : input.mode;
+  if (!agent || !name || !role || !isReceiveMode(mode)) return;
+  return { agent, name, role, rules: '', workNote: '', mode };
+}
+
+export function normalizeProfileInput(input: SaveProfileInput) {
+  const name = input.name === undefined ? undefined : normalizeLabel(input.name, limits.session);
+  const role = input.role === undefined ? undefined : normalizeLabel(input.role, limits.role);
+  const { rules, workNote, mode, fileLabel } = input;
+  if (name === '' || role === '' ||
+    (mode !== undefined && !isReceiveMode(mode)) ||
+    (rules !== undefined && !isText(rules, limits.rules)) ||
+    (workNote !== undefined && !isText(workNote, limits.workNote))) return;
+  if (fileLabel !== undefined && fileLabel !== null && (
+    !isText(fileLabel, limits.fileLabel) || fileLabel !== fileLabel.trim() ||
+    !/^[^<>:"/\\|?*\x00-\x1f\x7f]+\.md$/i.test(fileLabel) ||
+    !fileLabel.slice(0, -3).replace(/[. ]/g, '')
+  )) return;
+  if ([name, role, rules, workNote, mode, fileLabel].every(value => value === undefined)) return;
+  return { name, role, rules, workNote, mode, fileLabel };
+}
+
+export function isOpaqueId(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 128 && /^[A-Za-z0-9._:-]+$/.test(value);
+}
+
+export function isTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function isSequence(value: unknown): value is number {
+  return isTimestamp(value) && value > 0;
+}
+
+export function isReceiveMode(value: unknown): value is ReceiveMode {
+  return value === 'confirm' || value === 'auto' || value === 'paused';
+}
+
+export function isRisk(value: unknown): value is Risk {
+  return value === 'normal' || value === 'critical';
+}
