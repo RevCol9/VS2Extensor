@@ -1,178 +1,211 @@
+import { randomUUID } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import type {
-  CollaborationMutationOperation,
-  CollaborationQueryOperation,
-  CollaborationWorkerRequest,
-  CollaborationWorkerResponse,
-  WorkerCallFailure,
-  WorkerMutationResult,
-  WorkerQueryResult
+  CollaborationMutationOperation, CollaborationQueryOperation,
+  CollaborationWorkerRequest, CollaborationWorkerResponse,
+  WorkerCallFailure, WorkerCommand, WorkerQueryResult
 } from './worker-protocol';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+const MAX_PENDING = 128;
+type Result = WorkerQueryResult<unknown>;
+type OpenResult = WorkerQueryResult<ProjectConnection>;
+
+export interface ProjectConnection {
+  readonly projectId: string;
+  readonly databasePath: string;
+  query(operation: CollaborationQueryOperation, payload?: unknown, timeoutMs?: number): Promise<Result>;
+  mutate(
+    operation: CollaborationMutationOperation, payload: unknown, requestId?: string, timeoutMs?: number
+  ): Promise<Result>;
+}
 
 interface PendingRequest {
-  resolve(value: unknown): void;
+  request: CollaborationWorkerRequest;
+  resolve(value: Result): void;
   timer: ReturnType<typeof setTimeout>;
 }
 
 export class CollaborationWorkerClient {
-  private worker: Worker | undefined;
-  private disposed = false;
-  private requestCounter = 0;
-  private readonly pending = new Map<string, PendingRequest>();
+  private worker?: Worker;
+  private generation = 0;
+  private nextCallId = 0;
+  private opening?: { dataRoot: string; projectId: string; promise: Promise<OpenResult> };
+  private disposing?: Promise<void>;
+  private retiring?: Promise<void>;
+  private readonly pending = new Map<number, PendingRequest>();
+  private activeId?: number;
 
   constructor(private readonly workerPath: string) {}
 
-  open(
-    dataRoot: string,
-    projectId: string,
-    timeoutMs = DEFAULT_TIMEOUT_MS
-  ): Promise<WorkerQueryResult<{ projectId: string; databasePath: string }>> {
-    return this.call(
-      {
-        type: 'open',
-        requestId: this.nextRequestId('open'),
-        dataRoot,
-        projectId
-      },
-      timeoutMs
-    ) as Promise<WorkerQueryResult<{ projectId: string; databasePath: string }>>;
+  open(dataRoot: string, projectId: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<OpenResult> {
+    if (this.disposing) return Promise.resolve(closed());
+    if (this.opening?.projectId === projectId && this.opening.dataRoot === dataRoot) {
+      return this.opening.promise;
+    }
+    const generation = this.invalidate();
+    const promise = this.connect(dataRoot, projectId, generation, timeoutMs).finally(() => {
+      if (this.opening?.promise === promise) this.opening = undefined;
+    });
+    this.opening = { dataRoot, projectId, promise };
+    return promise;
   }
 
-  query<T>(
-    operation: CollaborationQueryOperation,
-    payload: unknown = {},
-    timeoutMs = DEFAULT_TIMEOUT_MS
-  ): Promise<WorkerQueryResult<T>> {
-    return this.call(
-      {
-        type: 'query',
-        requestId: this.nextRequestId('query'),
-        operation,
-        payload
-      },
-      timeoutMs
-    ) as Promise<WorkerQueryResult<T>>;
+  private async connect(
+    dataRoot: string, projectId: string, generation: number, timeoutMs: number
+  ): Promise<OpenResult> {
+    if (this.retiring) await this.retiring;
+    if (generation !== this.generation) return cancelled();
+    try {
+      if (!this.worker) this.startWorker();
+    } catch (error) {
+      return failed(String(error));
+    }
+    const result = await this.call(generation, { type: 'open', dataRoot, projectId }, timeoutMs);
+    if (!result.ok) return result;
+    if (generation !== this.generation) return cancelled();
+    const data = result.data;
+    if (!data || typeof data !== 'object' || !('projectId' in data) || data.projectId !== projectId ||
+      !('databasePath' in data) || typeof data.databasePath !== 'string') {
+      return invalidResponse();
+    }
+    // Capture the binding here. A delayed UI action must never pick up the next project.
+    const connection: ProjectConnection = {
+      projectId, databasePath: data.databasePath,
+      query: (operation, payload = {}, timeout) =>
+        this.call(generation, { type: 'query', operation, payload }, timeout),
+      mutate: (operation, payload, requestId = randomUUID(), timeout) =>
+        this.call(generation, { type: 'mutate', operation, payload, requestId }, timeout)
+    };
+    return { ...result, data: connection };
   }
 
-  mutate<T>(
-    operation: CollaborationMutationOperation,
-    payload: unknown,
-    requestId = this.nextRequestId('mutate'),
-    timeoutMs = DEFAULT_TIMEOUT_MS
-  ): Promise<WorkerMutationResult<T>> {
-    return this.call(
-      {
-        type: 'mutate',
-        requestId,
-        operation,
-        payload
-      },
-      timeoutMs
-    ) as Promise<WorkerMutationResult<T>>;
+  close(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Result> {
+    if (this.disposing) return Promise.resolve(closed());
+    const generation = this.invalidate();
+    if (!this.worker) return Promise.resolve({ ok: true, data: null, stateRevision: 0, replayed: false });
+    return this.call(generation, { type: 'close' }, timeoutMs);
   }
 
-  close(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<WorkerQueryResult<null>> {
-    return this.call(
-      {
-        type: 'close',
-        requestId: this.nextRequestId('close')
-      },
-      timeoutMs
-    ) as Promise<WorkerQueryResult<null>>;
+  dispose(): Promise<void> {
+    if (!this.disposing) {
+      const worker = this.worker;
+      const closing = this.close(1500);
+      this.disposing = closing.then(() => {
+        if (worker) this.retire(worker);
+        return this.retiring;
+      });
+    }
+    return this.disposing;
   }
 
-  dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true;
-    this.failPending(cancelled('Worker client was disposed.'));
-    const worker = this.worker;
+  private retire(worker: Worker): void {
+    if (worker !== this.worker) return;
     this.worker = undefined;
-    void worker?.terminate();
+    this.retiring = worker.terminate().then(() => { this.retiring = undefined; });
   }
 
-  private call(
-    request: CollaborationWorkerRequest,
-    timeoutMs: number
-  ): Promise<unknown> {
-    if (this.disposed) {
-      return Promise.resolve(cancelled('Worker client is closed.'));
+  private call(generation: number, command: WorkerCommand, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Result> {
+    if (this.disposing) return Promise.resolve(closed());
+    if (generation !== this.generation) return Promise.resolve(cancelled());
+    if (!this.worker) return Promise.resolve(failed('Worker is unavailable.'));
+    if (this.pending.size >= MAX_PENDING) {
+      return Promise.resolve({ ok: false, code: 'WORKER_BUSY', message: 'Worker queue is full.' });
     }
-    const worker = this.ensureWorker();
-    if (!worker) {
-      return Promise.resolve(failed('Collaboration worker is unavailable.'));
-    }
-
+    const callId = ++this.nextCallId;
     return new Promise(resolve => {
-      const timer = setTimeout(() => {
-        this.pending.delete(request.requestId);
-        resolve({
-          ok: false,
-          code: 'WORKER_TIMEOUT',
-          message: 'Collaboration worker request timed out.'
-        } satisfies WorkerCallFailure);
-      }, Math.max(1, timeoutMs));
-      this.pending.set(request.requestId, { resolve, timer });
-      try {
-        worker.postMessage(request);
-      } catch (error) {
-        clearTimeout(timer);
-        this.pending.delete(request.requestId);
-        resolve(failed(error instanceof Error ? error.message : String(error)));
+      // postMessage snapshots immediately. A locally queued command needs the same guarantee.
+      if (this.activeId !== undefined) {
+        try {
+          command = structuredClone(command);
+        } catch (error) {
+          resolve(failed(String(error)));
+          return;
+        }
       }
+      const timer = setTimeout(() => {
+        this.rejectCall(callId, {
+          ok: false, code: 'WORKER_TIMEOUT', message: 'Collaboration worker request timed out.'
+        });
+        // A late reply releases the in-flight slot. Never overtake an unresolved write.
+        if (this.worker && (command.type === 'open' || command.type === 'close')) {
+          this.retire(this.worker);
+          this.invalidate();
+        }
+      }, Math.max(1, timeoutMs));
+      this.pending.set(callId, { request: { ...command, callId, generation }, resolve, timer });
+      this.dispatch();
     });
   }
 
-  private ensureWorker(): Worker | undefined {
-    if (this.worker) return this.worker;
-    try {
-      this.worker = new Worker(this.workerPath);
-      this.worker.on('message', (response: CollaborationWorkerResponse) => {
-        if (
-          response?.type !== 'response' ||
-          typeof response.requestId !== 'string'
-        ) {
-          this.failPending(failed('Collaboration worker returned an invalid response.'));
-          return;
-        }
-        const pending = this.pending.get(response.requestId);
-        if (!pending) return;
+  // Only the running operation crosses the thread boundary. Queued writes can still be cancelled.
+  private dispatch(): void {
+    while (this.worker && this.activeId === undefined) {
+      const next = this.pending.values().next().value;
+      if (!next) return;
+      try {
+        this.worker.postMessage(next.request);
+        this.activeId = next.request.callId;
+      } catch (error) {
+        this.rejectCall(next.request.callId, failed(String(error)));
+      }
+    }
+  }
+
+  private startWorker(): void {
+    const worker = new Worker(this.workerPath);
+    this.worker = worker;
+    const disconnect = (error: WorkerCallFailure, terminate = false): void => {
+      if (this.worker !== worker) return;
+      if (terminate) this.retire(worker);
+      else this.worker = undefined;
+      this.invalidate(error);
+    };
+    worker.on('message', (response: CollaborationWorkerResponse) => {
+      if (this.worker !== worker) return;
+      if (response?.type !== 'response' || !Number.isSafeInteger(response.callId) ||
+        !Number.isSafeInteger(response.generation)) {
+        disconnect(invalidResponse(), true);
+        return;
+      }
+      if (response.generation !== this.generation || response.callId !== this.activeId) return;
+      const { result } = response;
+      if (typeof result?.ok !== 'boolean' || (result.ok
+        ? !Number.isSafeInteger(result.stateRevision) || typeof result.replayed !== 'boolean' || !('data' in result)
+        : typeof result.code !== 'string' || typeof result.message !== 'string')) {
+        disconnect(invalidResponse(), true);
+        return;
+      }
+      this.activeId = undefined;
+      const pending = this.pending.get(response.callId);
+      if (pending) {
         clearTimeout(pending.timer);
-        this.pending.delete(response.requestId);
+        this.pending.delete(response.callId);
         pending.resolve(response.result);
-      });
-      this.worker.on('error', error => {
-        this.worker = undefined;
-        this.failPending(failed(error.message));
-      });
-      this.worker.on('exit', code => {
-        this.worker = undefined;
-        if (!this.disposed) {
-          this.failPending(failed(
-            `Collaboration worker exited with code ${code}.`
-          ));
-        }
-      });
-      return this.worker;
-    } catch (error) {
-      this.worker = undefined;
-      this.failPending(failed(error instanceof Error ? error.message : String(error)));
-      return undefined;
-    }
+      }
+      this.dispatch();
+    });
+    worker.once('error', error => disconnect(failed(error.message), true));
+    worker.once('messageerror', () => disconnect(invalidResponse(), true));
+    worker.once('exit', code => disconnect(failed(`Worker exited with code ${code}.`)));
   }
 
-  private failPending(error: WorkerCallFailure): void {
-    for (const pending of this.pending.values()) {
-      clearTimeout(pending.timer);
-      pending.resolve(error);
-    }
-    this.pending.clear();
+  private invalidate(reason = cancelled()): number {
+    this.opening = undefined;
+    for (const id of this.pending.keys()) this.rejectCall(id, reason);
+    this.activeId = undefined;
+    return ++this.generation;
   }
 
-  private nextRequestId(prefix: string): string {
-    this.requestCounter += 1;
-    return `${prefix}-${Date.now()}-${this.requestCounter}`;
+  private rejectCall(id: number, failure: WorkerCallFailure): void {
+    const pending = this.pending.get(id);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.pending.delete(id);
+    const request = pending.request;
+    pending.resolve(id === this.activeId && request.type === 'mutate'
+      ? { ...failure, requestId: request.requestId, outcome: 'unknown' }
+      : failure);
   }
 }
 
@@ -180,6 +213,14 @@ function failed(message: string): WorkerCallFailure {
   return { ok: false, code: 'WORKER_FAILED', message };
 }
 
-function cancelled(message: string): WorkerCallFailure {
-  return { ok: false, code: 'WORKER_CANCELLED', message };
+function closed(): WorkerCallFailure {
+  return { ok: false, code: 'WORKER_CLOSED', message: 'Worker client is closed.' };
+}
+
+function cancelled(): WorkerCallFailure {
+  return { ok: false, code: 'WORKER_CANCELLED', message: 'Project connection changed.' };
+}
+
+function invalidResponse(): WorkerCallFailure {
+  return { ok: false, code: 'INVALID_RESPONSE', message: 'Invalid collaboration worker response.' };
 }

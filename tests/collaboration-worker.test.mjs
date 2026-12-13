@@ -4,6 +4,9 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { Worker } from 'node:worker_threads';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
 
@@ -23,14 +26,14 @@ test('opens a persistent collaboration worker and replays mutations', {
     if (!opened.ok) assert.fail(opened.message);
 
     const requestId = 'create-group-request';
-    const first = await client.mutate('createGroup', {
+    const first = await opened.data.mutate('createGroup', {
       id: 'group-main',
       name: 'Main'
     }, requestId);
     if (!first.ok) assert.fail(first.message);
     assert.equal(first.stateRevision, 1);
 
-    const replay = await client.mutate('createGroup', {
+    const replay = await opened.data.mutate('createGroup', {
       id: 'group-main',
       name: 'Main'
     }, requestId);
@@ -38,12 +41,12 @@ test('opens a persistent collaboration worker and replays mutations', {
     assert.equal(replay.replayed, true);
     assert.equal(replay.stateRevision, 1);
 
-    const groups = await client.query('listGroups');
+    const groups = await opened.data.query('listGroups');
     if (!groups.ok) assert.fail(groups.message);
     assert.deepEqual(groups.data, [{ id: 'group-main', name: 'Main' }]);
 
     const created = await Promise.all(
-      Array.from({ length: 10 }, (_, index) => client.mutate('createSession', {
+      Array.from({ length: 10 }, (_, index) => opened.data.mutate('createSession', {
         id: `session-${index}`,
         agent: 'codex',
         name: `Session ${index}`,
@@ -56,7 +59,7 @@ test('opens a persistent collaboration worker and replays mutations', {
     }
     const sessions = await Promise.all(
       Array.from({ length: 10 }, (_, index) =>
-        client.query('getSession', { sessionId: `session-${index}` })
+        opened.data.query('getSession', { sessionId: `session-${index}` })
       )
     );
     for (const result of sessions) {
@@ -65,7 +68,7 @@ test('opens a persistent collaboration worker and replays mutations', {
     const closed = await client.close();
     assert.equal(closed.ok, true);
   } finally {
-    client.dispose();
+    await client.dispose();
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -76,7 +79,7 @@ test('returns a timeout for an unresponsive collaboration worker', async () => {
     const result = await client.open('D:\\data', PROJECT_ID, 50);
     assert.deepEqual(result.ok ? null : result.code, 'WORKER_TIMEOUT');
   } finally {
-    client.dispose();
+    await client.dispose();
   }
 });
 
@@ -91,25 +94,25 @@ test('serializes a revision race between two worker connections', async () => {
     if (!openedSecond.ok) assert.fail(openedSecond.message);
 
     const setupResults = [
-      await first.mutate('createGroup', {
+      await openedFirst.data.mutate('createGroup', {
         id: 'group-main',
         name: 'Main'
       }, 'race-group'),
-      await first.mutate('createSession', {
+      await openedFirst.data.mutate('createSession', {
         id: 'session-a',
         agent: 'codex',
         name: 'Author',
         role: 'Engineering',
         mode: 'auto'
       }, 'race-session'),
-      await first.mutate('joinGroup', {
+      await openedFirst.data.mutate('joinGroup', {
         groupId: 'group-main',
         sessionId: 'session-a',
         membershipId: 'member-a',
         topics: ['api'],
         joinedAtMs: 1
       }, 'race-join'),
-      await first.mutate('publishRevision', {
+      await openedFirst.data.mutate('publishRevision', {
         groupId: 'group-main',
         sourceMemberId: 'member-a',
         subject: 'api.race',
@@ -126,7 +129,7 @@ test('serializes a revision race between two worker connections', async () => {
     }
 
     const attempts = await Promise.all([
-      first.mutate('publishRevision', {
+      openedFirst.data.mutate('publishRevision', {
         groupId: 'group-main',
         sourceMemberId: 'member-a',
         subject: 'api.race',
@@ -138,7 +141,7 @@ test('serializes a revision race between two worker connections', async () => {
         status: 'active',
         publishedAtMs: 2
       }, 'race-first'),
-      second.mutate('publishRevision', {
+      openedSecond.data.mutate('publishRevision', {
         groupId: 'group-main',
         sourceMemberId: 'member-a',
         subject: 'api.race',
@@ -158,8 +161,219 @@ test('serializes a revision race between two worker connections', async () => {
       1
     );
   } finally {
-    first.dispose();
-    second.dispose();
+    await Promise.all([first.dispose(), second.dispose()]);
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('correlates concurrent retries independently of the command id', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-retry-'));
+  const client = new CollaborationWorkerClient(workerPath);
+  try {
+    const opened = await client.open(root, PROJECT_ID);
+    if (!opened.ok) assert.fail(opened.message);
+    const calls = ['a', 'b', 'a'].map(id =>
+      opened.data.mutate('createGroup', { id, name: id }, 'same-id', 1000)
+    );
+    const [first, different, replay] = await Promise.all(calls);
+    if (!first.ok || !replay.ok) assert.fail('same input must succeed twice');
+    assert.equal(first.replayed, false);
+    assert.equal(different.ok ? null : different.code, 'IDEMPOTENCY_MISMATCH');
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.stateRevision, 1);
+  } finally {
+    await client.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('keeps a timed-out write verifiable and ignores its late reply', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-late-'));
+  const client = new CollaborationWorkerClient(workerPath);
+  try {
+    const opened = await client.open(root, PROJECT_ID);
+    if (!opened.ok) assert.fail(opened.message);
+    const db = new DatabaseSync(opened.data.databasePath);
+    const payload = { id: 'first', name: 'First' };
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      const result = await opened.data.mutate('createGroup', payload, 'slow', 40);
+      if (result.ok || result.code !== 'WORKER_TIMEOUT') assert.fail('expected timeout');
+      assert.equal(result.outcome, 'unknown');
+      assert.equal(result.requestId, 'slow');
+    } finally {
+      db.close();
+    }
+    const different = await opened.data.mutate('createGroup', { id: 'second', name: 'Second' }, 'slow');
+    assert.equal(different.ok ? null : different.code, 'IDEMPOTENCY_MISMATCH');
+    const committed = await opened.data.query('hasCommand', { commandId: 'slow' });
+    assert.equal(committed.ok && committed.data, true);
+    const missing = await opened.data.query('hasCommand', { commandId: 'missing' });
+    if (!missing.ok) assert.fail(missing.message);
+    assert.equal(missing.data, false);
+    const retry = await opened.data.mutate('createGroup', payload, 'slow');
+    if (!retry.ok) assert.fail(retry.message);
+    assert.equal(retry.replayed, true);
+    assert.equal(retry.stateRevision, 1);
+  } finally {
+    await client.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('switching projects invalidates queued work and old handles even after reopening A', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-switch-'));
+  const client = new CollaborationWorkerClient(workerPath);
+  try {
+    const opening = client.open(root, PROJECT_ID);
+    assert.equal(client.open(root, PROJECT_ID), opening);
+    const first = await opening;
+    if (!first.ok) assert.fail(first.message);
+    const running = first.data.query('listGroups');
+    const stale = () => first.data.mutate('createGroup', { id: 'old', name: 'Old' }, 'old');
+    const waiting = stale();
+    const switching = client.open(root, 'b'.repeat(64));
+    for (const result of await Promise.all([running, waiting, stale()])) {
+      assert.equal(result.ok ? null : result.code, 'WORKER_CANCELLED');
+    }
+    const second = await switching;
+    if (!second.ok) assert.fail(second.message);
+    const old = await stale();
+    assert.equal(old.ok ? null : old.code, 'WORKER_CANCELLED');
+    const other = await second.data.query('listGroups');
+    assert.deepEqual(other.ok && other.data, []);
+    const again = await client.open(root, PROJECT_ID);
+    if (!again.ok) assert.fail(again.message);
+    assert.equal((await stale()).ok, false);
+    const groups = await again.data.query('listGroups');
+    assert.deepEqual(groups.ok && groups.data, []);
+    await client.close();
+    assert.equal((await again.data.query('listGroups')).ok, false);
+  } finally {
+    await Promise.all([client.dispose(), client.dispose()]);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('switching while a write waits for SQLite preserves its outcome only in the original project', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-switch-write-'));
+  const client = new CollaborationWorkerClient(workerPath);
+  try {
+    const opened = await client.open(root, PROJECT_ID);
+    if (!opened.ok) assert.fail(opened.message);
+    const db = new DatabaseSync(opened.data.databasePath);
+    let switching;
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      const active = opened.data.mutate('createGroup', { id: 'a', name: 'A' }, 'sent');
+      const queued = opened.data.mutate('createGroup', { id: 'b', name: 'B' }, 'waiting');
+      switching = client.open(root, 'b'.repeat(64));
+      const interrupted = await active;
+      if (interrupted.ok || interrupted.code !== 'WORKER_CANCELLED') assert.fail('expected switch');
+      assert.equal(interrupted.outcome, 'unknown');
+      assert.equal(interrupted.requestId, 'sent');
+      const cancelled = await queued;
+      if (cancelled.ok || cancelled.code !== 'WORKER_CANCELLED') assert.fail('expected cancellation');
+      assert.equal(cancelled.outcome, undefined);
+    } finally {
+      db.close();
+    }
+    const other = await switching;
+    if (!other.ok) assert.fail(other.message);
+    const groups = await other.data.query('listGroups');
+    assert.deepEqual(groups.ok && groups.data, []);
+    const original = await client.open(root, PROJECT_ID);
+    if (!original.ok) assert.fail(original.message);
+    for (const commandId of ['sent', 'waiting']) {
+      const status = await original.data.query('hasCommand', { commandId });
+      if (!status.ok) assert.fail(status.message);
+      assert.equal(status.data, commandId === 'sent');
+    }
+  } finally {
+    await client.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('worker rejects unknown message types and obsolete generations before dispatch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-protocol-'));
+  const worker = new Worker(workerPath);
+  /** @param {Record<string, unknown>} request */
+  async function call(request) {
+    worker.postMessage(request);
+    const [response] = await once(worker, 'message');
+    assert.equal(response.callId, request.callId);
+    assert.equal(response.generation, request.generation);
+    return response.result;
+  }
+  try {
+    const open = { type: 'open', callId: 1, generation: 2, projectId: PROJECT_ID, dataRoot: root };
+    assert.equal((await call(open)).ok, true);
+    const mutation = {
+      type: 'mutate', generation: 2, operation: 'createGroup', requestId: 'create',
+      payload: { id: 'g', name: 'group' }
+    };
+    assert.equal((await call({ ...mutation, type: 'other', callId: 2 })).code, 'INVALID_INPUT');
+    assert.equal((await call({ ...mutation, generation: 1, callId: 3 })).ok, false);
+    assert.equal((await call({ ...open, generation: 1, callId: 4 })).ok, false);
+    assert.equal((await call({ type: 'close', generation: 1, callId: 5 })).ok, false);
+    for (const [i, extra] of [{ projectId: PROJECT_ID }, { name: 123 }, { extra: true }].entries()) {
+      const result = await call({ ...mutation, callId: 10 + i, payload: { ...mutation.payload, ...extra } });
+      assert.equal(result.code, 'INVALID_INPUT');
+    }
+    const malformed = await call({
+      type: 'query', callId: 13, generation: 2, operation: 'listRevisions',
+      payload: { groupId: 'g', beforeSeq: 'invalid' }
+    });
+    assert.equal(malformed.code, 'INVALID_INPUT');
+    const groups = await call({
+      type: 'query', callId: 6, generation: 2, operation: 'listGroups', payload: {}
+    });
+    assert.deepEqual(groups.data, []);
+    await call({ type: 'close', callId: 7, generation: 3 });
+  } finally {
+    await worker.terminate();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('can reconnect immediately after a timed-out open and switch roots ten times', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-reconnect-'));
+  const client = new CollaborationWorkerClient(workerPath);
+  try {
+    const timedOut = await client.open(root, PROJECT_ID, 1);
+    assert.equal(timedOut.ok ? null : timedOut.code, 'WORKER_TIMEOUT');
+    for (let i = 0; i <= 10; i++) {
+      const opened = await client.open(root, i.toString(16).repeat(64));
+      if (!opened.ok) assert.fail(opened.message);
+      const group = { id: 'original', name: 'Original' };
+      const reading = opened.data.query('listGroups');
+      const writing = opened.data.mutate('createGroup', group);
+      group.id = 'changed';
+      const result = await reading;
+      assert.deepEqual(result.ok && result.data, []);
+      const written = await writing;
+      assert.equal(written.ok && written.data, '["original"]');
+    }
+  } finally {
+    await client.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('settles worker failures and disposal without waiting for the original timeout', async () => {
+  for (const file of ['exiting-worker.cjs', 'missing-worker.cjs']) {
+    const client = new CollaborationWorkerClient(join(process.cwd(), 'tests', 'fixtures', file));
+    try {
+      const result = await client.open('unused', PROJECT_ID, 3000);
+      assert.equal(result.ok ? null : result.code, 'WORKER_FAILED');
+    } finally {
+      await client.dispose();
+    }
+  }
+  const client = new CollaborationWorkerClient(hangingWorkerPath);
+  const opening = client.open('unused', PROJECT_ID);
+  await client.dispose();
+  assert.equal((await opening).ok, false);
+  assert.equal((await client.open('unused', PROJECT_ID)).ok, false);
 });

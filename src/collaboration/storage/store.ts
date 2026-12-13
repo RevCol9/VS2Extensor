@@ -215,6 +215,13 @@ export class CollaborationStore {
     return this.read(() => this.currentStateRevision());
   }
 
+  hasCommand(requestId: string): StorageResult<boolean> {
+    if (!isOpaqueId(requestId)) return invalidInput('Invalid request id.');
+    return this.read(() => Boolean(this.database.prepare(
+      'SELECT 1 FROM commands WHERE request_id = ?'
+    ).get(requestId)));
+  }
+
   listGroups(): StorageResult<GroupRecord[]> {
     return this.read(() => this.database.prepare(
       'SELECT id, name FROM groups ORDER BY name, id'

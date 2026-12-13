@@ -2,6 +2,7 @@ import type { StorageResult } from './types';
 
 export type CollaborationQueryOperation =
   | 'getStateRevision'
+  | 'hasCommand'
   | 'listGroups'
   | 'listMembers'
   | 'getSession'
@@ -22,18 +23,15 @@ export type CollaborationMutationOperation =
   | 'deleteRevisionContent'
   | 'confirmReceipts';
 
-export type CollaborationWorkerRequest =
+export type WorkerCommand =
   | {
     type: 'open';
-    requestId: string;
     dataRoot: string;
     projectId: string;
-    busyTimeoutMs?: number;
   }
-  | { type: 'close'; requestId: string }
+  | { type: 'close' }
   | {
     type: 'query';
-    requestId: string;
     operation: CollaborationQueryOperation;
     payload: unknown;
   }
@@ -44,10 +42,16 @@ export type CollaborationWorkerRequest =
     payload: unknown;
   };
 
-export interface CollaborationWorkerResponse {
+interface CallIdentity {
+  generation: number;
+  callId: number;
+}
+
+export type CollaborationWorkerRequest = CallIdentity & WorkerCommand;
+
+export interface CollaborationWorkerResponse extends CallIdentity {
   type: 'response';
-  requestId: string;
-  result: unknown;
+  result: StorageResult<unknown>;
 }
 
 export type WorkerCallFailure = {
@@ -57,9 +61,11 @@ export type WorkerCallFailure = {
     | 'WORKER_TIMEOUT'
     | 'WORKER_CANCELLED'
     | 'WORKER_CLOSED'
+    | 'WORKER_BUSY'
     | 'INVALID_RESPONSE';
   message: string;
+  outcome?: 'unknown';
+  requestId?: string;
 };
 
 export type WorkerQueryResult<T> = StorageResult<T> | WorkerCallFailure;
-export type WorkerMutationResult<T> = StorageResult<T> | WorkerCallFailure;

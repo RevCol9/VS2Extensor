@@ -26,9 +26,18 @@ const port = parentPort;
 if (!port) throw new Error('Collaboration worker must run inside a worker thread.');
 
 let store: CollaborationStore | undefined;
+let generation = 0;
 let queue = Promise.resolve();
 
 port.on('message', (request: CollaborationWorkerRequest) => {
+  if (!request || !Number.isSafeInteger(request.callId) || request.callId < 1 ||
+    !Number.isSafeInteger(request.generation) || request.generation < 1) {
+    port.postMessage({
+      type: 'response', callId: request?.callId, generation: request?.generation,
+      result: invalid('Missing or invalid call identity.')
+    });
+    return;
+  }
   queue = queue
     .then(async () => {
       const response = await handleRequest(request);
@@ -46,62 +55,53 @@ port.on('message', (request: CollaborationWorkerRequest) => {
 async function handleRequest(
   request: CollaborationWorkerRequest
 ): Promise<CollaborationWorkerResponse> {
-  if (request.type === 'open') {
+  if (request.type === 'open' || request.type === 'close') {
+    if (request.generation <= generation) {
+      return responseFor(request, invalid('Obsolete connection generation.'));
+    }
+    generation = request.generation;
     store?.close();
     store = undefined;
+    if (request.type === 'close') return responseFor(request, success(null, 0));
+    if (typeof request.dataRoot !== 'string' || typeof request.projectId !== 'string') {
+      return responseFor(request, invalid('Invalid project binding.'));
+    }
     const opened = await openCollaborationStore({
       dataRoot: request.dataRoot,
-      projectId: request.projectId,
-      ...(request.busyTimeoutMs === undefined
-        ? {}
-        : { busyTimeoutMs: request.busyTimeoutMs })
+      projectId: request.projectId
     });
     if (!opened.ok) return responseFor(request, opened);
     store = opened.store;
     const state = opened.store.getStateRevision();
+    if (!state.ok) {
+      store.close();
+      store = undefined;
+      return responseFor(request, state);
+    }
     return responseFor(request, success({
       projectId: opened.store.projectId,
       databasePath: opened.store.databasePath
-    }, state.ok ? state.data : 0));
+    }, state.data));
   }
 
-  if (request.type === 'close') {
-    store?.close();
-    store = undefined;
-    return responseFor(request, success(null, 0));
+  if (request.type !== 'query' && request.type !== 'mutate') {
+    return responseFor(request, invalid('Unsupported request type.'));
   }
-
+  if (request.generation !== generation) {
+    return responseFor(request, invalid('Obsolete connection generation.'));
+  }
   if (!store) {
     return responseFor(request, unavailable('Collaboration store is not open.'));
   }
-  if (!isRecord(request.payload)) {
-    return responseFor(request, invalid('Request payload must be an object.'));
+  if (!isRecord(request.payload) || 'requestId' in request.payload ||
+    'projectId' in request.payload || 'generation' in request.payload || 'callId' in request.payload) {
+    return responseFor(request, invalid('Invalid request payload or duplicate identity.'));
   }
 
-  if (request.type === 'query') {
-    try {
-      return responseFor(
-        request,
-        handleQuery(store, request.operation, request.payload)
-      );
-    } catch (error) {
-      return responseFor(request, invalid(
-        error instanceof Error ? error.message : String(error)
-      ));
-    }
-  }
-
-  const payload = { ...request.payload, requestId: request.requestId };
-  try {
-    return responseFor(
-      request,
-      handleMutation(store, request.operation, payload)
-    );
-  } catch (error) {
-    return responseFor(request, invalid(
-      error instanceof Error ? error.message : String(error)
-    ));
-  }
+  const result = request.type === 'query'
+    ? handleQuery(store, request.operation, request.payload)
+    : handleMutation(store, request.operation, { ...request.payload, requestId: request.requestId });
+  return responseFor(request, result);
 }
 
 function handleQuery(
@@ -111,35 +111,62 @@ function handleQuery(
 ): StorageResult<unknown> {
   switch (operation) {
     case 'getStateRevision':
+      if (Object.keys(payload).length) break;
       return current.getStateRevision();
+    case 'hasCommand':
+      if (!matches(payload, { commandId: string })) break;
+      return current.hasCommand(payload.commandId);
     case 'listGroups':
+      if (Object.keys(payload).length) break;
       return current.listGroups();
     case 'listMembers':
-      return current.listMembers(requiredString(payload, 'groupId'));
+      if (!matches(payload, { groupId: string })) break;
+      return current.listMembers(payload.groupId);
     case 'getSession':
-      return current.getSession(requiredString(payload, 'sessionId'));
+      if (!matches(payload, { sessionId: string })) break;
+      return current.getSession(payload.sessionId);
     case 'projectInbox':
-      return current.projectInbox(
-        requiredString(payload, 'groupId'),
-        requiredString(payload, 'membershipId'),
-        optionalNumber(payload, 'beforeSeq'),
-        optionalNumber(payload, 'limit')
-      );
+      if (!matches(payload, { ...page, membershipId: string })) break;
+      return current.projectInbox(payload.groupId, payload.membershipId, payload.beforeSeq, payload.limit);
     case 'listRevisions':
-      return current.listRevisions(
-        requiredString(payload, 'groupId'),
-        optionalNumber(payload, 'beforeSeq'),
-        optionalNumber(payload, 'limit')
-      );
+      if (!matches(payload, page)) break;
+      return current.listRevisions(payload.groupId, payload.beforeSeq, payload.limit);
     case 'getRevision':
-      return current.getRevision(
-        requiredString(payload, 'groupId'),
-        requiredNumber(payload, 'seq')
-      );
+      if (!matches(payload, { groupId: string, seq: integer })) break;
+      return current.getRevision(payload.groupId, payload.seq);
     default:
-      return invalid(`Unsupported query operation: ${operation}`);
+      return invalid('Unsupported query operation.');
   }
+  return invalid('Invalid query payload.');
 }
+
+type Check<T> = (value: unknown) => value is T;
+
+function matches<T extends object>(
+  payload: Record<string, unknown>,
+  fields: { [K in keyof T]-?: Check<T[K]> }
+): payload is T & Record<string, unknown> {
+  for (const key in fields) {
+    if (!fields[key](payload[key])) return false;
+  }
+  return Object.keys(payload).every(key => Object.hasOwn(fields, key));
+}
+
+function optional<T>(check: Check<T>): Check<T | undefined> {
+  return (value): value is T | undefined => value === undefined || check(value);
+}
+
+const string: Check<string> = value => typeof value === 'string';
+const integer: Check<number> = (value): value is number => Number.isSafeInteger(value);
+const page = { groupId: string, beforeSeq: optional(integer), limit: optional(integer) };
+const topics: Check<string[]> = (value): value is string[] =>
+  Array.isArray(value) && value.every(string);
+const seqs: Check<number[]> = (value): value is number[] =>
+  Array.isArray(value) && value.every(integer);
+const mode = optional((value): value is 'auto' | 'paused' | 'confirm' =>
+  value === 'auto' || value === 'paused' || value === 'confirm');
+const base = { requestId: string, expectedStateRevision: optional(integer) };
+const member = { ...base, groupId: string, membershipId: string };
 
 function handleMutation(
   current: CollaborationStore,
@@ -148,68 +175,68 @@ function handleMutation(
 ): StorageResult<unknown> {
   switch (operation) {
     case 'createGroup':
-      return current.createGroup(payload as unknown as CreateGroupInput);
+      if (!matches<CreateGroupInput>(payload, { ...base, id: string, name: string })) break;
+      return current.createGroup(payload);
     case 'createSession':
-      return current.createSession(payload as unknown as CreateSessionInput);
+      if (!matches<CreateSessionInput>(payload, {
+        ...base, id: string, agent: string, name: string, role: string, mode
+      })) break;
+      return current.createSession(payload);
     case 'saveProfile':
-      return current.saveProfile(payload as unknown as SaveProfileInput);
+      if (!matches<SaveProfileInput>(payload, {
+        ...base, id: string, name: optional(string), role: optional(string),
+        rules: optional(string), workNote: optional(string), mode,
+        fileLabel: optional((value): value is string | null => value === null || string(value))
+      })) break;
+      return current.saveProfile(payload);
     case 'joinGroup':
-      return current.joinGroup(payload as unknown as JoinGroupInput);
+      if (!matches<JoinGroupInput>(payload, {
+        ...member, sessionId: string, topics, joinedAtMs: integer
+      })) break;
+      return current.joinGroup(payload);
     case 'switchGroup':
-      return current.switchGroup(payload as unknown as SwitchGroupInput);
+      if (!matches<SwitchGroupInput>(payload, {
+        ...member, targetGroupId: string, newMembershipId: string, topics,
+        leftAtMs: integer, joinedAtMs: integer
+      })) break;
+      return current.switchGroup(payload);
     case 'leaveGroup':
-      return current.leaveGroup(
-        payload as unknown as MembershipCommandInput & { leftAtMs: number }
-      );
+      if (!matches<MembershipCommandInput & { leftAtMs: number }>(payload, {
+        ...member, leftAtMs: integer
+      })) break;
+      return current.leaveGroup(payload);
     case 'setSubscriptions':
-      return current.setSubscriptions(
-        payload as unknown as SetSubscriptionsInput
-      );
+      if (!matches<SetSubscriptionsInput>(payload, { ...member, topics })) break;
+      return current.setSubscriptions(payload);
     case 'publishRevision':
-      return current.publishRevision(
-        payload as unknown as PublishRevisionInput
-      );
+      if (!matches<PublishRevisionInput>(payload, {
+        ...base, groupId: string, sourceMemberId: optional(string), subject: string,
+        baseSeq: optional(integer), topic: string, title: string, body: string,
+        risk: (value): value is 'normal' | 'critical' => value === 'normal' || value === 'critical',
+        status: (value): value is 'active' | 'review' => value === 'active' || value === 'review',
+        publishedAtMs: integer
+      })) break;
+      return current.publishRevision(payload);
     case 'withdrawRevision':
     case 'deleteRevisionContent':
+      if (!matches<RevisionCommandInput>(payload, { ...base, groupId: string, seq: integer })) break;
       return operation === 'withdrawRevision'
-        ? current.withdrawRevision(payload as unknown as RevisionCommandInput)
-        : current.deleteRevisionContent(
-          payload as unknown as RevisionCommandInput
-        );
+        ? current.withdrawRevision(payload)
+        : current.deleteRevisionContent(payload);
     case 'confirmReceipts':
-      return current.confirmReceipts(
-        payload as unknown as ConfirmReceiptsInput
-      );
+      if (!matches<ConfirmReceiptsInput>(payload, { ...member, seqs, receivedAtMs: integer })) break;
+      return current.confirmReceipts(payload);
     default:
-      return invalid(`Unsupported mutation operation: ${operation}`);
+      return invalid('Unsupported mutation operation.');
   }
+  return invalid('Invalid mutation payload.');
 }
 
 function responseFor(
   request: CollaborationWorkerRequest,
-  result: unknown
+  result: StorageResult<unknown>
 ): CollaborationWorkerResponse {
-  return { type: 'response', requestId: request.requestId, result };
-}
-
-function requiredString(payload: Record<string, unknown>, key: string): string {
-  const value = payload[key];
-  if (typeof value !== 'string') throw new Error(`${key} is required.`);
-  return value;
-}
-
-function requiredNumber(payload: Record<string, unknown>, key: string): number {
-  const value = optionalNumber(payload, key);
-  if (value === undefined) throw new Error(`${key} is required.`);
-  return value;
-}
-
-function optionalNumber(
-  payload: Record<string, unknown>,
-  key: string
-): number | undefined {
-  const value = payload[key];
-  return Number.isSafeInteger(value) ? value as number : undefined;
+  return { type: 'response', callId: request.callId, generation: request.generation, result };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
