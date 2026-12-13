@@ -93,12 +93,16 @@ export function filterUsageRecordsByScope(
     : 'all';
   const filtered: UsageRecord[] = [];
   let matchedRecords = 0;
+  const matches = new Map<string, boolean>();
 
   for (const record of records) {
-    const matched = Boolean(
-      record.projectPath &&
-      findWorkspaceForPath(record.projectPath, workspaceFolders, platform)
-    );
+    const path = record.projectPath ?? '';
+    let matched = matches.get(path);
+    if (matched === undefined) {
+      matched = Boolean(path && workspaceFolders.some(folder =>
+        isPathWithinWorkspace(folder.path, path, platform)));
+      matches.set(path, matched);
+    }
     if (matched) matchedRecords += 1;
     if (mode === 'all' || matched) filtered.push(record);
   }

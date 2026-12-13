@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CodexProvider } from '../src/providers/codex';
@@ -25,6 +25,43 @@ async function writeSession(root, relativePath, events) {
   await mkdir(dirname(filePath), { recursive: true });
   await writeFile(filePath, events.map(event => JSON.stringify(event)).join('\n'), 'utf8');
 }
+
+test('R1 attributes late usage per turn and deduplicates fallback by cumulative count', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-turns-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const fallback = { type: 'event_msg', payload: { type: 'token_count', info: {
+    total_token_usage: { total_tokens: 40 }, last_token_usage: { input_tokens: 30 }
+  } } };
+  await writeSession(root, 'mixed.jsonl', [
+    { type: 'session_meta', payload: { id: 's', cwd: '/a', git: { branch: 'main' } } },
+    { type: 'turn_context', payload: { turn_id: 'a', model: 'A' } },
+    fallback,
+    { type: 'turn_context', payload: { turn_id: 'b', model: 'B', cwd: '/b', git: { branch: 'dev' } } },
+    fallback, fallback,
+    { type: 'event_msg', payload: { type: 'token_count', info: null } },
+    { type: 'token_usage_record', payload: { turn_id: 'a', response_id: 'r', usage: { input_tokens: 10 } } }
+  ]);
+  const provider = new CodexProvider({ dataDirectory: root });
+  for (const force of [true, false]) {
+    const result = await provider.scan({ ...context, force });
+    if (!result.ok) assert.fail(result.error);
+    assert.deepEqual(result.records.map(r =>
+      [r.model, r.projectPath, r.gitBranch, r.inputTokens]).sort(),
+      [['A', '/a', 'main', 10], ['B', '/b', 'dev', 30]]);
+  }
+});
+
+test('R1 skips empty telemetry and preserves independent equal-sized requests', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-usage-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const usage = { last_token_usage: { output_tokens: 3 } };
+  await writeSession(root, 'fallback.jsonl', [null, {}, usage, usage].map(info => ({
+    type: 'event_msg', payload: { type: 'token_count', info }
+  })));
+  const result = await new CodexProvider({ dataDirectory: root }).scan(context);
+  if (!result.ok) assert.fail(result.error);
+  assert.equal(result.records.length, 2);
+});
 
 test('prefers explicit token usage records and splits cached input', async () => {
   const root = await mkdtemp(join(tmpdir(), 'extensor-codex-'));
@@ -135,12 +172,13 @@ test('prefers explicit token usage records and splits cached input', async () =>
       status: 'ok'
     });
     assert.equal(result.records[1].status, 'error');
-    assert.equal(result.records[1].error, 'stream failed');
+    assert.doesNotMatch(JSON.stringify(result.records), /stream failed/);
 
     const cachePath = join(root, 'plugin_data', 'extensor', 'codex-usage-cache.json');
     await access(cachePath);
     const cache = JSON.parse(await readFile(cachePath, 'utf8'));
-    assert.equal(cache.version, 1);
+    assert.equal(cache.version, 2);
+    assert.doesNotMatch(JSON.stringify(cache), /stream failed/);
 
     const secondResult = await provider.scan({ ...context, force: false });
     if (!secondResult.ok) assert.fail(secondResult.error);
@@ -218,6 +256,42 @@ test('falls back to token_count events and marks aborted turns', async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('R1 never writes through a redirected Extensor cache directory', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-redirect-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sibling = join(root, 'plugin_data', 'other-plugin');
+  await mkdir(sibling, { recursive: true });
+  await symlink(sibling, join(root, 'plugin_data', 'extensor'), 'junction');
+  await writeSession(root, 'file.jsonl', [
+    { type: 'token_usage_record', payload: { usage: { input_tokens: 10 } } }
+  ]);
+  const result = await new CodexProvider({ dataDirectory: root }).scan(context);
+  if (!result.ok) assert.fail(result.error);
+  assert.equal(result.records.length, 1);
+  assert.deepEqual(await readdir(sibling), []);
+});
+
+test('R1 rebuilds legacy caches instead of replaying sensitive records', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-legacy-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeSession(root, 'file.jsonl', [
+    { type: 'token_usage_record', payload: { usage: { input_tokens: 10 } } }
+  ]);
+  const provider = new CodexProvider({ dataDirectory: root });
+  await provider.scan(context);
+  const path = join(root, 'plugin_data', 'extensor', 'codex-usage-cache.json');
+  const cache = JSON.parse(await readFile(path, 'utf8'));
+  cache.version = 1;
+  const record = cache.files[join(root, 'sessions', 'file.jsonl')].records[0];
+  record.error = 'sensitive message';
+  record.inputTokens = 99;
+  await writeFile(path, JSON.stringify(cache));
+  const result = await provider.scan({ ...context, force: false });
+  if (!result.ok) assert.fail(result.error);
+  assert.equal(result.records[0].inputTokens, 10);
+  assert.doesNotMatch(await readFile(path, 'utf8'), /sensitive message/);
 });
 
 test('returns an empty result when the Codex sessions directory is missing', async () => {

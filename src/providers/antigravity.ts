@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { usageDashboard } from '../../vendor/agy-core/analytics.mjs';
+import { flushPendingAnalyticsWrites, usageDashboard } from '../../vendor/agy-core/analytics.mjs';
 import type {
   UsageDashboardOptions,
   UsageDashboardResult
@@ -52,7 +52,7 @@ export class AntigravityProvider implements UsageProvider {
     try {
       const dashboard = this.dashboardReader(this.dataDirectory, {
         force: context.force,
-        maxAgeMs: context.force ? 0 : 30_000,
+        maxAgeMs: 0,
         includeCli: this.includeCli,
         includeT3Acp: false,
         includeOrcaAcp: false,
@@ -60,6 +60,8 @@ export class AntigravityProvider implements UsageProvider {
         readExternalAcpEmail: false,
         env: context.env
       });
+      // The scan worker exits as soon as it posts its result.
+      await flushPendingAnalyticsWrites({ timeoutMs: 0 });
       const rawRequests = Array.isArray(dashboard.requests)
         ? dashboard.requests
         : [];
@@ -73,6 +75,13 @@ export class AntigravityProvider implements UsageProvider {
           : record];
       });
 
+      if (dashboard.failedReads) {
+        const message = `${dashboard.failedReads} Antigravity database or directory read(s) failed.`;
+        if (!dashboard.readableDatabases && !records.length) {
+          return { ok: false, code: 'SCAN_FAILED', error: message };
+        }
+        return { ok: true, records, warning: message };
+      }
       return { ok: true, records };
     } catch (error) {
       return {

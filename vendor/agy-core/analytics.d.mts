@@ -10,9 +10,13 @@ export interface UsageDashboardOptions {
 }
 
 export interface UsageDashboardResult {
+  failedReads?: number;
+  readableDatabases?: number;
   requests?: unknown;
   updatedAtMs?: unknown;
 }
+
+export function flushPendingAnalyticsWrites(options?: { timeoutMs: number }): Promise<void>;
 
 export function usageDashboard(
   appDataDir: string,

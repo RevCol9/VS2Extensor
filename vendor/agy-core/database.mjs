@@ -1,6 +1,5 @@
 import { createRequire } from 'node:module';
-import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readSync, rmSync, statSync, writeSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fields, first, nested, string, milliseconds } from './protobuf.mjs';
@@ -280,7 +279,7 @@ const STAGE_COPY_CHUNK_BYTES = 64 * 1024;
 
 function sourceFileState(filePath) {
   try {
-    const s = statSync(filePath);
+    const s = lstatSync(filePath);
     if (!s.isFile()) return null;
     return {
       sig: `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`,
@@ -358,20 +357,11 @@ function copyFileBounded(src, dest, maxBytes) {
 }
 
 function openReadOnlyDatabase(path, {
-  noSidecarWrites = false,
+  stageRoot,
   walStamp = '',
-  initialStamp = null,
   maxStageBytes = DEFAULT_MAX_STAGE_SNAPSHOT_BYTES,
   stageBudget = null
 } = {}) {
-  if (!noSidecarWrites) {
-    return {
-      db: new DatabaseSync(path, { readOnly: true }),
-      cleanup: null,
-      verifyConsistent: null,
-      snapshotStamp: initialStamp
-    };
-  }
   const walPath = `${path}-wal`;
   const journalPath = `${path}-journal`;
   const journalInitial = rollbackJournalState(journalPath);
@@ -407,7 +397,9 @@ function openReadOnlyDatabase(path, {
     }
   }
   const perDbCap = Number.isFinite(maxStageBytes) && maxStageBytes >= 0 ? maxStageBytes : DEFAULT_MAX_STAGE_SNAPSHOT_BYTES;
-  const stageDir = mkdtempSync(join(tmpdir(), 'agy-ro-db-'));
+  if (!stageRoot) throw new Error('SQLite staging directory unavailable');
+  mkdirSync(stageRoot, { recursive: true, mode: 0o700 });
+  const stageDir = mkdtempSync(join(stageRoot, 'sqlite-'));
   const stagedPath = join(stageDir, 'db.sqlite');
   const stagedWalPath = `${stagedPath}-wal`;
   try {
@@ -653,7 +645,7 @@ function parseOpenDatabase(db, toolCallOwnerStepIndices) {
 export function readDatabase(appDataDir, conversationId, {
   force = false,
   walStamp: observedWalStamp,
-  noSidecarWrites = false,
+  stageRoot,
   maxStageBytes = DEFAULT_MAX_STAGE_SNAPSHOT_BYTES,
   stageBudget = null,
   toolCallOwnerStepIndices = []
@@ -670,8 +662,7 @@ export function readDatabase(appDataDir, conversationId, {
     cache.set(path, cached);
     return cached.value;
   }
-  const maxReadAttempts = noSidecarWrites ? MAX_STAGE_ATTEMPTS : 1;
-  for (let readAttempt = 0; readAttempt < maxReadAttempts; readAttempt++) {
+  for (let readAttempt = 0; readAttempt < MAX_STAGE_ATTEMPTS; readAttempt++) {
     let db;
     let cleanup = null;
     let verifyConsistent = null;
@@ -679,9 +670,8 @@ export function readDatabase(appDataDir, conversationId, {
     try {
       const attemptWalStamp = readAttempt === 0 ? walStamp : walFileStamp(`${path}-wal`);
       ({ db, cleanup, verifyConsistent, snapshotStamp } = openReadOnlyDatabase(path, {
-        noSidecarWrites,
+        stageRoot,
         walStamp: attemptWalStamp,
-        initialStamp: stamp,
         maxStageBytes,
         stageBudget
       }));
@@ -699,8 +689,7 @@ export function readDatabase(appDataDir, conversationId, {
     } catch {
       return null;
     } finally {
-      db?.close();
-      cleanup?.();
+      try { db?.close(); } finally { cleanup?.(); }
     }
   }
   return null;

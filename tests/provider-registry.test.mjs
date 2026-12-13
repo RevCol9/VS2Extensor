@@ -15,6 +15,13 @@ const context = {
   env: {}
 };
 
+test('R1 aggregates large batches without exceeding the call stack', async () => {
+  const registry = new ProviderRegistry();
+  const records = Array(150_000).fill(record('large'));
+  registry.register(provider('large', async () => ({ ok: true, records })));
+  assert.equal((await registry.scan(context)).records.length, records.length);
+});
+
 /**
  * @param {string} id
  * @param {string} [agent]

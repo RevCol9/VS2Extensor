@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import {
+  resolveCliDataDirectory,
   resolveClaudeDataDirectory,
   resolveCodexDataDirectory,
   resolveDataDirectory
@@ -24,11 +25,16 @@ const SCOPE_STATE_KEY = 'usageScopeOverride';
 class UsageViewProvider implements vscode.Disposable {
   private readonly status: vscode.StatusBarItem;
   private readonly scanWorker: ScanWorkerClient;
-  private readonly refreshQueue = new RefreshQueue<boolean>(
-    (queued, incoming) => queued || incoming
+  private readonly refreshQueue = new RefreshQueue<{ revision: number; force: boolean }>(
+    (queued, incoming) => ({ revision: incoming.revision, force: queued.force || incoming.force })
   );
   private view: vscode.WebviewView | undefined;
   private webviewReady = false;
+  private revision = 0;
+  private scanningRevision: number | undefined;
+  private scopeOverride: UsageScopeMode | undefined;
+  private fileTimer: ReturnType<typeof setTimeout> | undefined;
+  private disposed = false;
   private timer: ReturnType<typeof setInterval> | undefined;
   private watchers: vscode.FileSystemWatcher[] = [];
   private viewDisposables: vscode.Disposable[] = [];
@@ -47,6 +53,8 @@ class UsageViewProvider implements vscode.Disposable {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.invalidate();
     if (this.timer) clearInterval(this.timer);
     for (const watcher of this.watchers) watcher.dispose();
     for (const disposable of this.viewDisposables) disposable.dispose();
@@ -56,22 +64,21 @@ class UsageViewProvider implements vscode.Disposable {
 
   resolveWebviewView(view: vscode.WebviewView): void {
     for (const disposable of this.viewDisposables) disposable.dispose();
+    this.invalidate();
     this.view = view;
     this.webviewReady = false;
     view.webview.options = {
       enableScripts: true,
       localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')]
     };
-    const nonce = randomBytes(16).toString('base64');
-    view.webview.html = getWebviewHtml(nonce);
 
     this.viewDisposables = [
       view.webview.onDidReceiveMessage((message: WebviewMessage) => {
         if (message?.type === 'ready') {
           this.webviewReady = true;
-          void this.refresh(false);
+          this.refreshIfReady();
         } else if (message?.type === 'refresh') {
-          void this.refresh(message.type === 'refresh');
+          void this.refresh(true);
         } else if (message?.type === 'openSettings') {
           void vscode.commands.executeCommand(
             'workbench.action.openSettings',
@@ -82,15 +89,28 @@ class UsageViewProvider implements vscode.Disposable {
         }
       }),
       view.onDidChangeVisibility(() => {
-        if (view.visible && this.webviewReady) void this.refresh(false);
+        if (view.visible) this.refreshIfReady();
+        else this.invalidate();
       }),
       view.onDidDispose(() => {
         if (this.view === view) {
+          this.invalidate();
           this.view = undefined;
           this.webviewReady = false;
         }
       })
     ];
+    view.webview.html = getWebviewHtml(randomBytes(16).toString('base64'));
+  }
+
+  private invalidate(): void {
+    this.revision++;
+    clearTimeout(this.fileTimer);
+  }
+
+  workspaceChanged(): void {
+    this.invalidate();
+    this.refreshIfReady();
   }
 
   private config(): vscode.WorkspaceConfiguration {
@@ -98,30 +118,43 @@ class UsageViewProvider implements vscode.Disposable {
   }
 
   private async setScope(scope: UsageScopeMode): Promise<void> {
+    this.scopeOverride = scope;
+    this.workspaceChanged();
     await this.context.workspaceState.update(SCOPE_STATE_KEY, scope);
-    await this.refresh(false);
   }
 
   private scope(): UsageScopeMode {
-    const override = this.context.workspaceState.get<unknown>(SCOPE_STATE_KEY);
+    const override = this.scopeOverride ?? this.context.workspaceState.get<unknown>(SCOPE_STATE_KEY);
     if (isUsageScopeMode(override)) return override;
     const configured = this.config().get<unknown>('usageScope');
     return isUsageScopeMode(configured) ? configured : 'current';
   }
 
   async refresh(force = false): Promise<void> {
-    await this.refreshQueue.request(
-      force,
-      nextForce => this.performRefresh(nextForce)
-    );
+    clearTimeout(this.fileTimer);
+    await this.refreshQueue.request({ revision: this.revision, force }, async request => {
+      if (request.revision === this.revision) await this.performRefresh(request.force);
+    });
   }
 
-  refreshIfReady(force = false): void {
-    if (this.webviewReady && this.view?.visible) void this.refresh(force);
+  private refreshIfReady(): void {
+    if (this.webviewReady && this.view?.visible && this.scanningRevision !== this.revision) {
+      void this.refresh();
+    }
   }
+
+  private readonly scheduleFileRefresh = (): void => {
+    if (!this.webviewReady || !this.view?.visible) return;
+    clearTimeout(this.fileTimer);
+    this.fileTimer = setTimeout(() => void this.refresh(), 250);
+  };
 
   private async performRefresh(force: boolean): Promise<void> {
     const view = this.view;
+    if (this.disposed || (!force && (!view?.visible || !this.webviewReady))) return;
+    clearTimeout(this.fileTimer);
+    const revision = this.revision;
+    this.scanningRevision = revision;
     if (view?.visible) {
       const message: ExtensionToWebviewMessage = { type: 'loading', force };
       void view.webview.postMessage(message);
@@ -142,7 +175,9 @@ class UsageViewProvider implements vscode.Disposable {
       ) ?? []
     });
 
-    if (this.view === view && view) {
+    this.scanningRevision = undefined;
+    if (revision !== this.revision) return;
+    if (view?.visible && this.webviewReady) {
       const message = { type: 'snapshot', ...snapshot } as ExtensionToWebviewMessage;
       void view.webview.postMessage(message);
     }
@@ -177,7 +212,7 @@ class UsageViewProvider implements vscode.Disposable {
     const configured = this.config().get<number>('refreshIntervalMinutes', 5);
     const minutes = Math.max(1, Math.min(60, Number(configured) || 5));
     this.timer = setInterval(() => {
-      if (this.webviewReady && this.view?.visible) void this.refresh(false);
+      this.refreshIfReady();
     }, minutes * 60_000);
   }
 
@@ -189,63 +224,35 @@ class UsageViewProvider implements vscode.Disposable {
     const dataDir = resolveDataDirectory(
       config.get<string>('antigravityDataDir', '')
     );
-    const roots = [join(dataDir, 'conversations')];
-    if (config.get<boolean>('includeCli', true)) {
-      roots.push(join(dataDir, '..', 'antigravity-cli', 'conversations'));
-    }
-
-    for (const root of roots) {
+    const watch = (root: string, pattern: string): void => {
       const watcher = vscode.workspace.createFileSystemWatcher(
-        new vscode.RelativePattern(vscode.Uri.file(root), '*.db')
+        new vscode.RelativePattern(vscode.Uri.file(root), pattern)
       );
-      const schedule = (): void => {
-        if (this.webviewReady && this.view?.visible) void this.refresh(false);
-      };
-      watcher.onDidCreate(schedule);
-      watcher.onDidChange(schedule);
-      watcher.onDidDelete(schedule);
+      watcher.onDidCreate(this.scheduleFileRefresh);
+      watcher.onDidChange(this.scheduleFileRefresh);
+      watcher.onDidDelete(this.scheduleFileRefresh);
       this.watchers.push(watcher);
-    }
+    };
 
+    watch(join(dataDir, 'conversations'), '*.{db,db-wal}');
+    const cli = resolveCliDataDirectory(dataDir);
+    if (config.get<boolean>('includeCli', true) && cli && cli !== dataDir) {
+      watch(join(cli, 'conversations'), '*.{db,db-wal}');
+    }
     if (config.get<boolean>('includeCodex', true)) {
-      const codexSessions = join(
-        resolveCodexDataDirectory(config.get<string>('codexDataDir', '')),
-        'sessions'
-      );
-      const watcher = vscode.workspace.createFileSystemWatcher(
-        new vscode.RelativePattern(vscode.Uri.file(codexSessions), '**/*.jsonl')
-      );
-      const schedule = (): void => {
-        if (this.webviewReady && this.view?.visible) void this.refresh(false);
-      };
-      watcher.onDidCreate(schedule);
-      watcher.onDidChange(schedule);
-      watcher.onDidDelete(schedule);
-      this.watchers.push(watcher);
+      const root = resolveCodexDataDirectory(config.get<string>('codexDataDir', ''));
+      watch(join(root, 'sessions'), '**/*.jsonl');
     }
-
     if (config.get<boolean>('includeClaude', true)) {
-      const claudeProjects = join(
-        resolveClaudeDataDirectory(config.get<string>('claudeDataDir', '')),
-        'projects'
-      );
-      const watcher = vscode.workspace.createFileSystemWatcher(
-        new vscode.RelativePattern(vscode.Uri.file(claudeProjects), '**/*.jsonl')
-      );
-      const schedule = (): void => {
-        if (this.webviewReady && this.view?.visible) void this.refresh(false);
-      };
-      watcher.onDidCreate(schedule);
-      watcher.onDidChange(schedule);
-      watcher.onDidDelete(schedule);
-      this.watchers.push(watcher);
+      const root = resolveClaudeDataDirectory(config.get<string>('claudeDataDir', ''));
+      watch(join(root, 'projects'), '**/*.jsonl');
     }
   }
 
   reloadConfiguration(): void {
     this.configureRefreshTimer();
     this.configureWatchers();
-    void this.refresh(false);
+    this.workspaceChanged();
   }
 }
 
@@ -264,13 +271,13 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('extensor.refresh', () => provider.refresh(true)),
     vscode.commands.registerCommand('extensor.openDashboard', async () => {
       await vscode.commands.executeCommand('workbench.view.extension.extensor');
-      provider.refreshIfReady(false);
     }),
     vscode.commands.registerCommand('extensor.configureDataDirectory', () =>
       vscode.commands.executeCommand(
         'workbench.action.openSettings',
         'extensor.antigravityDataDir'
       )),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => provider.workspaceChanged()),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration('extensor')) provider.reloadConfiguration();
     }),

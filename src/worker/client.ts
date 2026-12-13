@@ -33,7 +33,13 @@ export class ScanWorkerClient {
     };
 
     return new Promise<UsageSnapshot>(resolve => {
-      const worker = new Worker(this.workerPath);
+      let worker: Worker;
+      try {
+        worker = new Worker(this.workerPath);
+      } catch {
+        resolve(this.failure('Extensor scan worker failed to start.', options, 'WORKER_FAILED'));
+        return;
+      }
       this.activeWorker = worker;
       let settled = false;
       const timer = setTimeout(() => {
@@ -75,7 +81,11 @@ export class ScanWorkerClient {
           finish(this.failure(`Extensor scan worker exited with code ${code}.`, options, 'WORKER_FAILED'));
         }
       });
-      worker.postMessage(request);
+      try {
+        worker.postMessage(request);
+      } catch {
+        finish(this.failure('Could not start the usage scan.', options, 'WORKER_FAILED'));
+      }
     });
   }
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ClaudeCodeProvider } from '../src/providers/claude-code';
@@ -119,7 +119,7 @@ test('parses Claude usage, cache creation, and deduplicates request ids', async 
       status: 'ok'
     });
     assert.equal(result.records[1].status, 'error');
-    assert.equal(result.records[1].error, 'overloaded');
+    assert.doesNotMatch(JSON.stringify(result.records), /overloaded/);
 
     const cachePath = join(
       root,
@@ -128,6 +128,7 @@ test('parses Claude usage, cache creation, and deduplicates request ids', async 
       'claude-code-usage-cache.json'
     );
     await access(cachePath);
+    assert.doesNotMatch(await readFile(cachePath, 'utf8'), /overloaded/);
 
     const secondResult = await provider.scan({ ...context, force: false });
     if (!secondResult.ok) assert.fail(secondResult.error);

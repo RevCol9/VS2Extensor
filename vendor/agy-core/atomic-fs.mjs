@@ -1,6 +1,22 @@
-import { chmodSync, mkdirSync, promises as fsp, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { chmodSync, lstatSync, mkdirSync, realpathSync, promises as fsp, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
+
+// Reject directory links that would redirect writes into another plugin or profile.
+export function safeCacheDirectory(dataDir) {
+  try {
+    const root = realpathSync(dataDir);
+    if (root.split(sep).some(part => part.toLowerCase() === 'plugin_data')) return false;
+    const plugins = join(root, 'plugin_data');
+    for (const path of [plugins, join(plugins, 'extensor')]) {
+      const entry = lstatSync(path, { throwIfNoEntry: false });
+      if (entry && !entry.isDirectory()) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));

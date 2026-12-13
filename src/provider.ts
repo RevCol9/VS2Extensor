@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { UsageSnapshot } from './shared/types';
 import { AntigravityProvider } from './providers/antigravity';
 import { ClaudeCodeProvider } from './providers/claude-code';
@@ -30,6 +30,14 @@ export function resolveDataDirectory(configuredPath = ''): string {
   if (environmentPath) return resolve(environmentPath);
 
   return join(homedir(), '.gemini', 'antigravity');
+}
+
+export function resolveCliDataDirectory(dataDirectory: string): string {
+  const configured = process.env.ANTIGRAVITY_CLI_DATA_DIR?.trim();
+  if (configured !== undefined) return configured ? resolve(configured) : '';
+  return basename(dataDirectory).toLowerCase() === 'antigravity'
+    ? join(dirname(dataDirectory), 'antigravity-cli')
+    : '';
 }
 
 export function resolveCodexDataDirectory(configuredPath = ''): string {
@@ -108,22 +116,22 @@ export async function readUsageSnapshot(
     };
   }
 
-  const records = successfulResults.flatMap(result => [...result.records]);
   const scopeFolders = workspaceFolders.map(folder => ({ path: folder }));
-  const scoped = filterUsageRecordsByScope(records, {
-    mode: scope,
-    workspaceFolders: scopeFolders
-  });
+  const scopeOptions = { mode: scope, workspaceFolders: scopeFolders };
+  const { mode, workspaceCount } = filterUsageRecordsByScope([], scopeOptions);
+  const records: typeof scan.records = mode === 'all' ? scan.records : [];
+  let unattributedRecords = 0;
   const providerPaths = new Map<string, string>([
     ['antigravity', dataDir],
     ...(includeCodex ? [['codex', codexDataDir] as [string, string]] : []),
     ...(includeClaude ? [['claude-code', claudeDataDir] as [string, string]] : [])
   ]);
   const providers = scan.results.map(result => {
-    const providerScope = filterUsageRecordsByScope(
-      result.ok ? result.records : [],
-      { mode: scope, workspaceFolders: scopeFolders }
-    );
+    const providerScope = filterUsageRecordsByScope(result.ok ? result.records : [], scopeOptions);
+    unattributedRecords += providerScope.unattributedRecords;
+    if (mode === 'current') {
+      for (const record of providerScope.records) records.push(record);
+    }
     return {
       providerId: result.providerId,
       label: result.label,
@@ -144,12 +152,12 @@ export async function readUsageSnapshot(
   return {
     ok: true,
     dataDir,
-    data: summarizeRecords(scoped.records),
+    data: summarizeRecords(records),
     durationMs: scan.durationMs,
-    scope: scoped.mode,
-    workspaceCount: scoped.workspaceCount,
-    totalRecords: scoped.totalRecords,
-    unattributedRecords: scoped.unattributedRecords,
+    scope: mode,
+    workspaceCount,
+    totalRecords: scan.records.length,
+    unattributedRecords,
     providers,
     providerWarnings: successfulResults.flatMap(result =>
       result.warning ? [result.warning] : []

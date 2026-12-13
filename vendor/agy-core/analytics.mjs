@@ -9,7 +9,7 @@ import {
   isT3AcpEnabled,
   usageDirKey
 } from './acp-discovery.mjs';
-import { atomicRenameAsync, atomicWriteFile } from './atomic-fs.mjs';
+import { atomicRenameAsync, atomicWriteFile, safeCacheDirectory } from './atomic-fs.mjs';
 import { DEFAULT_MAX_STAGE_SNAPSHOT_BYTES, readDatabase, walFileStamp } from './database.mjs';
 import { distributionProjects, isBufferedTailFlush, projectIdentity, requestRetryErrors, resolveRequestSpeed, summarizeProjects } from './dashboard.mjs';
 
@@ -82,7 +82,7 @@ export function requestEvents(database, conversationId, generationOwners, genera
       cacheHitPercent: g.inputTokens + g.cacheReadTokens > 0 ? Number((g.cacheReadTokens / (g.inputTokens + g.cacheReadTokens) * 100).toFixed(1)) : null,
       thinkingTokens: g.thinkingTokens, responseTokens: g.responseTokens, ttftMs, streamingMs,
       ...speed,
-      error: g.error || '', status: g.error ? 'error' : g.outputTokens > 0 ? 'success' : 'recorded', retries: g.retries, retryErrors: g.retryErrors || []
+      error: g.error ? 'Request failed' : '', status: g.error ? 'error' : g.outputTokens > 0 ? 'success' : 'recorded', retries: g.retries, retryErrors: (g.retryErrors || []).map(() => 'Retry failed')
     };
   });
   const checkpointEvents = (database?.checkpointRequests || []).map(cp => {
@@ -227,7 +227,7 @@ export function resolveUsageDataDirs(appDataDir, options = {}) {
 }
 
 const DB_FILE_NAME_RE = /^[\w-]+\.db$/;
-const DB_CACHE_VERSION = 4;
+const DB_CACHE_VERSION = 5;
 const DB_CACHE_FLUSH_INTERVAL_MS = 300000;
 const ARCHIVE_MEM_TTL_MS = 300000;
 const ARCHIVE_FLUSH_INTERVAL_MS = 300000;
@@ -309,6 +309,7 @@ function loadDbEventsCache(dataDir, convDir, source, cacheDir = join(dataDir, 'p
   const cachePath = join(cacheDir, 'db-events-cache.json');
   if (!existsSync(cachePath)) return;
   try {
+    if (!lstatSync(cachePath).isFile()) return;
     const parsed = JSON.parse(readFileSync(cachePath, 'utf8'));
     if (parsed?.version !== DB_CACHE_VERSION || !parsed.files || typeof parsed.files !== 'object') {
       staleDiskCacheDirs.add(dataDir);
@@ -564,7 +565,8 @@ function applyExternalEventAttribution(event, entry, { allowEmail = true } = {})
 }
 
 function normalizeArchivedEvent(record, source) {
-  if (record.source !== source) record = { ...record, source };
+  record = { ...record, source, error: record.error ? 'Request failed' : '',
+    retryErrors: record.retryErrors.map(() => 'Retry failed') };
   if (isExternalAcpSource(source)) {
     if (record.accountEmail && record.unattributedExternal) {
       const { unattributedExternal: _drop, ...clean } = record;
@@ -720,7 +722,7 @@ function mergeUsageArchive(dataDir, source, parsedIds, liveEvents, now, {
   } else {
     loadedFromDisk = true;
     try {
-      previous = readFileSync(path, 'utf8');
+      if (lstatSync(path).isFile()) previous = readFileSync(path, 'utf8');
       const records = JSON.parse(previous);
       if (Array.isArray(records)) archived = records.filter(r => r && typeof r.id === 'string' &&
         typeof r.conversationId === 'string' && !parsedIds.has(r.conversationId) &&
@@ -838,19 +840,26 @@ export function usageDashboard(appDataDir, options = {}) {
       : DEFAULT_MAX_SCAN_STAGE_BYTES
   };
 
+  let failedReads = 0, readableDatabases = 0;
   for (const entry of dataSources) {
     const { dataDir, source, readOnly } = entry;
     const parsedIds = new Set();
     const liveEvents = [];
     const convDir = join(dataDir, 'conversations');
     const cacheDir = usageCacheDir(entry, primaryDir);
-    const allowWrite = readOnly ? allowPrimaryDiskWrite : true;
+    const cacheSafe = safeCacheDirectory(readOnly ? primaryDir : dataDir);
+    const allowWrite = cacheSafe && (!readOnly || allowPrimaryDiskWrite);
     if (readOnly) {
       activeExternalCacheDirs.add(usageDirKey(cacheDir));
     }
-    loadDbEventsCache(dataDir, convDir, source, cacheDir);
     let entries = [];
-    try { entries = readdirSync(convDir); } catch { }
+    try { entries = readdirSync(convDir); } catch (error) {
+      if (error.code !== 'ENOENT' || source === 'app') {
+        failedReads++;
+        continue;
+      }
+    }
+    if (cacheSafe) loadDbEventsCache(dataDir, convDir, source, cacheDir);
     const files = entries.filter(name => DB_FILE_NAME_RE.test(name));
     const cacheableFiles = [];
     let dirChanged = false, dirStampChanged = false, dirParsedCount = 0;
@@ -858,7 +867,10 @@ export function usageDashboard(appDataDir, options = {}) {
     for (const file of files) {
       const databasePath = join(convDir, file);
       const dbId = canonicalPathIdentity(databasePath);
-      if (!dbId.isFile) continue;
+      if (!dbId.isFile) {
+        failedReads++;
+        continue;
+      }
       if (seenDbCanonPaths.has(dbId.canonPath) || (dbId.devIno && seenDbDevInos.has(dbId.devIno))) {
         continue;
       }
@@ -880,8 +892,8 @@ export function usageDashboard(appDataDir, options = {}) {
         const db = readDatabase(dataDir, id, {
           force: force || refreshDb || stamp === null,
           walStamp,
-          noSidecarWrites: readOnly,
-          ...(readOnly ? { maxStageBytes, stageBudget } : {})
+          stageRoot: allowWrite ? cacheDir : undefined,
+          maxStageBytes, stageBudget
         });
         if (db) {
           const isExternal = isExternalAcpSource(source);
@@ -904,8 +916,12 @@ export function usageDashboard(appDataDir, options = {}) {
               dirStampChanged = true;
             }
           }
-        } else if (force || cacheMiss) continue;
+        } else {
+          failedReads++;
+          continue;
+        }
       }
+      readableDatabases++;
       if (effectiveStamp !== null) cacheableFiles.push(file);
       parsedIds.add(id);
       (parsedConversations[source] || (parsedConversations[source] = new Set())).add(id);
@@ -936,8 +952,9 @@ export function usageDashboard(appDataDir, options = {}) {
         dirDeleted = true;
       }
     }
-    if (dirStampChanged) markDbCacheDirty(dataDir);
+    if (dirStampChanged || staleDiskCacheDirs.has(dataDir)) markDbCacheDirty(dataDir);
     const nowMs = Date.now();
+    if (!cacheSafe || !safeCacheDirectory(readOnly ? primaryDir : dataDir)) continue;
     const archivePath = join(cacheDir, 'usage-history-cache.json');
     const archiveStamp = fileStamp(archivePath);
     const archiveMemKey = `${dataDir}\0${source}`;
@@ -998,6 +1015,6 @@ export function usageDashboard(appDataDir, options = {}) {
     const day = days.get(key); day.requests++; day.tokens += r.inputTokens + r.cacheReadTokens + r.outputTokens;
   }
   const errors = requests.flatMap(r => [...(r.error ? [r] : []), ...requestRetryErrors(r).map((error, index) => ({ ...r, id: `${r.id}:retry:${index}`, status: 'error', error }))]);
-  const value = { requests, totalRequests: requests.length, errors, totalErrors: errors.length, days: [...days.values()], updatedAtMs: Date.now() };
+  const value = { failedReads, readableDatabases, requests, totalRequests: requests.length, errors, totalErrors: errors.length, days: [...days.values()], updatedAtMs: Date.now() };
   cache = { dir: cacheKey, at: Date.now(), value }; return value;
 }

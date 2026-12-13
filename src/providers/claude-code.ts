@@ -1,6 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   asRecord,
@@ -14,50 +13,10 @@ import type {
   ProviderPayload,
   UsageProvider
 } from './types';
-import {
-  loadFileCache,
-  saveFileCache,
-  type CachedFileRecords
-} from './file-cache';
+import { scanSessionFiles } from './file-cache';
 
 export interface ClaudeCodeProviderOptions {
   dataDirectory: string;
-}
-
-interface ClaudeCandidate {
-  id: string;
-  timestampMs: number;
-  sessionId: string;
-  model: string;
-  projectPath: string;
-  gitBranch: string;
-  inputTokens: number;
-  cacheReadTokens: number;
-  outputTokens: number;
-  error: string;
-}
-
-function isFileSystemError(error: unknown): error is NodeJS.ErrnoException {
-  return error !== null && typeof error === 'object' && 'code' in error;
-}
-
-async function collectJsonlFiles(root: string): Promise<string[]> {
-  const files: string[] = [];
-
-  async function visit(directory: string): Promise<void> {
-    const entries = await readdir(directory, { withFileTypes: true });
-    for (const entry of entries) {
-      const entryPath = join(directory, entry.name);
-      if (entry.isDirectory()) {
-        await visit(entryPath);
-      } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-        files.push(entryPath);
-      }
-    }
-  }
-
-  await visit(root);
-  return files;
 }
 
 function projectName(projectPath: string): string {
@@ -66,7 +25,7 @@ function projectName(projectPath: string): string {
 }
 
 async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
-  const candidates = new Map<string, ClaudeCandidate>();
+  const candidates = new Map<string, UsageRecord>();
   let currentSessionId = basename(filePath, '.jsonl');
   let currentProjectPath = '';
   let currentGitBranch = '';
@@ -87,8 +46,14 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
     if (!event) continue;
 
     const message = asRecord(event.message);
-    currentSessionId = asText(event.sessionId) || currentSessionId;
-    currentProjectPath = asText(event.cwd) || currentProjectPath;
+    const sessionId = asText(event.sessionId) || currentSessionId;
+    const cwd = asText(event.cwd);
+    if (sessionId !== currentSessionId || (cwd && cwd !== currentProjectPath)) {
+      currentGitBranch = '';
+      currentProjectPath = '';
+    }
+    currentSessionId = sessionId;
+    currentProjectPath = cwd || currentProjectPath;
     currentGitBranch = asText(event.gitBranch) || currentGitBranch;
 
     const usage = asRecord(message?.usage);
@@ -104,40 +69,26 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
       `line-${lineNumber}`;
     const timestampMs = Date.parse(asText(event.timestamp));
     const cacheReadTokens = nonNegativeNumber(usage.cache_read_input_tokens);
-    const error = asText(event.error) ||
-      (event.isApiErrorMessage ? asText(message?.content) || 'Claude API error' : '');
-    const candidate: ClaudeCandidate = {
+    const candidate: UsageRecord = {
+      agent: 'claude-code',
       id: `${currentSessionId}:${requestId}`,
       timestampMs: Number.isFinite(timestampMs) ? timestampMs : 0,
       sessionId: currentSessionId,
       model: asText(message?.model) || 'Claude',
-      projectPath: currentProjectPath,
-      gitBranch: currentGitBranch,
+      projectName: projectName(currentProjectPath),
+      ...(currentProjectPath ? { projectPath: currentProjectPath } : {}),
+      ...(currentGitBranch ? { gitBranch: currentGitBranch } : {}),
       inputTokens:
         nonNegativeNumber(usage.input_tokens) +
         nonNegativeNumber(usage.cache_creation_input_tokens),
       cacheReadTokens,
       outputTokens: nonNegativeNumber(usage.output_tokens),
-      error
+      status: event.error || event.isApiErrorMessage ? 'error' : 'ok'
     };
     candidates.set(candidate.id, candidate);
   }
 
-  return [...candidates.values()].map(candidate => ({
-    id: candidate.id,
-    agent: 'claude-code',
-    sessionId: candidate.sessionId,
-    timestampMs: candidate.timestampMs,
-    model: candidate.model,
-    projectName: projectName(candidate.projectPath),
-    ...(candidate.projectPath ? { projectPath: candidate.projectPath } : {}),
-    ...(candidate.gitBranch ? { gitBranch: candidate.gitBranch } : {}),
-    inputTokens: candidate.inputTokens,
-    cacheReadTokens: candidate.cacheReadTokens,
-    outputTokens: candidate.outputTokens,
-    status: candidate.error ? 'error' : 'ok',
-    ...(candidate.error ? { error: candidate.error } : {})
-  }));
+  return [...candidates.values()];
 }
 
 export class ClaudeCodeProvider implements UsageProvider {
@@ -147,91 +98,12 @@ export class ClaudeCodeProvider implements UsageProvider {
     description: 'Reads local Claude Code project session usage records.'
   };
 
-  private readonly projectsDirectory: string;
-  private readonly cachePath: string;
+  constructor(private readonly options: ClaudeCodeProviderOptions) {}
 
-  constructor(options: ClaudeCodeProviderOptions) {
-    this.projectsDirectory = join(options.dataDirectory, 'projects');
-    this.cachePath = join(
-      options.dataDirectory,
-      'plugin_data',
-      'extensor',
-      'claude-code-usage-cache.json'
+  scan(context: ProviderContext): Promise<ProviderPayload> {
+    return scanSessionFiles(
+      this.options.dataDirectory, 'projects', 'claude-code-usage-cache.json',
+      this.descriptor.label, context.force, parseSessionFile
     );
-  }
-
-  async scan(context: ProviderContext): Promise<ProviderPayload> {
-    try {
-      await readdir(this.projectsDirectory);
-    } catch (error) {
-      if (isFileSystemError(error) && error.code === 'ENOENT') {
-        return {
-          ok: true,
-          records: [],
-          warning: 'Claude Code projects directory was not found.'
-        };
-      }
-      return {
-        ok: false,
-        code: 'SCAN_FAILED',
-        error: error instanceof Error ? error.message : String(error)
-      };
-    }
-
-    try {
-      const files = await collectJsonlFiles(this.projectsDirectory);
-      const records: UsageRecord[] = [];
-      const cached = context.force
-        ? { found: false, entries: new Map<string, CachedFileRecords>() }
-        : await loadFileCache(this.cachePath);
-      const nextCache = new Map<string, CachedFileRecords>();
-      let failedFiles = 0;
-      let cacheDirty = context.force || !cached.found;
-
-      for (const file of files) {
-        try {
-          const fileStat = await stat(file);
-          const cachedFile = cached.entries.get(file);
-          if (
-            !context.force &&
-            cachedFile &&
-            cachedFile.mtimeMs === fileStat.mtimeMs &&
-            cachedFile.size === fileStat.size
-          ) {
-            records.push(...cachedFile.records);
-            nextCache.set(file, cachedFile);
-            continue;
-          }
-
-          const parsed = await parseSessionFile(file);
-          records.push(...parsed);
-          nextCache.set(file, {
-            mtimeMs: fileStat.mtimeMs,
-            size: fileStat.size,
-            records: parsed
-          });
-          cacheDirty = true;
-        } catch {
-          failedFiles += 1;
-        }
-      }
-
-      if (nextCache.size !== cached.entries.size) cacheDirty = true;
-      if (cacheDirty) await saveFileCache(this.cachePath, nextCache);
-
-      return {
-        ok: true,
-        records,
-        ...(failedFiles > 0
-          ? { warning: `${failedFiles} Claude Code session file(s) could not be read.` }
-          : {})
-      };
-    } catch (error) {
-      return {
-        ok: false,
-        code: 'SCAN_FAILED',
-        error: error instanceof Error ? error.message : String(error)
-      };
-    }
   }
 }

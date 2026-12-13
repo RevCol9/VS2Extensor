@@ -42,6 +42,17 @@ test('runs a scan through the built worker', {
   }
 });
 
+test('R1 reports synchronous worker startup failures as snapshots', async () => {
+  const client = new ScanWorkerClient('invalid-relative-worker-path');
+  try {
+    const snapshot = await client.scan({});
+    if (snapshot.ok) assert.fail('invalid worker path should fail');
+    assert.equal(snapshot.code, 'WORKER_FAILED');
+  } finally {
+    client.dispose();
+  }
+});
+
 test('times out a worker that never responds', async () => {
   const client = new ScanWorkerClient(hangingWorkerPath);
 

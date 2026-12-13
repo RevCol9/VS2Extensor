@@ -38,15 +38,14 @@ export class ProviderRegistry {
         const durationMs = Date.now() - startedAtMs;
 
         if (payload.ok) {
-          const providerRecords = [...payload.records];
-          records.push(...providerRecords);
+          for (const record of payload.records) records.push(record);
           results.push({
             ok: true,
             providerId: provider.descriptor.id,
             label: provider.descriptor.label,
             startedAtMs,
             durationMs,
-            records: providerRecords,
+            records: payload.records,
             ...(payload.warning ? { warning: payload.warning } : {})
           });
         } else {
