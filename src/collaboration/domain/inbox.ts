@@ -1,3 +1,5 @@
+import { requiresApproval } from './access';
+import { isRevisionDeliverable } from './revisions';
 import type {
   Membership,
   Receipt,
@@ -116,7 +118,8 @@ function projectForMember(
 
   for (const revision of revisions) {
     if (
-      revision.status !== 'active' ||
+      revision.groupId !== membership.groupId ||
+      !isRevisionDeliverable(revision.status) ||
       revision.authorMembershipId === membership.id ||
       !subscribedTopics.has(revision.topic)
     ) {
@@ -127,7 +130,7 @@ function projectForMember(
       ? 'received'
       : session.mode === 'paused'
         ? 'paused'
-        : revision.risk === 'critical' || session.mode === 'confirm'
+        : requiresApproval(session.mode, revision.risk)
           ? 'approval'
           : 'ready';
     counts[state] += 1;

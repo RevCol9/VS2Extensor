@@ -80,6 +80,19 @@ export function leaveMembership(
   return { ok: true, membership: { ...membership, leftAtMs } };
 }
 
+export function validateGroupSwitch(
+  current: Pick<Membership, 'groupId' | 'joinedAtMs'>,
+  input: Pick<SwitchMembershipInput, 'targetGroupId' | 'leftAtMs' | 'joinedAtMs'>
+): 'SAME_GROUP' | 'INVALID_TIME' | undefined {
+  if (current.groupId === input.targetGroupId) return 'SAME_GROUP';
+  if (
+    !isTimestamp(input.leftAtMs) ||
+    !isTimestamp(input.joinedAtMs) ||
+    input.leftAtMs < current.joinedAtMs ||
+    input.joinedAtMs < input.leftAtMs
+  ) return 'INVALID_TIME';
+}
+
 export function switchMembership(
   input: SwitchMembershipInput,
   existing: readonly Membership[]
@@ -91,18 +104,10 @@ export function switchMembership(
   if (current.leftAtMs !== undefined) {
     return { ok: false, code: 'MEMBERSHIP_ALREADY_LEFT' };
   }
-  if (current.groupId === input.targetGroupId) {
-    return { ok: false, code: 'SAME_GROUP' };
-  }
+  const error = validateGroupSwitch(current, input);
+  if (error) return { ok: false, code: error };
   if (existing.some(item => item.id === input.newMembershipId)) {
     return { ok: false, code: 'MEMBERSHIP_ID_CONFLICT' };
-  }
-  if (
-    !isTimestamp(input.leftAtMs) ||
-    !isTimestamp(input.joinedAtMs) ||
-    input.leftAtMs < current.joinedAtMs
-  ) {
-    return { ok: false, code: 'INVALID_TIME' };
   }
 
   return {

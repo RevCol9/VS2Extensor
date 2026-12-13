@@ -57,17 +57,46 @@ export type AccessDeniedCode =
   | 'NOT_ACCESSIBLE'
   | 'NOT_RECEIVED';
 
-export interface AccessFacts {
+export type SettingSource = 'global' | 'project' | 'group' | 'session';
+type MemberPurpose = Exclude<AccessPurpose, 'manage-preview'>;
+
+// A host grant applies to one verified binding. More specific scopes can only narrow it.
+type AccessPermissions = {
+  global: readonly MemberPurpose[];
+} & Partial<Record<Exclude<SettingSource, 'global'>, readonly MemberPurpose[]>>;
+
+interface AccessRequest {
   trusted: boolean;
   projectMatches: boolean;
-  groupMatches: boolean;
-  actor: 'manager' | 'member';
   purpose: AccessPurpose;
+}
+
+interface MemberRead extends AccessRequest {
+  actor: 'member';
+  bindingMatches: boolean;
+  permissions: AccessPermissions;
+  mode: ReceiveMode;
+}
+
+interface SharedRead extends MemberRead {
+  scope: 'shared';
+  groupMatches: boolean;
   membershipActive: boolean;
   subscribed: boolean;
   revisionStatus: RevisionStatus;
+  risk: Risk;
+  approval: 'pending' | 'approved';
+  isAuthor: boolean;
   wasReceived: boolean;
 }
+
+export type AccessFacts =
+  | (AccessRequest & { actor: 'manager' } & (
+    | { scope: 'private' }
+    | { scope: 'shared'; groupMatches: boolean }
+  ))
+  | (MemberRead & { scope: 'private'; ownerMatches: boolean })
+  | SharedRead;
 
 export type AccessDecision =
   | { allowed: true }

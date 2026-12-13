@@ -41,13 +41,12 @@ export function normalizeWorkspacePath(
   value: string,
   platform: WorkspacePlatform = detectPlatform()
 ): string {
-  const trimmed = value.trim();
-  if (!trimmed || !isAbsolutePath(trimmed, platform)) return '';
+  // Backslashes and trailing spaces are valid POSIX filename characters.
+  const path = platform === 'win32' ? value.trim() : value;
+  if (!isAbsolutePath(path, platform)) return '';
 
-  let normalized = trimmed.replace(/\\/g, '/').replace(/\/+/g, '/');
-  if (platform === 'win32') {
-    normalized = normalized.toLowerCase();
-  }
+  const slashed = platform === 'win32' ? path.replace(/\\/g, '/').toLowerCase() : path;
+  let normalized = slashed.replace(/\/+/g, '/');
   if (normalized.length > 1 && !/^[a-zA-Z]:\/$/.test(normalized)) {
     normalized = normalized.replace(/\/+$/, '');
   }

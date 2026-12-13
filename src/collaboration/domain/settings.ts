@@ -1,6 +1,5 @@
-import type { ReceiveMode } from './types';
-
-export type SettingSource = 'global' | 'project' | 'group' | 'session';
+import type { ReceiveMode, SettingSource } from './types';
+export type { SettingSource } from './types';
 
 export interface ReceiveModePreferences {
   global?: ReceiveMode;

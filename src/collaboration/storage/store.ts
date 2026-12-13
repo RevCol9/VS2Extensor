@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import { validateGroupSwitch } from '../domain/membership';
 import { validateRevisionIntent } from '../domain/revisions';
 import type { ReceiveMode, RevisionStatus, Risk } from '../domain/types';
 import { commandHash, resultRef } from './command';
@@ -403,12 +404,7 @@ export class CollaborationStore {
         joinedAtMs: input.joinedAtMs
       },
       () => {
-        if (
-          !isOpaqueId(input.targetGroupId) ||
-          !isOpaqueId(input.newMembershipId) ||
-          !isTimestamp(input.leftAtMs) ||
-          !isTimestamp(input.joinedAtMs)
-        ) {
+        if (!isOpaqueId(input.targetGroupId) || !isOpaqueId(input.newMembershipId)) {
           return invalidInput('Invalid group switch data.');
         }
         if (!this.exists('groups', input.targetGroupId)) {
@@ -419,9 +415,12 @@ export class CollaborationStore {
           WHERE group_id = ? AND id = ? AND left_ms IS NULL
         `).get(input.groupId, input.membershipId);
         if (!current) return notFound('Active membership not found.');
-        if (input.leftAtMs < integer(current.joined_ms)) {
-          return invalidInput('Leave time precedes join time.');
-        }
+        const error = validateGroupSwitch({
+          groupId: input.groupId,
+          joinedAtMs: integer(current.joined_ms)
+        }, input);
+        if (error === 'SAME_GROUP') return invalidState('Session is already in this group.');
+        if (error === 'INVALID_TIME') return invalidInput('Invalid group switch times.');
         if (this.database.prepare(
           'SELECT 1 AS found FROM memberships WHERE id = ?'
         ).get(input.newMembershipId)) {

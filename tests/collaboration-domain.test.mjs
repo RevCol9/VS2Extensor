@@ -68,6 +68,16 @@ test('builds stable project identities from an environment and canonical root', 
   );
 });
 
+test('keeps literal backslashes and trailing spaces distinct in POSIX project roots', () => {
+  /** @param {string} rootPath */
+  const identity = rootPath => resolveProjectIdentity({
+    environmentId: 'ssh:build', platform: 'posix', rootPath
+  });
+  assert.notDeepEqual(identity('/work/a\\b'), identity('/work/a/b'));
+  assert.notDeepEqual(identity('/work/a '), identity('/work/a'));
+  assert.deepEqual(identity('/work//a/'), identity('/work/a'));
+});
+
 test('supports join, leave, and atomic switching with new membership identities', () => {
   const sample = createSampleA();
   assert.deepEqual(
@@ -119,6 +129,18 @@ test('supports join, leave, and atomic switching with new membership identities'
     leftAtMs: 40,
     joinedAtMs: 40
   }, sample.memberships), { ok: false, code: 'GROUP_NOT_FOUND' });
+});
+
+test('rejects switching to the same group or joining before leaving', () => {
+  const { memberships } = createSampleA();
+  const input = {
+    targetGroupExists: true, membershipId: 'member-c', targetGroupId: 'group-data',
+    newMembershipId: 'member-c2', leftAtMs: 40, joinedAtMs: 39
+  };
+  assert.deepEqual(switchMembership(input, memberships), { ok: false, code: 'INVALID_TIME' });
+  assert.deepEqual(switchMembership({
+    ...input, targetGroupId: 'group-main', joinedAtMs: 40
+  }, memberships), { ok: false, code: 'SAME_GROUP' });
 });
 
 test('keeps same-name sessions distinct and rejects mismatched session membership', () => {
@@ -240,20 +262,30 @@ test('resolves receive mode from the most specific configured scope', () => {
   }), { mode: 'auto', source: 'session' });
 });
 
-test('applies one authorization policy to manager, target, and restore reads', () => {
-  /** @type {AccessFacts} */
-  const facts = {
+/** @returns {Extract<AccessFacts, { actor: 'member', scope: 'shared' }>} */
+function sharedRead() {
+  return {
     trusted: true,
     projectMatches: true,
     groupMatches: true,
     actor: 'member',
+    scope: 'shared',
+    bindingMatches: true,
+    permissions: { global: ['target-context', 'restore'] },
+    mode: 'auto',
+    risk: 'normal',
+    approval: 'pending',
     purpose: 'target-context',
     membershipActive: true,
     subscribed: true,
     revisionStatus: 'active',
+    isAuthor: false,
     wasReceived: false
   };
+}
 
+test('applies one authorization policy to manager, target, and restore reads', () => {
+  const facts = sharedRead();
   assert.deepEqual(authorizeAccess(facts), { allowed: true });
   assert.deepEqual(authorizeAccess({ ...facts, groupMatches: false }), {
     allowed: false,
@@ -268,13 +300,8 @@ test('applies one authorization policy to manager, target, and restore reads', (
     purpose: 'restore',
     wasReceived: true
   }), { allowed: true });
-  assert.deepEqual(authorizeAccess({
-    ...facts,
-    actor: 'manager',
-    purpose: 'manage-preview',
-    membershipActive: false,
-    subscribed: false
-  }), { allowed: true });
+  assert.deepEqual(authorizeAccess({ ...facts, actor: 'manager', purpose: 'manage-preview' }),
+    { allowed: true });
   assert.deepEqual(authorizeAccess({
     ...facts,
     actor: 'manager',
@@ -284,6 +311,70 @@ test('applies one authorization policy to manager, target, and restore reads', (
     allowed: false,
     code: 'UNTRUSTED'
   });
+});
+
+test('restricts management to the selected project and group and private reads to the owner', () => {
+  const facts = sharedRead();
+  const denied = { allowed: false, code: 'NOT_ACCESSIBLE' };
+  assert.deepEqual(authorizeAccess({ ...facts, purpose: 'manage-preview' }), denied);
+  assert.deepEqual(authorizeAccess({
+    ...facts, actor: 'manager', purpose: 'manage-preview', groupMatches: false
+  }), denied);
+  assert.deepEqual(authorizeAccess({
+    ...facts, actor: 'manager', purpose: 'manage-preview', projectMatches: false
+  }), { allowed: false, code: 'PROJECT_MISMATCH' });
+  assert.deepEqual(authorizeAccess({ ...facts, scope: 'private', ownerMatches: false }), denied);
+  assert.deepEqual(authorizeAccess({ ...facts, scope: 'private', ownerMatches: true }),
+    { allowed: true });
+  assert.deepEqual(authorizeAccess({
+    trusted: true, projectMatches: true, actor: 'manager', scope: 'private', purpose: 'manage-preview'
+  }), { allowed: true });
+});
+
+test('requires an explicit grant for each purpose and intersects all configured limits', () => {
+  const facts = sharedRead();
+  const denied = { allowed: false, code: 'NOT_ACCESSIBLE' };
+  assert.deepEqual(authorizeAccess({ ...facts, purpose: 'summary' }), denied);
+  assert.deepEqual(authorizeAccess({
+    ...facts, purpose: 'summary', permissions: { global: ['summary'] }
+  }), { allowed: true });
+  for (const source of ['global', 'project', 'group', 'session']) {
+    assert.deepEqual(authorizeAccess({
+      ...facts, permissions: { global: ['target-context'], session: ['target-context'], [source]: [] }
+    }), denied);
+  }
+});
+
+test('rejects incomplete access facts before exposing any shared content', () => {
+  for (const key of ['scope', 'groupMatches', 'bindingMatches', 'mode', 'risk', 'permissions']) {
+    const facts = sharedRead();
+    Reflect.deleteProperty(facts, key);
+    assert.deepEqual(authorizeAccess(facts), { allowed: false, code: 'NOT_ACCESSIBLE' }, key);
+  }
+  /** @type {AccessFacts} */
+  const manager = {
+    trusted: true, projectMatches: true, actor: 'manager', purpose: 'manage-preview', scope: 'private'
+  };
+  Reflect.deleteProperty(manager, 'scope');
+  assert.equal(authorizeAccess(manager).allowed, false);
+});
+
+test('approval and current eligibility also constrain restores by the original author', () => {
+  const facts = sharedRead();
+  /** @type {Array<Partial<ReturnType<typeof sharedRead>>>} */
+  const blocks = [
+    { bindingMatches: false }, { membershipActive: false }, { subscribed: false },
+    { revisionStatus: 'review' }, { revisionStatus: 'replaced' }, { revisionStatus: 'withdrawn' },
+    { mode: 'paused' }, { mode: 'confirm' }, { risk: 'critical' }
+  ];
+  for (const block of blocks) {
+    assert.deepEqual(authorizeAccess({ ...facts, ...block, purpose: 'restore', isAuthor: true }),
+      { allowed: false, code: 'NOT_ACCESSIBLE' });
+  }
+  assert.deepEqual(authorizeAccess({ ...facts, risk: 'critical', approval: 'approved' }),
+    { allowed: true });
+  assert.deepEqual(authorizeAccess({ ...facts, purpose: 'restore', isAuthor: true }),
+    { allowed: true });
 });
 
 test('decides delivery across automatic, confirmation, paused, and manual cases', () => {
@@ -345,6 +436,25 @@ test('projects sample A without treating author activity as receipts', () => {
   assert.equal(dataProjection.ok, true);
   if (!dataProjection.ok) assert.fail('data projection should be valid');
   assert.equal(dataProjection.projection.counts.total, 0);
+});
+
+test('single and batch inboxes isolate titles and receipts when topic and sequence collide', () => {
+  const sample = createSampleA();
+  const membership = findMembership(sample.memberships, 'member-c');
+  const session = findSession(sample.sessions, membership.sessionId);
+  const expected = projectInbox({ ...sample, membership, session });
+  sample.revisions.push({
+    ...sample.revisions[0], groupId: 'group-data', authorMembershipId: 'member-e',
+    title: 'Other group'
+  });
+  sample.receipts.push({
+    groupId: 'group-data', membershipId: membership.id, seq: 27, receivedAtMs: 31
+  });
+  const single = projectInbox({ ...sample, membership, session });
+  const batch = projectGroupInbox(sample);
+  assert.deepEqual(single, expected);
+  if (!single.ok || !batch.ok) assert.fail('inbox projection failed');
+  assert.deepEqual(single.projection, batch.projections.find(item => item.membershipId === membership.id));
 });
 
 test('preserves gaps when C receives v28 before v27 and ignores duplicate receipts', () => {

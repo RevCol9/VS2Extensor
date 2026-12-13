@@ -438,6 +438,36 @@ test('rejects unknown, mismatched, and newer schemas', async () => {
   }
 });
 
+test('rejected switches preserve identity, subscriptions and state revision', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-rejected-switch-'));
+  const store = requireOpen(await openCollaborationStore({ dataRoot: root, projectId: PROJECT_ID }));
+  try {
+    seedGroupAndMember(store);
+    assertResult(store.createGroup({ requestId: 'other', id: 'other', name: 'Other' }));
+    assertResult(store.publishRevision(publishCommand({
+      groupId: 'group-main', subject: 'api.one', topic: 'api', title: 'One',
+      body: 'one', risk: 'normal', status: 'active', publishedAtMs: 1
+    })));
+    const before = assertResult(store.projectInbox('group-main', 'member-a'));
+    assert.equal(before.data.counts.total, 1);
+    const input = {
+      groupId: 'group-main', membershipId: 'member-a', newMembershipId: 'member-b',
+      topics: [], leftAtMs: 3, joinedAtMs: 3
+    };
+    const same = store.switchGroup({ ...input, requestId: 'same', targetGroupId: 'group-main' });
+    const overlap = store.switchGroup({
+      ...input, requestId: 'overlap', targetGroupId: 'other', joinedAtMs: 2
+    });
+    assert.equal(same.ok ? null : same.code, 'INVALID_STATE');
+    assert.equal(overlap.ok ? null : overlap.code, 'INVALID_INPUT');
+    assert.deepEqual(store.projectInbox('group-main', 'member-a'), before);
+    assert.deepEqual(assertResult(store.listMembers('other')).data, []);
+  } finally {
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('updates profiles and switches membership atomically', async () => {
   const root = await mkdtemp(join(tmpdir(), 'extensor-profile-'));
   try {

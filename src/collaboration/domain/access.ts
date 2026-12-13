@@ -5,31 +5,52 @@ import type {
   ReceiveMode,
   Risk
 } from './types';
+import { isRevisionDeliverable } from './revisions';
+
+const denied = Object.freeze({ allowed: false, code: 'NOT_ACCESSIBLE' } as const);
 
 export function authorizeAccess(facts: AccessFacts): AccessDecision {
-  if (!facts.trusted) return { allowed: false, code: 'UNTRUSTED' };
-  if (!facts.projectMatches) {
+  if (facts.trusted !== true) return { allowed: false, code: 'UNTRUSTED' };
+  if (facts.projectMatches !== true) {
     return { allowed: false, code: 'PROJECT_MISMATCH' };
   }
 
+  if (facts.scope !== 'private' && (facts.scope !== 'shared' || facts.groupMatches !== true)) {
+    return denied;
+  }
   if (facts.actor === 'manager') {
-    return facts.purpose === 'manage-preview'
-      ? { allowed: true }
-      : { allowed: false, code: 'NOT_ACCESSIBLE' };
+    return facts.purpose === 'manage-preview' ? { allowed: true } : denied;
   }
 
+  const { purpose, permissions } = facts;
   if (
-    !facts.groupMatches ||
-    !facts.membershipActive ||
-    !facts.subscribed ||
-    facts.revisionStatus !== 'active'
-  ) {
-    return { allowed: false, code: 'NOT_ACCESSIBLE' };
+    facts.actor !== 'member' || facts.bindingMatches !== true ||
+    (facts.mode !== 'auto' && facts.mode !== 'confirm') ||
+    (purpose !== 'target-context' && purpose !== 'restore' && purpose !== 'summary') ||
+    !Array.isArray(permissions?.global) || !permissions.global.includes(purpose)
+  ) return denied;
+  for (const limit of [permissions.project, permissions.group, permissions.session]) {
+    if (limit !== undefined && (!Array.isArray(limit) || !limit.includes(purpose))) return denied;
   }
-  if (facts.purpose === 'restore' && !facts.wasReceived) {
+
+  if (facts.scope === 'private') {
+    return facts.ownerMatches === true ? { allowed: true } : denied;
+  }
+  if (
+    facts.membershipActive !== true || facts.subscribed !== true ||
+    !isRevisionDeliverable(facts.revisionStatus) ||
+    (facts.risk !== 'normal' && facts.risk !== 'critical') ||
+    (requiresApproval(facts.mode, facts.risk) && facts.approval !== 'approved')
+  ) return denied;
+
+  if (purpose === 'restore' && facts.isAuthor !== true && facts.wasReceived !== true) {
     return { allowed: false, code: 'NOT_RECEIVED' };
   }
   return { allowed: true };
+}
+
+export function requiresApproval(mode: ReceiveMode, risk: Risk): boolean {
+  return mode === 'confirm' || risk === 'critical';
 }
 
 export interface DeliveryFacts {
@@ -41,10 +62,7 @@ export interface DeliveryFacts {
 
 export function decideDelivery(facts: DeliveryFacts): DeliveryAction {
   if (facts.mode === 'paused') return 'paused';
-  if (
-    facts.approval === 'pending' &&
-    (facts.risk === 'critical' || facts.mode === 'confirm')
-  ) {
+  if (facts.approval !== 'approved' && requiresApproval(facts.mode, facts.risk)) {
     return 'confirm';
   }
   if (!facts.hasAutoChannel) return 'manual';
