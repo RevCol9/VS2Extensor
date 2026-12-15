@@ -65,11 +65,13 @@ export const COLLAB_CORE_SCRIPT = `
       noticeSlot.replaceChildren();
       if (!state.notice) return;
       const box = element('div', 'banner ' + state.notice.kind);
+      box.setAttribute('role', state.notice.kind === 'error' ? 'alert' : 'status');
       if (state.notice.title) box.append(element('div', 'banner-title', state.notice.title));
       if (state.notice.message) box.append(element('div', undefined, state.notice.message));
       const row = element('div', 'btn-row');
       const dismiss = element('button', 'link-button', '关闭提示');
       dismiss.type = 'button';
+      dismiss.setAttribute('aria-label', '关闭当前提示');
       dismiss.addEventListener('click', () => setNotice(null));
       row.append(dismiss);
       box.append(row);
@@ -187,7 +189,9 @@ export const COLLAB_CORE_SCRIPT = `
     function pageHeader(title, focusHeading) {
       const wrap = element('div', 'page-header');
       const back = element('button', 'secondary-button', '← 返回');
+      back.id = 'btn-page-back';
       back.type = 'button';
+      back.setAttribute('aria-label', '返回上一页');
       back.addEventListener('click', () => popPage());
       const heading = element('h2', undefined, title);
       heading.tabIndex = -1;
@@ -245,11 +249,24 @@ export const COLLAB_CORE_SCRIPT = `
       }
       state.stateRevision = res.stateRevision;
       applySnapshotData(res.data, options);
+      if (options?.preserveEditing && isEditingInCollabMain()) {
+        renderContextBar();
+        renderCollabStats();
+        return;
+      }
       if (state.tab === 'memory' && state.activeGroupId && !options?.skipRevisions) {
         await loadRevisions(false);
         return;
       }
       renderWorkspace();
+    }
+
+    function isEditingInCollabMain() {
+      if (state.stack.length === 0) return false;
+      if (state.draftDirty) return true;
+      const active = document.activeElement;
+      if (!active || !collabMain.contains(active)) return false;
+      return active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT';
     }
 
     async function loadRevisions(append) {
@@ -349,6 +366,7 @@ export const COLLAB_CORE_SCRIPT = `
         addGroupBtn.id = 'btn-new-group-top';
         addGroupBtn.type = 'button';
         addGroupBtn.title = '新建协作组';
+        addGroupBtn.setAttribute('aria-label', '新建协作组');
         addGroupBtn.addEventListener('click', () => pushPage({ kind: 'createGroup' }, addGroupBtn));
         row.append(addGroupBtn);
       }

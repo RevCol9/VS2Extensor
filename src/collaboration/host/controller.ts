@@ -221,7 +221,7 @@ export class CollaborationHostController {
     }
     const nextVersion = this.bindingVersion;
     const resolved = await this.ensureProject(nextVersion);
-    if (!this.isStillCurrent(request.viewId, nextVersion) && nextVersion !== versionAtStart) {
+    if (!this.isStillCurrent(request.viewId, nextVersion)) {
       return failureResponse(request.requestId, request.viewId, 0, {
         code: 'INVALID_VIEW',
         message: 'Workspace changed during root selection.'

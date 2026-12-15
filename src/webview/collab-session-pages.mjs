@@ -441,6 +441,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       } else {
         for (const item of inbox.items) {
           const row = element('button', 'list-row');
+          row.id = 'session-inbox-rev-' + item.seq;
           row.type = 'button';
           row.addEventListener('click', () => openRevisionDetail(membership.groupId, item.seq, row));
           const head = element('div', 'row-head');

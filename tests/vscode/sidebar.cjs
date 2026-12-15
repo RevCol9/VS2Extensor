@@ -46,6 +46,14 @@ exports.exercise = async (puppeteer, root, child) => {
     });
     return elapsed(start);
   }
+  async function openStats() {
+    await wait('stats tab active', async () => {
+      const selected = await frame.$eval('#tab-stats', el => el.getAttribute('aria-selected') === 'true');
+      if (selected) return true;
+      await frame.evaluate(() => document.getElementById('tab-stats')?.click());
+      return frame.$eval('#tab-stats', el => el.getAttribute('aria-selected') === 'true');
+    });
+  }
   async function totals(scope, requests, tokens) {
     await wait(scope + ' ' + requests + '/' + tokens, async () => {
       const view = await frame.evaluate(() => ({
@@ -73,6 +81,7 @@ exports.exercise = async (puppeteer, root, child) => {
     await page.waitForSelector(icon, { visible: true, timeout: 10000 });
     const start = performance.now();
     const coldMs = await open(icon);
+    await openStats();
     await totals('current', 1, 15);
     const firstMs = elapsed(start);
     const csp = await frame.$eval('meta[http-equiv="Content-Security-Policy"]', node => node.content);
@@ -101,11 +110,11 @@ exports.exercise = async (puppeteer, root, child) => {
     await wait('partial failure', () => frame.$('.provider-row.error'));
     await totals('current', 1, 15);
     signal('failure');
-    await wait('failure and retry', () => frame.$('.primary-button'));
+    await wait('failure and retry', () => frame.$('#stats-main .primary-button'));
     assert.equal(await frame.$eval('#refresh', e => e.disabled), false);
     assert.equal(await frame.$eval('#scope-meta', e => e.textContent), '');
     const before = scans();
-    await frame.click('.primary-button');
+    await frame.click('#stats-main .primary-button');
     await wait('failed request retried', () => scans() > before);
     signal('restore');
     await totals('current', 1, 15);
@@ -122,6 +131,7 @@ exports.exercise = async (puppeteer, root, child) => {
     await wait('manual command while hidden', () => scans() > hidden);
     const beforeReopen = scans();
     const warmMs = await open('[id="revcol.extensor"] .statusbar-item-label');
+    await openStats();
     await totals('all', 4, 52);
     await delay(400);
     const reopenScans = scans() - beforeReopen;
@@ -132,9 +142,17 @@ exports.exercise = async (puppeteer, root, child) => {
     const statusItem = '[id="revcol.extensor"] .statusbar-item-label';
     const warmTimes = [warmMs];
     for (let i = 1; i < 30; i++) {
-      await page.click(explorer);
-      await delay(150);
+      await wait('sidebar hidden ' + i, async () => {
+        await page.click(explorer);
+        await delay(120);
+        try {
+          return await frame.evaluate(() => document.visibilityState !== 'visible' || !document.querySelector('#settings')?.getBoundingClientRect().width);
+        } catch {
+          return true; // Frame detached when VS Code destroys hidden webview.
+        }
+      });
       warmTimes.push(await open(statusItem));
+      await openStats();
       await totals('all', 4, 52);
     }
     warmTimes.sort((a, b) => a - b);
@@ -164,6 +182,7 @@ exports.exercise = async (puppeteer, root, child) => {
     await delay(60500);
     assert.equal(scans(), idle);
     await open(statusItem);
+    await openStats();
     await wait('catch up on reveal', () => frame.$eval('#scope-meta', e => e.textContent === '10100 records'));
     await delay(300);
     assert.equal(scans(), idle + 1);

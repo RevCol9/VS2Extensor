@@ -1,0 +1,224 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createRequire } from 'node:module';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { buildSync } from 'esbuild';
+
+const require = createRequire(import.meta.url);
+const executableArg = process.argv[2] || process.env.VSCODE_EXECUTABLE_PATH;
+if (!executableArg || !existsSync(executableArg)) {
+  throw new Error('Pass the local VS Code executable path as argv[2] or VSCODE_EXECUTABLE_PATH.');
+}
+/** @type {string} */
+const executable = executableArg;
+const puppeteer = require(require.resolve('puppeteer-core', { paths: [process.argv[3] || process.cwd()] }));
+const { exerciseMain, exerciseBlocked } = require(resolve('tests/vscode/m04-sidebar.cjs'));
+
+const testRoot = resolve('.vscode-test');
+mkdirSync(testRoot, { recursive: true });
+
+/**
+ * @param {string} dir
+ * @param {string} name
+ * @param {number} tokens
+ */
+function seedDb(dir, name, tokens) {
+  const db = new DatabaseSync(join(dir, 'conversations', name + '.db'));
+  db.exec('PRAGMA journal_mode=WAL; CREATE TABLE steps(idx,metadata); CREATE TABLE gen_metadata(idx,data)');
+  db.prepare('INSERT INTO gen_metadata VALUES(1, ?)').run(Buffer.from([10, 4, 34, 2, 16, tokens]));
+  db.close();
+}
+
+/**
+ * @typedef {{
+ *   mode: 'multiroot' | 'untrusted' | 'empty';
+ *   trusted: boolean;
+ *   run: (puppeteer: unknown, root: string, child: import('node:child_process').ChildProcess) => Promise<unknown>;
+ * }} ScenarioOptions
+ */
+
+/**
+ * @param {string} name
+ * @param {ScenarioOptions} options
+ */
+async function runScenario(name, options) {
+  const sandbox = mkdtempSync(join(testRoot, `m04-${name}-`));
+  const user = join(sandbox, 'user');
+  const extensions = join(sandbox, 'extensions');
+  const desktop = join(sandbox, 'antigravity');
+  const cli = join(sandbox, 'antigravity-cli');
+  const codex = join(sandbox, 'codex');
+  const claude = join(sandbox, 'claude');
+
+  for (const dir of [
+    join(user, 'User'), extensions,
+    join(codex, 'sessions'), join(claude, 'projects'),
+    join(desktop, 'conversations'), join(cli, 'conversations')
+  ]) {
+    mkdirSync(dir, { recursive: true });
+  }
+
+  const targetArgs = [];
+  if (options.mode === 'multiroot') {
+    const rootA = join(sandbox, 'root-a');
+    const rootB = join(sandbox, 'root-b');
+    mkdirSync(rootA, { recursive: true });
+    mkdirSync(rootB, { recursive: true });
+    const wsFile = join(sandbox, 'multi.code-workspace');
+    writeFileSync(wsFile, JSON.stringify({
+      folders: [{ name: 'root-a', path: rootA }, { name: 'root-b', path: rootB }]
+    }, null, 2));
+    writeFileSync(join(codex, 'sessions', 'usage.jsonl'), [
+      { type: 'session_meta', payload: { id: 's1', cwd: rootA } },
+      { type: 'token_usage_record', payload: { model: 'gpt-5-codex', usage: { input_tokens: 100, output_tokens: 50 } } }
+    ].map(line => JSON.stringify(line)).join('\n'));
+    targetArgs.push(wsFile);
+  } else if (options.mode === 'untrusted') {
+    const rootA = join(sandbox, 'untrusted-root');
+    mkdirSync(rootA, { recursive: true });
+    targetArgs.push(rootA);
+  }
+
+  seedDb(desktop, 'desktop', 5);
+
+  const settings = {
+    'telemetry.telemetryLevel': 'off',
+    'workbench.startupEditor': 'none',
+    'update.mode': 'none',
+    'extensions.autoCheckUpdates': false,
+    'extensions.autoUpdate': false,
+    'git.enabled': false,
+    'chat.disableAIFeatures': true,
+    'window.title': `Extensor M04-10 (${name})`,
+    'extensor.refreshIntervalMinutes': 5,
+    'extensor.antigravityDataDir': desktop,
+    'extensor.codexDataDir': codex,
+    'extensor.claudeDataDir': claude,
+    ...(options.mode === 'untrusted' ? {
+      'security.workspace.trust.enabled': true,
+      'security.workspace.trust.startupPrompt': 'never',
+      'security.workspace.trust.banner': 'never',
+      'security.workspace.trust.emptyWindow': false
+    } : {})
+  };
+  writeFileSync(join(user, 'User', 'settings.json'), JSON.stringify(settings, null, 2));
+
+  const runner = join(sandbox, 'runner.cjs');
+  buildSync({
+    entryPoints: ['tests/vscode/m04-host.ts'],
+    outfile: runner,
+    bundle: true,
+    platform: 'node',
+    external: ['vscode']
+  });
+
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (/^(VSCODE_|ELECTRON_)/i.test(key)) delete env[key];
+  }
+  Object.assign(env, {
+    ANTIGRAVITY_APP_DATA_DIR: desktop,
+    ANTIGRAVITY_CLI_DATA_DIR: cli,
+    CODEX_HOME: codex,
+    CLAUDE_CONFIG_DIR: claude
+  });
+
+  const cliArgs = [
+    ...targetArgs,
+    '--new-window',
+    '--disable-extensions',
+    '--disable-updates',
+    '--disable-telemetry',
+    '--skip-welcome',
+    '--skip-release-notes',
+    '--locale=en',
+    ...(options.trusted ? ['--disable-workspace-trust'] : []),
+    '--remote-debugging-port=0',
+    '--remote-debugging-address=127.0.0.1',
+    '--user-data-dir=' + user,
+    '--extensions-dir=' + extensions,
+    '--extensionDevelopmentPath=' + process.cwd(),
+    '--extensionTestsPath=' + runner
+  ];
+
+  console.log(`[M04-10] Launching ${name} in ${sandbox}`);
+  const child = spawn(executable, cliArgs, { env, stdio: 'ignore', windowsHide: true });
+  const exit = once(child, 'exit');
+  const timeout = setTimeout(() => { child.kill(); }, 240_000);
+
+  try {
+    const uiResult = await options.run(puppeteer, sandbox, child);
+    writeFileSync(join(sandbox, 'done'), '');
+    const [code] = await exit;
+    const hostReport = JSON.parse(readFileSync(join(sandbox, 'host.json'), 'utf8'));
+    if (code !== 0 || !hostReport.completed) {
+      throw new Error(`Host exited with code=${code}, report=${JSON.stringify(hostReport)}`);
+    }
+    const collabDir = join(desktop, 'plugin_data', 'extensor', 'collaboration');
+    const collabDbFiles = existsSync(collabDir)
+      ? readdirSync(collabDir, { recursive: true, encoding: 'utf8' })
+          .filter(entry => String(entry).endsWith('state.sqlite'))
+      : [];
+    const logs = join(user, 'logs');
+    const warnings = existsSync(logs)
+      ? readdirSync(logs, { recursive: true, encoding: 'utf8' })
+          .filter(path => path.endsWith('.log'))
+          .flatMap(path => readFileSync(join(logs, path), 'utf8').split(/\r?\n/))
+          .filter(line => /\[(warning|error)\].*revcol\.extensor/i.test(line))
+      : [];
+    return {
+      scenario: name,
+      hostReport,
+      uiResult,
+      collabDbCount: collabDbFiles.length,
+      warnings
+    };
+  } catch (error) {
+    writeFileSync(join(sandbox, 'abort'), '');
+    throw error;
+  } finally {
+    await exit;
+    clearTimeout(timeout);
+    if (!process.env.EXTENSOR_KEEP_TEST_DATA) {
+      await rm(sandbox, { recursive: true, force: true, maxRetries: 6 });
+    }
+  }
+}
+
+/** @type {Record<string, Awaited<ReturnType<typeof runScenario>>>} */
+const summary = {};
+
+summary.main = await runScenario('main', {
+  mode: 'multiroot',
+  trusted: true,
+  run: (p, root, child) => exerciseMain(p, root, child)
+});
+if (summary.main.collabDbCount !== 2) {
+  throw new Error('Expected 2 isolated project SQLite databases in main scenario, got ' + summary.main.collabDbCount);
+}
+
+summary.untrusted = await runScenario('untrusted', {
+  mode: 'untrusted',
+  trusted: false,
+  run: (p, root, child) => exerciseBlocked(p, root, child, '工作区未受信任，协作已暂停')
+});
+if (summary.untrusted.hostReport.isTrusted !== false) {
+  throw new Error('Untrusted scenario did not actually run in restricted mode!');
+}
+if (summary.untrusted.collabDbCount !== 0) {
+  throw new Error('Untrusted workspace unexpectedly created a collaboration SQLite database!');
+}
+
+summary.noProject = await runScenario('no-project', {
+  mode: 'empty',
+  trusted: true,
+  run: (p, root, child) => exerciseBlocked(p, root, child, '打开项目后可建立协作组')
+});
+if (summary.noProject.collabDbCount !== 0) {
+  throw new Error('Empty workspace unexpectedly created a collaboration SQLite database!');
+}
+
+console.log(JSON.stringify(summary, null, 2));

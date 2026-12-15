@@ -102,6 +102,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       bodyField.append(bodyInput);
 
       const submit = element('button', 'primary-button full', replacing ? '确认发布替代版本' : '发布到协作组');
+      submit.id = 'btn-submit-publish';
       submit.type = 'submit';
       let publishReqId = nextRequestId('pub');
 
@@ -274,6 +275,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
 
       const actionWrap = element('div', 'card-body');
       const genBtn = element('button', 'primary-button full', '生成交接预览（已选 ' + selectedSeqs.size + ' 项）');
+      genBtn.id = 'btn-gen-preview';
       genBtn.type = 'button';
       genBtn.disabled = selectedSeqs.size === 0;
       genBtn.addEventListener('click', async () => {
@@ -310,6 +312,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       );
       const btnRow = element('div', 'btn-row');
       const copyBtn = element('button', 'primary-button', '复制交接内容（' + preview.seqs.length + ' 项）');
+      copyBtn.id = 'btn-copy-handoff';
       copyBtn.type = 'button';
       copyBtn.addEventListener('click', async () => {
         copyBtn.disabled = true;
@@ -332,6 +335,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       });
 
       const confirmBtn = element('button', 'secondary-button', '核实已收到（' + preview.seqs.length + ' 项）');
+      confirmBtn.id = 'btn-confirm-receipt';
       confirmBtn.type = 'button';
       let confirmReqId = nextRequestId('rcpt');
       confirmBtn.addEventListener('click', async () => {

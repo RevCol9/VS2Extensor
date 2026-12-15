@@ -105,9 +105,11 @@ class UsageViewProvider implements vscode.Disposable {
 
     this.viewDisposables = [
       view.webview.onDidReceiveMessage((message: WebviewMessage) => {
+        const currentViewId = this.activeViewId;
+        if (!currentViewId || this.view !== view) return;
         if (message?.type === 'ready') {
           this.webviewReady = true;
-          this.postCollabInit(view, viewId);
+          this.postCollabInit(view, currentViewId);
           this.refreshIfReady();
         } else if (message?.type === 'refresh') {
           void this.refresh(true);
@@ -119,25 +121,30 @@ class UsageViewProvider implements vscode.Disposable {
         } else if (message?.type === 'setScope' && isUsageScopeMode(message.scope)) {
           void this.setScope(message.scope);
         } else if (isCollabMessage(message)) {
-          void this.handleCollabMessage(view, viewId, message);
+          void this.handleCollabMessage(view, currentViewId, message);
         }
       }),
       view.onDidChangeVisibility(() => {
         if (view.visible) {
           this.refreshIfReady();
         } else {
-          // VS Code discards the hidden document. Its ready flag cannot be reused.
+          // VS Code discards the hidden document. Rotate viewId so stale responses cannot land on reveal.
           this.webviewReady = false;
           this.invalidate();
-          if (this.activeViewId === viewId) {
-            this.collab.bindView(viewId);
+          if (this.view === view) {
+            const nextViewId = `view-${randomUUID()}`;
+            this.activeViewId = nextViewId;
+            this.collab.bindView(nextViewId);
           }
         }
       }),
       view.onDidDispose(() => {
         if (this.view === view) {
           this.invalidate();
-          this.collab.unbindView(viewId);
+          if (this.activeViewId) this.collab.unbindView(this.activeViewId);
+          const toDispose = this.viewDisposables;
+          this.viewDisposables = [];
+          for (const disposable of toDispose) disposable.dispose();
           this.view = undefined;
           this.activeViewId = undefined;
           this.webviewReady = false;
@@ -221,7 +228,9 @@ class UsageViewProvider implements vscode.Disposable {
 
   private async setScope(scope: UsageScopeMode): Promise<void> {
     this.scopeOverride = scope;
-    this.workspaceChanged();
+    // Usage scope changes must stay isolated from collaboration state, previews, and unsaved drafts (U09).
+    this.invalidate();
+    this.refreshIfReady();
     await this.context.workspaceState.update(SCOPE_STATE_KEY, scope);
   }
 
@@ -351,12 +360,17 @@ class UsageViewProvider implements vscode.Disposable {
     }
   }
 
-  reloadConfiguration(): void {
+  reloadConfiguration(affectsCollabDataRoot = true): void {
     if (this.view) {
       this.configureRefreshTimer();
       this.configureWatchers();
     }
-    this.workspaceChanged();
+    if (affectsCollabDataRoot) {
+      this.workspaceChanged();
+      return;
+    }
+    this.invalidate();
+    this.refreshIfReady();
   }
 }
 
@@ -383,7 +397,9 @@ export function activate(context: vscode.ExtensionContext): void {
       )),
     vscode.workspace.onDidChangeWorkspaceFolders(() => provider.workspaceChanged()),
     vscode.workspace.onDidChangeConfiguration(event => {
-      if (event.affectsConfiguration('extensor')) provider.reloadConfiguration();
+      if (event.affectsConfiguration('extensor')) {
+        provider.reloadConfiguration(event.affectsConfiguration('extensor.antigravityDataDir'));
+      }
     }),
     provider
   ];
