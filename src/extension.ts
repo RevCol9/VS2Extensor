@@ -1,13 +1,17 @@
 import * as vscode from 'vscode';
-import { randomBytes } from 'node:crypto';
-import { join } from 'node:path';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { basename, join } from 'node:path';
 import {
   resolveCliDataDirectory,
   resolveClaudeDataDirectory,
   resolveCodexDataDirectory,
   resolveDataDirectory
 } from './provider';
+import { CollaborationHostController } from './collaboration/host/controller';
+import { isCollabMessage } from './collaboration/host/protocol';
+import { CollaborationWorkerClient } from './collaboration/storage/worker-client';
 import type {
+  CollabInitMessage,
   ExtensionToWebviewMessage,
   WebviewMessage
 } from './shared/types';
@@ -21,14 +25,17 @@ import {
 
 const VIEW_ID = 'extensor.overview';
 const SCOPE_STATE_KEY = 'usageScopeOverride';
+const COLLAB_ROOT_STATE_KEY = 'collaborationSelectedRootId';
 
 class UsageViewProvider implements vscode.Disposable {
   private readonly status: vscode.StatusBarItem;
   private readonly scanWorker: ScanWorkerClient;
+  private readonly collab: CollaborationHostController;
   private readonly refreshQueue = new RefreshQueue<{ revision: number; force: boolean }>(
     (queued, incoming) => ({ revision: incoming.revision, force: queued.force || incoming.force })
   );
   private view: vscode.WebviewView | undefined;
+  private activeViewId: string | undefined;
   private webviewReady = false;
   private revision = 0;
   private scanningRevision: number | undefined;
@@ -48,27 +55,59 @@ class UsageViewProvider implements vscode.Disposable {
     this.scanWorker = new ScanWorkerClient(
       vscode.Uri.joinPath(context.extensionUri, 'dist', 'scan-worker.cjs').fsPath
     );
+    const collabWorker = new CollaborationWorkerClient(
+      vscode.Uri.joinPath(context.extensionUri, 'dist', 'collaboration-worker.cjs').fsPath
+    );
+    this.collab = new CollaborationHostController({
+      workerClient: collabWorker,
+      getWorkspaceState: () => this.readWorkspaceState(),
+      getDataRoot: () => resolveDataDirectory(this.config().get<string>('antigravityDataDir', '')),
+      writeClipboard: async text => {
+        if (!vscode.env?.clipboard?.writeText) {
+          throw new Error('Clipboard unavailable.');
+        }
+        await vscode.env.clipboard.writeText(text);
+      },
+      getPersistedRootId: () => {
+        const saved = this.context.workspaceState.get<unknown>(COLLAB_ROOT_STATE_KEY);
+        return typeof saved === 'string' && saved ? saved : undefined;
+      },
+      setPersistedRootId: async rootId => {
+        await this.context.workspaceState.update(COLLAB_ROOT_STATE_KEY, rootId);
+      }
+    });
   }
 
   dispose(): void {
     this.disposed = true;
     this.invalidate();
+    if (this.activeViewId) {
+      this.collab.unbindView(this.activeViewId);
+      this.activeViewId = undefined;
+    }
     if (this.timer) clearInterval(this.timer);
     for (const watcher of this.watchers) watcher.dispose();
     for (const disposable of this.viewDisposables) disposable.dispose();
     this.scanWorker.dispose();
+    void this.collab.dispose();
     this.status.dispose();
   }
 
   resolveWebviewView(view: vscode.WebviewView): void {
     for (const disposable of this.viewDisposables) disposable.dispose();
     this.invalidate();
+    if (this.activeViewId) this.collab.unbindView(this.activeViewId);
     this.view = view;
+    this.activeViewId = `view-${randomUUID()}`;
     this.webviewReady = false;
+    const viewId = this.activeViewId;
+    this.collab.bindView(viewId);
+
     this.viewDisposables = [
       view.webview.onDidReceiveMessage((message: WebviewMessage) => {
         if (message?.type === 'ready') {
           this.webviewReady = true;
+          this.postCollabInit(view, viewId);
           this.refreshIfReady();
         } else if (message?.type === 'refresh') {
           void this.refresh(true);
@@ -79,6 +118,8 @@ class UsageViewProvider implements vscode.Disposable {
           );
         } else if (message?.type === 'setScope' && isUsageScopeMode(message.scope)) {
           void this.setScope(message.scope);
+        } else if (isCollabMessage(message)) {
+          void this.handleCollabMessage(view, viewId, message);
         }
       }),
       view.onDidChangeVisibility(() => {
@@ -88,12 +129,17 @@ class UsageViewProvider implements vscode.Disposable {
           // VS Code discards the hidden document. Its ready flag cannot be reused.
           this.webviewReady = false;
           this.invalidate();
+          if (this.activeViewId === viewId) {
+            this.collab.bindView(viewId);
+          }
         }
       }),
       view.onDidDispose(() => {
         if (this.view === view) {
           this.invalidate();
+          this.collab.unbindView(viewId);
           this.view = undefined;
+          this.activeViewId = undefined;
           this.webviewReady = false;
         }
       })
@@ -108,6 +154,53 @@ class UsageViewProvider implements vscode.Disposable {
     this.configureWatchers();
   }
 
+  private readWorkspaceState() {
+    const trusted = typeof vscode.workspace.isTrusted === 'boolean'
+      ? vscode.workspace.isTrusted
+      : true;
+    const remoteName = typeof vscode.env?.remoteName === 'string' && vscode.env.remoteName
+      ? `remote:${vscode.env.remoteName}`
+      : 'local';
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    const roots = folders.map((folder, index) => ({
+      id: `root-${index}`,
+      label: folder.name || basename(folder.uri.fsPath) || `Root ${index + 1}`,
+      fsPath: folder.uri.fsPath,
+      scheme: folder.uri.scheme || 'file'
+    }));
+    return {
+      trusted,
+      environmentId: `${remoteName}:${process.platform}`,
+      roots
+    };
+  }
+
+  private postCollabInit(view: vscode.WebviewView, viewId: string): void {
+    if (this.disposed || this.view !== view || this.activeViewId !== viewId || !this.webviewReady) {
+      return;
+    }
+    const init: CollabInitMessage = {
+      protocol: 1,
+      type: 'collab.init',
+      viewId,
+      context: this.collab.describeContextSync()
+    };
+    void view.webview.postMessage(init);
+  }
+
+  private async handleCollabMessage(
+    view: vscode.WebviewView,
+    viewId: string,
+    message: unknown
+  ): Promise<void> {
+    const response = await this.collab.handleRawMessage(message);
+    if (!response) return;
+    if (this.disposed || this.view !== view || this.activeViewId !== viewId || !this.webviewReady) {
+      return;
+    }
+    void view.webview.postMessage(response);
+  }
+
   private invalidate(): void {
     this.revision++;
     clearTimeout(this.fileTimer);
@@ -115,6 +208,10 @@ class UsageViewProvider implements vscode.Disposable {
 
   workspaceChanged(): void {
     this.invalidate();
+    this.collab.invalidateEnvironment();
+    if (this.view && this.activeViewId && this.webviewReady) {
+      this.postCollabInit(this.view, this.activeViewId);
+    }
     this.refreshIfReady();
   }
 
@@ -273,7 +370,7 @@ function compact(value: number): string {
 
 export function activate(context: vscode.ExtensionContext): void {
   const provider = new UsageViewProvider(context);
-  context.subscriptions.push(
+  const disposables: vscode.Disposable[] = [
     vscode.window.registerWebviewViewProvider(VIEW_ID, provider),
     vscode.commands.registerCommand('extensor.refresh', () => provider.refresh(true)),
     vscode.commands.registerCommand('extensor.openDashboard', async () => {
@@ -289,7 +386,11 @@ export function activate(context: vscode.ExtensionContext): void {
       if (event.affectsConfiguration('extensor')) provider.reloadConfiguration();
     }),
     provider
-  );
+  ];
+  if (typeof vscode.workspace.onDidGrantWorkspaceTrust === 'function') {
+    disposables.push(vscode.workspace.onDidGrantWorkspaceTrust(() => provider.workspaceChanged()));
+  }
+  context.subscriptions.push(...disposables);
 }
 
 export function deactivate(): void {}

@@ -1,5 +1,10 @@
 import type { UsageSummary } from '../model/usage';
 import type { UsageScopeMode } from '../workspace/scope';
+import type {
+  CollabInitMessage,
+  CollabRequest,
+  CollabResponseMessage
+} from '../collaboration/host/protocol';
 
 export type {
   DaySummary,
@@ -10,6 +15,12 @@ export type {
   SourceSummary,
   UsageSummary
 } from '../model/usage';
+
+export type {
+  CollabInitMessage,
+  CollabRequest,
+  CollabResponseMessage
+} from '../collaboration/host/protocol';
 
 export type ProviderHealthStatus = 'ok' | 'warning' | 'error';
 
@@ -60,7 +71,8 @@ export type WebviewMessage =
   | { type: 'ready' }
   | { type: 'refresh' }
   | { type: 'openSettings' }
-  | { type: 'setScope'; scope: UsageScopeMode };
+  | { type: 'setScope'; scope: UsageScopeMode }
+  | CollabRequest;
 
 export interface LoadingMessage {
   type: 'loading';
@@ -69,4 +81,8 @@ export interface LoadingMessage {
 
 export type SnapshotMessage = UsageSnapshot & { type: 'snapshot' };
 
-export type ExtensionToWebviewMessage = LoadingMessage | SnapshotMessage;
+export type ExtensionToWebviewMessage =
+  | LoadingMessage
+  | SnapshotMessage
+  | CollabInitMessage
+  | CollabResponseMessage;

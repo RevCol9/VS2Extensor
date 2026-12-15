@@ -33,3 +33,14 @@ test('renders untrusted values through text content and exposes retry', () => {
   assert.match(html, /Retry/);
   assert.match(html, /vscode\.postMessage\(\{ type: 'ready' \}\)/);
 });
+
+test('exposes M04 three-tab sidebar without prototype demo controls or modal dialogs', () => {
+  const html = getWebviewHtml('testNonce');
+
+  assert.match(html, /data-tab="sessions"/);
+  assert.match(html, /data-tab="memory"/);
+  assert.match(html, /data-tab="stats"/);
+  assert.match(html, /aria-live="polite"/);
+  assert.doesNotMatch(html, /模拟下一轮|重置示例|选择侧栏宽度/);
+  assert.doesNotMatch(html, /\bwindow\.(?:confirm|alert|prompt)\b/);
+});

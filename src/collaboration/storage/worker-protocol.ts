@@ -5,10 +5,14 @@ export type CollaborationQueryOperation =
   | 'hasCommand'
   | 'listGroups'
   | 'listMembers'
+  | 'listIndependentSessions'
   | 'getSession'
+  | 'getSessionDetail'
+  | 'projectGroupOverview'
   | 'projectInbox'
   | 'listRevisions'
-  | 'getRevision';
+  | 'getRevision'
+  | 'getDeliverableRevisions';
 
 export type CollaborationMutationOperation =
   | 'createGroup'

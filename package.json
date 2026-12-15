@@ -26,6 +26,12 @@
   "extensionKind": [
     "workspace"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Local usage overview remains available in restricted mode; project collaboration and local collaboration storage require a trusted workspace."
+    }
+  },
   "activationEvents": [
     "onView:extensor.overview",
     "onCommand:extensor.refresh",

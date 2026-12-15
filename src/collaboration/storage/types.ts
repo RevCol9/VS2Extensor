@@ -80,9 +80,71 @@ export interface InboxCounts {
   ready: number;
 }
 
+export interface SessionSummary {
+  id: string;
+  agent: string;
+  name: string;
+  role: string;
+  mode: SessionRecord['mode'];
+}
+
+export interface ActiveMembershipDetail {
+  groupId: string;
+  groupName: string;
+  membershipId: string;
+  joinedAtMs: number;
+  topics: string[];
+}
+
+export interface SessionDetail {
+  session: SessionRecord;
+  membership?: ActiveMembershipDetail;
+}
+
+export interface MemberOverview extends MemberSummary {
+  counts: InboxCounts;
+  hasGap: boolean;
+  highestReceivedSeq?: number;
+}
+
+export interface GroupOverviewPage {
+  group: GroupRecord;
+  counts: InboxCounts;
+  activeRevisionCount: number;
+  members: MemberOverview[];
+  nextMemberCursor?: { name: string; id: string };
+  recentRevisions: RevisionSummary[];
+}
+
+export interface DeliverableRevision {
+  seq: number;
+  subject: string;
+  topic: string;
+  title: string;
+  body: string;
+  risk: 'normal' | 'critical';
+  publishedAtMs: number;
+  authorName?: string;
+  receivedAtMs?: number;
+}
+
+export interface DeliverableBatch {
+  groupId: string;
+  groupName: string;
+  membershipId: string;
+  sessionId: string;
+  targetName: string;
+  targetRole: string;
+  targetAgent: string;
+  mode: SessionRecord['mode'];
+  revisions: DeliverableRevision[];
+}
+
 export interface InboxItemSummary {
   seq: number;
   title: string;
+  topic: string;
+  risk: 'normal' | 'critical';
   state: 'received' | 'paused' | 'approval' | 'ready';
 }
 

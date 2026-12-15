@@ -123,9 +123,18 @@ function handleQuery(
     case 'listMembers':
       if (!matches(payload, { ...namePage, groupId: string })) break;
       return current.listMembers(payload.groupId, payload.after, payload.limit);
+    case 'listIndependentSessions':
+      if (!matches(payload, namePage)) break;
+      return current.listIndependentSessions(payload.after, payload.limit);
     case 'getSession':
       if (!matches(payload, { sessionId: string })) break;
       return current.getSession(payload.sessionId);
+    case 'getSessionDetail':
+      if (!matches(payload, { sessionId: string })) break;
+      return current.getSessionDetail(payload.sessionId);
+    case 'projectGroupOverview':
+      if (!matches(payload, { ...namePage, groupId: string })) break;
+      return current.projectGroupOverview(payload.groupId, payload.after, payload.limit);
     case 'projectInbox':
       if (!matches(payload, { ...page, membershipId: string })) break;
       return current.projectInbox(payload.groupId, payload.membershipId, payload.beforeSeq, payload.limit);
@@ -135,6 +144,9 @@ function handleQuery(
     case 'getRevision':
       if (!matches(payload, { groupId: string, seq: integer })) break;
       return current.getRevision(payload.groupId, payload.seq);
+    case 'getDeliverableRevisions':
+      if (!matches(payload, { groupId: string, membershipId: string, seqs })) break;
+      return current.getDeliverableRevisions(payload.groupId, payload.membershipId, payload.seqs);
     default:
       return invalid('Unsupported query operation.');
   }

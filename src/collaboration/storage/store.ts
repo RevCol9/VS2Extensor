@@ -12,12 +12,17 @@ import {
 import { runMigrations, SCHEMA_VERSION } from './migrations';
 import { backupProject, ensureCollaborationStorage } from './paths';
 import type {
+  DeliverableBatch,
+  GroupOverviewPage,
   GroupRecord,
+  InboxCounts,
   InboxPage,
   MemberSummary,
   RevisionDetail,
   RevisionSummary,
+  SessionDetail,
   SessionRecord,
+  SessionSummary,
   StorageErrorCode,
   StorageResult
 } from './types';
@@ -270,6 +275,27 @@ export class CollaborationStore {
     })));
   }
 
+  listIndependentSessions(after?: NameCursor, limit = 30): StorageResult<SessionSummary[]> {
+    if (!isPageSize(limit) || (after !== undefined && !isNameCursor(after))) {
+      return invalidInput('Invalid session page.');
+    }
+    return this.read(() => this.database.prepare(`
+      SELECT s.id, s.agent, s.name, s.role, s.mode
+      FROM sessions s
+      WHERE NOT EXISTS (
+        SELECT 1 FROM memberships m WHERE m.session_id = s.id AND m.left_ms IS NULL
+      )
+        ${after ? 'AND (s.name, s.id) > (?, ?)' : ''}
+      ORDER BY s.name, s.id LIMIT ?
+    `).all(...(after ? [after.name, after.id] : []), limit).map(row => ({
+      id: text(row.id),
+      agent: text(row.agent),
+      name: text(row.name),
+      role: text(row.role),
+      mode: mode(row.mode)
+    })));
+  }
+
   getSession(sessionId: string): StorageResult<SessionRecord> {
     if (!isOpaqueId(sessionId)) return invalidInput('Invalid session id.');
     return this.read(() => {
@@ -279,6 +305,225 @@ export class CollaborationStore {
       `).get(sessionId);
       if (!row) throw storeFailure('NOT_FOUND', 'Session not found.');
       return sessionRecord(row);
+    });
+  }
+
+  getSessionDetail(sessionId: string): StorageResult<SessionDetail> {
+    if (!isOpaqueId(sessionId)) return invalidInput('Invalid session id.');
+    return this.read(() => {
+      const row = this.database.prepare(`
+        SELECT id, agent, name, role, rules, file_label, work_note, mode
+        FROM sessions WHERE id = ?
+      `).get(sessionId);
+      if (!row) throw storeFailure('NOT_FOUND', 'Session not found.');
+      const active = this.database.prepare(`
+        SELECT m.group_id, g.name AS group_name, m.id AS membership_id, m.joined_ms
+        FROM memberships m
+        JOIN groups g ON g.id = m.group_id
+        WHERE m.session_id = ? AND m.left_ms IS NULL
+      `).get(sessionId);
+      if (!active) return { session: sessionRecord(row) };
+      const groupId = text(active.group_id);
+      const membershipId = text(active.membership_id);
+      const topics = this.database.prepare(`
+        SELECT topic FROM subscriptions
+        WHERE group_id = ? AND member_id = ? ORDER BY topic
+      `).all(groupId, membershipId).map(entry => text(entry.topic));
+      return {
+        session: sessionRecord(row),
+        membership: {
+          groupId,
+          groupName: text(active.group_name),
+          membershipId,
+          joinedAtMs: integer(active.joined_ms),
+          topics
+        }
+      };
+    });
+  }
+
+  projectGroupOverview(
+    groupId: string,
+    after?: NameCursor,
+    limit = 30
+  ): StorageResult<GroupOverviewPage> {
+    if (!isOpaqueId(groupId) || !isPageSize(limit) ||
+      (after !== undefined && !isNameCursor(after))) {
+      return invalidInput('Invalid group overview page.');
+    }
+    return this.read(() => {
+      const groupRow = this.database.prepare(
+        'SELECT id, name FROM groups WHERE id = ?'
+      ).get(groupId);
+      if (!groupRow) throw storeFailure('NOT_FOUND', 'Group not found.');
+
+      const memberRows = this.database.prepare(`
+        SELECT m.group_id, m.id, m.session_id, m.joined_ms,
+          s.agent, s.name, s.role, s.mode
+        FROM memberships m
+        JOIN sessions s ON s.id = m.session_id
+        WHERE m.group_id = ? AND m.left_ms IS NULL
+          ${after ? 'AND (s.name, m.id) > (?, ?)' : ''}
+        ORDER BY s.name, m.id LIMIT ?
+      `).all(groupId, ...(after ? [after.name, after.id] : []), limit + 1);
+      const hasMoreMembers = memberRows.length > limit;
+      if (hasMoreMembers) memberRows.pop();
+
+      const aggRows = this.database.prepare(`
+        SELECT
+          m.id AS member_id,
+          COUNT(*) AS total,
+          SUM(CASE WHEN rc.received_ms IS NOT NULL THEN 1 ELSE 0 END) AS received,
+          SUM(CASE WHEN rc.received_ms IS NULL AND s.mode = 'paused' THEN 1 ELSE 0 END) AS paused,
+          SUM(CASE WHEN rc.received_ms IS NULL AND s.mode <> 'paused'
+            AND (r.critical = 1 OR s.mode = 'confirm') THEN 1 ELSE 0 END) AS approval,
+          SUM(CASE WHEN rc.received_ms IS NULL AND s.mode = 'auto'
+            AND r.critical = 0 THEN 1 ELSE 0 END) AS ready,
+          MAX(CASE WHEN rc.received_ms IS NOT NULL THEN r.seq ELSE NULL END) AS max_received,
+          MIN(CASE WHEN rc.received_ms IS NULL THEN r.seq ELSE NULL END) AS min_unreceived
+        FROM memberships m
+        JOIN sessions s ON s.id = m.session_id
+        JOIN revisions r ON r.group_id = m.group_id
+        JOIN subscriptions t ON t.group_id = m.group_id
+          AND t.member_id = m.id AND t.topic = r.topic
+        LEFT JOIN receipts rc ON rc.group_id = m.group_id
+          AND rc.member_id = m.id AND rc.seq = r.seq
+        WHERE m.group_id = ? AND m.left_ms IS NULL
+          AND r.status = 'active'
+          AND (r.author_member IS NULL OR r.author_member <> m.id)
+        GROUP BY m.id
+      `).all(groupId);
+
+      const groupCounts: InboxCounts = { total: 0, received: 0, paused: 0, approval: 0, ready: 0 };
+      const byMember = new Map<string, {
+        counts: InboxCounts;
+        hasGap: boolean;
+        highestReceivedSeq?: number;
+      }>();
+      for (const row of aggRows) {
+        const counts: InboxCounts = {
+          total: integer(row.total),
+          received: integer(row.received),
+          paused: integer(row.paused),
+          approval: integer(row.approval),
+          ready: integer(row.ready)
+        };
+        groupCounts.total += counts.total;
+        groupCounts.received += counts.received;
+        groupCounts.paused += counts.paused;
+        groupCounts.approval += counts.approval;
+        groupCounts.ready += counts.ready;
+        const maxReceived = row.max_received === null ? undefined : integer(row.max_received);
+        const minUnreceived = row.min_unreceived === null ? undefined : integer(row.min_unreceived);
+        byMember.set(text(row.member_id), {
+          counts,
+          hasGap: maxReceived !== undefined && minUnreceived !== undefined && minUnreceived < maxReceived,
+          ...(maxReceived === undefined ? {} : { highestReceivedSeq: maxReceived })
+        });
+      }
+
+      const activeRow = this.database.prepare(`
+        SELECT COUNT(*) AS count FROM revisions WHERE group_id = ? AND status = 'active'
+      `).get(groupId);
+      const recentRows = this.database.prepare(`
+        SELECT group_id, seq, subject, topic, title, critical, status, published_ms
+        FROM revisions WHERE group_id = ?
+        ORDER BY seq DESC LIMIT 5
+      `).all(groupId);
+
+      const emptyCounts: InboxCounts = { total: 0, received: 0, paused: 0, approval: 0, ready: 0 };
+      const members = memberRows.map(row => {
+        const membershipId = text(row.id);
+        const stats = byMember.get(membershipId);
+        return {
+          groupId: text(row.group_id),
+          membershipId,
+          sessionId: text(row.session_id),
+          agent: text(row.agent),
+          name: text(row.name),
+          role: text(row.role),
+          mode: mode(row.mode),
+          joinedAtMs: integer(row.joined_ms),
+          counts: stats?.counts ?? { ...emptyCounts },
+          hasGap: stats?.hasGap ?? false,
+          ...(stats?.highestReceivedSeq === undefined
+            ? {}
+            : { highestReceivedSeq: stats.highestReceivedSeq })
+        };
+      });
+      const lastMember = members.at(-1);
+      return {
+        group: { id: text(groupRow.id), name: text(groupRow.name) },
+        counts: groupCounts,
+        activeRevisionCount: integer(activeRow?.count),
+        members,
+        ...(hasMoreMembers && lastMember
+          ? { nextMemberCursor: { name: lastMember.name, id: lastMember.membershipId } }
+          : {}),
+        recentRevisions: recentRows.map(revisionSummary)
+      };
+    });
+  }
+
+  getDeliverableRevisions(
+    groupId: string,
+    membershipId: string,
+    seqs: readonly number[]
+  ): StorageResult<DeliverableBatch> {
+    const normalized = normalizeSequences(seqs);
+    if (!isOpaqueId(groupId) || !isOpaqueId(membershipId) || !normalized) {
+      return invalidInput('Invalid deliverable revision request.');
+    }
+    return this.read(() => {
+      const target = this.database.prepare(`
+        SELECT g.name AS group_name, m.session_id, s.name, s.role, s.agent, s.mode
+        FROM memberships m
+        JOIN groups g ON g.id = m.group_id
+        JOIN sessions s ON s.id = m.session_id
+        WHERE m.group_id = ? AND m.id = ? AND m.left_ms IS NULL
+      `).get(groupId, membershipId);
+      if (!target) throw storeFailure('NOT_AUTHORIZED', 'Active membership not found.');
+
+      const slots = normalized.map(() => '?').join(',');
+      const rows = this.database.prepare(`
+        SELECT r.seq, r.subject, r.topic, r.title, r.body, r.critical, r.published_ms,
+          rc.received_ms, author_s.name AS author_name
+        FROM revisions r
+        JOIN subscriptions t ON t.group_id = r.group_id
+          AND t.member_id = ? AND t.topic = r.topic
+        LEFT JOIN receipts rc ON rc.group_id = r.group_id
+          AND rc.member_id = ? AND rc.seq = r.seq
+        LEFT JOIN memberships am ON am.group_id = r.group_id AND am.id = r.author_member
+        LEFT JOIN sessions author_s ON author_s.id = am.session_id
+        WHERE r.group_id = ? AND r.seq IN (${slots})
+          AND r.status = 'active'
+          AND (r.author_member IS NULL OR r.author_member <> ?)
+        ORDER BY r.seq ASC
+      `).all(membershipId, membershipId, groupId, ...normalized, membershipId);
+      if (rows.length !== normalized.length) {
+        throw storeFailure('NOT_AUTHORIZED', 'One or more revisions are not deliverable to this member.');
+      }
+      return {
+        groupId,
+        groupName: text(target.group_name),
+        membershipId,
+        sessionId: text(target.session_id),
+        targetName: text(target.name),
+        targetRole: text(target.role),
+        targetAgent: text(target.agent),
+        mode: mode(target.mode),
+        revisions: rows.map(row => ({
+          seq: integer(row.seq),
+          subject: text(row.subject),
+          topic: text(row.topic),
+          title: text(row.title),
+          body: text(row.body),
+          risk: integer(row.critical) === 1 ? 'critical' as const : 'normal' as const,
+          publishedAtMs: integer(row.published_ms),
+          ...(row.author_name === null ? {} : { authorName: text(row.author_name) }),
+          ...(row.received_ms === null ? {} : { receivedAtMs: integer(row.received_ms) })
+        }))
+      };
     });
   }
 
@@ -761,7 +1006,7 @@ export class CollaborationStore {
       `).get(groupId, membershipId);
 
       const rows = this.database.prepare(`
-        SELECT r.seq, r.title, r.critical, s.mode, rc.received_ms
+        SELECT r.seq, r.title, r.topic, r.critical, s.mode, rc.received_ms
         ${visible} ${beforeSeq === undefined ? '' : 'AND r.seq < ?'}
         ORDER BY r.seq DESC
         LIMIT ?
@@ -772,6 +1017,8 @@ export class CollaborationStore {
       const items = rows.map(row => ({
         seq: integer(row.seq),
         title: text(row.title),
+        topic: text(row.topic),
+        risk: integer(row.critical) === 1 ? 'critical' as const : 'normal' as const,
         state: inboxState(row)
       }));
       return {
