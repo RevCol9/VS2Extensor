@@ -11,9 +11,12 @@ import {
   type JoinGroupInput,
   type MembershipCommandInput,
   type PublishRevisionInput,
+  type RecordCompactionEventInput,
+  type RecordRestoreResultInput,
   type RenameGroupInput,
   type RevisionCommandInput,
   type SaveProfileInput,
+  type SaveSessionBlockersInput,
   type SetSubscriptionsInput,
   type SwitchGroupInput
 } from '../collaboration/storage/store';
@@ -150,6 +153,12 @@ function handleQuery(
     case 'getDeliverableRevisions':
       if (!matches(payload, { groupId: string, membershipId: string, seqs })) break;
       return current.getDeliverableRevisions(payload.groupId, payload.membershipId, payload.seqs);
+    case 'getSessionContextState':
+      if (!matches(payload, { sessionId: string })) break;
+      return current.getSessionContextState(payload.sessionId);
+    case 'getRestoreBundle':
+      if (!matches(payload, { sessionId: string })) break;
+      return current.getRestoreBundle(payload.sessionId);
     default:
       return invalid('Unsupported query operation.');
   }
@@ -252,6 +261,40 @@ function handleMutation(
     case 'confirmReceipts':
       if (!matches<ConfirmReceiptsInput>(payload, { ...member, seqs, receivedAtMs: integer })) break;
       return current.confirmReceipts(payload);
+    case 'recordCompactionEvent':
+      if (!matches<RecordCompactionEventInput>(payload, {
+        ...base,
+        sessionId: string,
+        eventId: string,
+        correlationKey: optional(string),
+        source: string,
+        outcome: (v): v is 'completed' | 'cancelled' | 'unknown' =>
+          v === 'completed' || v === 'cancelled' || v === 'unknown',
+        occurredAtMs: integer
+      })) break;
+      return current.recordCompactionEvent(payload);
+    case 'saveSessionBlockers':
+      if (!matches<SaveSessionBlockersInput>(payload, {
+        ...base,
+        sessionId: string,
+        blockers: (v): v is SaveSessionBlockersInput['blockers'] => Array.isArray(v),
+        savedAtMs: integer
+      })) break;
+      return current.saveSessionBlockers(payload);
+    case 'recordRestoreResult':
+      if (!matches<RecordRestoreResultInput>(payload, {
+        ...base,
+        id: string,
+        sessionId: string,
+        epoch: integer,
+        planDigest: string,
+        status: (v): v is 'generated' | 'handed_off' | 'confirmed' =>
+          v === 'generated' || v === 'handed_off' || v === 'confirmed',
+        byteLength: integer,
+        omittedCount: integer,
+        timestampMs: integer
+      })) break;
+      return current.recordRestoreResult(payload);
     default:
       return invalid('Unsupported mutation operation.');
   }

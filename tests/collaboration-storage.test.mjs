@@ -9,7 +9,8 @@ import { backupProject, ensureCollaborationStorage } from '../src/collaboration/
 import {
   MIGRATIONS,
   readUserVersion,
-  runMigrations
+  runMigrations,
+  SCHEMA_VERSION
 } from '../src/collaboration/storage/migrations';
 import { CollaborationStore, openCollaborationStore } from '../src/collaboration/storage/store';
 
@@ -92,12 +93,12 @@ test('R2 blocks wrong projects before backup, migration or changing journal mode
     const before = journal();
     let touches = 0;
     const result = runMigrations(db, PROJECT_ID, {
-      migrations: [...MIGRATIONS, { version: 2, up() { touches++; } }],
+      migrations: [...MIGRATIONS, { version: SCHEMA_VERSION + 1, up() { touches++; } }],
       backup() { touches++; }
     });
     assert.equal(result.ok ? null : result.code, 'PROJECT_MISMATCH');
     assert.equal(touches, 0);
-    assert.equal(readUserVersion(db), 1);
+    assert.equal(readUserVersion(db), SCHEMA_VERSION);
     const opened = await openCollaborationStore({ dataRoot, projectId: PROJECT_ID });
     if (opened.ok) opened.store.close();
     assert.equal(opened.ok ? null : opened.code, 'PROJECT_MISMATCH');
@@ -176,10 +177,10 @@ test('R2 rolls back failed migration postconditions and preserves the original v
     "PRAGMA defer_foreign_keys = ON; UPDATE subscriptions SET member_id = 'missing'"
   ]) {
     const result = runMigrations(db, PROJECT_ID, {
-      migrations: [...MIGRATIONS, { version: 2, up(d) { d.exec(sql); } }]
+      migrations: [...MIGRATIONS, { version: SCHEMA_VERSION + 1, up(d) { d.exec(sql); } }]
     });
     assert.equal(result.ok, false, sql);
-    assert.equal(readUserVersion(db), 1);
+    assert.equal(readUserVersion(db), SCHEMA_VERSION);
     assert.ok(runMigrations(db, PROJECT_ID).ok);
     assert.equal(db.prepare('SELECT member_id FROM subscriptions').get()?.member_id, 'member-a');
   }
@@ -323,7 +324,7 @@ test('runs the same migration against an in-memory database', () => {
   const database = new DatabaseSync(':memory:');
   const migrated = runMigrations(database, PROJECT_ID);
   if (!migrated.ok) assert.fail(migrated.message);
-  assert.equal(readUserVersion(database), 1);
+  assert.equal(readUserVersion(database), SCHEMA_VERSION);
   const meta = database.prepare(
     'SELECT project_id FROM meta WHERE singleton = 1'
   ).get();
@@ -594,7 +595,7 @@ test('backs up WAL data under lock and rolls back an interrupted file migration'
         backupProject(DatabaseSync, path, version);
       },
       migrations: [...MIGRATIONS, {
-        version: 2,
+        version: SCHEMA_VERSION + 1,
         up(db) {
           started = true;
           db.exec("UPDATE groups SET name = 'Corrupted'");
@@ -604,13 +605,13 @@ test('backs up WAL data under lock and rolls back an interrupted file migration'
     });
     assert.equal(started, true);
     assert.equal(failed.ok ? null : failed.message, 'interrupted');
-    assert.equal(readUserVersion(database), 1);
+    assert.equal(readUserVersion(database), SCHEMA_VERSION);
     const directory = join(path.projectDirectory, 'backups');
     const files = await readdir(directory);
     assert.equal(files.length, 1);
     const backup = new DatabaseSync(join(directory, files[0]), { readOnly: true });
     try {
-      assert.equal(readUserVersion(backup), 1);
+      assert.equal(readUserVersion(backup), SCHEMA_VERSION);
       assert.equal(backup.prepare('SELECT name FROM groups').get()?.name, 'Main');
     } finally {
       backup.close();
@@ -632,7 +633,7 @@ test('R2 stops before applying changes if the backup fails, then upgrades only o
   let calls = 0;
   /** @type {import('../src/collaboration/storage/migrations').Migration[]} */
   const migrations = [...MIGRATIONS, {
-    version: 2,
+    version: SCHEMA_VERSION + 1,
     up(database) {
       calls++;
       database.exec('CREATE TABLE test_only(id INTEGER PRIMARY KEY)');
@@ -643,11 +644,11 @@ test('R2 stops before applying changes if the backup fails, then upgrades only o
   });
   assert.equal(failure.ok ? null : failure.code, 'STORAGE_IO');
   assert.equal(calls, 0);
-  assert.equal(readUserVersion(db), 1);
+  assert.equal(readUserVersion(db), SCHEMA_VERSION);
   assert.ok(runMigrations(db, PROJECT_ID, { migrations }).ok);
   assert.ok(runMigrations(db, PROJECT_ID, { migrations }).ok);
   assert.equal(calls, 1);
-  assert.equal(readUserVersion(db), 2);
+  assert.equal(readUserVersion(db), SCHEMA_VERSION + 1);
   const stale = store.createGroup({ id: 'stale', name: 'Stale', requestId: 'stale' });
   assert.equal(stale.ok ? null : stale.code, 'SCHEMA_UNSUPPORTED');
   assert.equal(store.listGroups().ok, false);
@@ -672,7 +673,7 @@ test('R2 rechecks schema version after another opener initializes the database',
     if (!result.ok) assert.fail(result.message);
     assert.ok(initialized);
     assert.equal(result.upgraded, false);
-    assert.equal(result.version, 1);
+    assert.equal(result.version, SCHEMA_VERSION);
   } finally {
     second.close();
     first.close();
@@ -776,7 +777,7 @@ test('rejects unknown, mismatched, and newer schemas', async () => {
       mismatchResult.ok ? null : mismatchResult.code,
       'PROJECT_MISMATCH'
     );
-    mismatch.exec('PRAGMA user_version = 2');
+    mismatch.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
     const newer = runMigrations(mismatch, PROJECT_ID);
     assert.deepEqual(newer.ok ? null : newer.code, 'SCHEMA_UNSUPPORTED');
     mismatch.close();

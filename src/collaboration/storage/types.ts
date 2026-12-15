@@ -168,3 +168,58 @@ export interface InboxPage {
   counts: InboxCounts;
   nextCursor?: number;
 }
+
+export type CompactionOutcome = 'completed' | 'cancelled' | 'unknown';
+
+export type RestoreRecordStatus = 'generated' | 'handed_off' | 'confirmed';
+
+export interface StoredOpenBlocker {
+  id: string;
+  text: string;
+  createdEpoch: number;
+  lastTouchedEpoch: number;
+  status: 'open' | 'closed';
+}
+
+export interface RestoreRecordSummary {
+  id: string;
+  sessionId: string;
+  epoch: number;
+  planDigest: string;
+  status: RestoreRecordStatus;
+  byteLength: number;
+  omittedCount: number;
+  createdAtMs: number;
+  confirmedAtMs?: number;
+}
+
+export interface SessionContextState {
+  sessionId: string;
+  epoch: number;
+  needsRestore: boolean;
+  openBlockers: StoredOpenBlocker[];
+  lastSavedAtMs?: number;
+  latestRestore?: RestoreRecordSummary;
+}
+
+export interface RestoreBundleRevision {
+  seq: number;
+  subject: string;
+  topic: string;
+  title: string;
+  body: string;
+  risk: 'normal' | 'critical';
+  status: 'active' | 'review' | 'replaced' | 'withdrawn';
+  baseSeq?: number;
+  authorMembershipId?: string;
+  authorName?: string;
+  subscribed: boolean;
+  wasReceived: boolean;
+  isAuthor: boolean;
+}
+
+export interface RestoreBundle {
+  detail: SessionDetail;
+  contextState: SessionContextState;
+  revisions: RestoreBundleRevision[];
+}

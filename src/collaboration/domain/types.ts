@@ -61,7 +61,7 @@ export type SettingSource = 'global' | 'project' | 'group' | 'session';
 type MemberPurpose = Exclude<AccessPurpose, 'manage-preview'>;
 
 // A host grant applies to one verified binding. More specific scopes can only narrow it.
-type AccessPermissions = {
+export type AccessPermissions = {
   global: readonly MemberPurpose[];
 } & Partial<Record<Exclude<SettingSource, 'global'>, readonly MemberPurpose[]>>;
 

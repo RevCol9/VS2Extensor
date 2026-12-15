@@ -11,6 +11,7 @@ import {
 } from './handlers';
 import { PreviewStore } from './previews';
 import { decodeCollabRequest } from './protocol';
+import { RestorePreviewStore } from './restore-previews';
 import type {
   CollabError,
   CollabProjectContext,
@@ -55,6 +56,7 @@ export class CollaborationHostController {
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly previews: PreviewStore;
+  private readonly restorePreviews: RestorePreviewStore;
   private activeViewId: string | undefined;
   private selectedRootId: string | undefined;
   private activeProject: ActiveProjectBinding | undefined;
@@ -65,12 +67,14 @@ export class CollaborationHostController {
     this.now = deps.now ?? (() => Date.now());
     this.newId = deps.newId ?? (() => randomUUID());
     this.previews = new PreviewStore(this.now, this.newId, deps.writeClipboard);
+    this.restorePreviews = new RestorePreviewStore(this.now, this.newId, deps.writeClipboard);
     this.selectedRootId = deps.getPersistedRootId?.();
   }
 
   bindView(viewId: string): CollabProjectContext {
     this.activeViewId = viewId;
     this.previews.clear();
+    this.restorePreviews.clear();
     return this.describeContextSync();
   }
 
@@ -78,11 +82,13 @@ export class CollaborationHostController {
     if (this.activeViewId !== viewId) return;
     this.activeViewId = undefined;
     this.previews.clear();
+    this.restorePreviews.clear();
   }
 
   invalidateEnvironment(): CollabProjectContext {
     this.bindingVersion += 1;
     this.previews.clear();
+    this.restorePreviews.clear();
     const state = this.deps.getWorkspaceState();
     const validRoots = localRoots(state.roots);
     if (this.selectedRootId && !validRoots.some(root => root.id === this.selectedRootId)) {
@@ -102,6 +108,7 @@ export class CollaborationHostController {
     this.activeViewId = undefined;
     this.activeProject = undefined;
     this.previews.clear();
+    this.restorePreviews.clear();
     await this.deps.workerClient.dispose();
   }
 
@@ -180,6 +187,7 @@ export class CollaborationHostController {
       active: resolved.active,
       roots: resolved.roots,
       previews: this.previews,
+      restorePreviews: this.restorePreviews,
       now: this.now,
       newId: this.newId
     });
@@ -215,6 +223,7 @@ export class CollaborationHostController {
       this.bindingVersion += 1;
       this.selectedRootId = chosen.id;
       this.previews.clear();
+      this.restorePreviews.clear();
       this.activeProject = undefined;
       await this.deps.setPersistedRootId?.(chosen.id);
       await this.deps.workerClient.close();

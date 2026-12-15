@@ -4,6 +4,7 @@ import type {
   InboxPage,
   RevisionDetail,
   RevisionSummary,
+  SessionContextState,
   SessionDetail,
   SessionSummary
 } from '../storage/types';
@@ -18,6 +19,7 @@ import {
   successResponse
 } from './errors';
 import type { PreviewStore } from './previews';
+import type { RestorePreviewStore } from './restore-previews';
 import type {
   CollabRequest,
   CollabResponseMessage,
@@ -39,6 +41,7 @@ export interface CommandRuntime {
   readonly active: ActiveProjectBinding;
   readonly roots: WorkspaceRootOption[];
   readonly previews: PreviewStore;
+  readonly restorePreviews: RestorePreviewStore;
   readonly now: () => number;
   readonly newId: () => string;
 }
@@ -126,7 +129,11 @@ export async function dispatchCollabCommand(
   request: Exclude<CollabRequest, { type: 'collab.selectRoot' }>,
   runtime: CommandRuntime
 ): Promise<CollabResponseMessage> {
-  const { active, roots, previews, now, newId } = runtime;
+  const { active, roots, previews, restorePreviews, now, newId } = runtime;
+  const clearAllPreviews = (): void => {
+    previews.clear();
+    restorePreviews.clear();
+  };
   const { connection } = active;
   const expected = request.expectedStateRevision === undefined
     ? {}
@@ -182,9 +189,14 @@ export async function dispatchCollabCommand(
         inbox = inboxResult.data;
         stateRevision = inboxResult.stateRevision;
       }
+      const contextRes = await connection.query('getSessionContextState', {
+        sessionId: request.payload.sessionId
+      }) as WorkerQueryResult<SessionContextState>;
+      const contextState = contextRes.ok ? contextRes.data : undefined;
       return successResponse(request.requestId, request.viewId, stateRevision, {
         detail: detailResult.data,
-        ...(inbox ? { inbox } : {})
+        ...(inbox ? { inbox } : {}),
+        ...(contextState ? { contextState } : {})
       });
     }
 
@@ -194,7 +206,7 @@ export async function dispatchCollabCommand(
         id, name: request.payload.name, ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
-      previews.clear();
+      clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
         groupId: firstRef(result.data) || id
       });
@@ -207,7 +219,7 @@ export async function dispatchCollabCommand(
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
-      previews.clear();
+      clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
         groupId: request.payload.groupId
       });
@@ -219,7 +231,7 @@ export async function dispatchCollabCommand(
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
-      previews.clear();
+      clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
         groupId: request.payload.groupId
       });
@@ -247,7 +259,7 @@ export async function dispatchCollabCommand(
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
-      previews.clear();
+      clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
         sessionId: request.payload.sessionId
       });
@@ -264,7 +276,7 @@ export async function dispatchCollabCommand(
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
-      previews.clear();
+      clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
         groupId: request.payload.groupId,
         membershipId
@@ -285,7 +297,7 @@ export async function dispatchCollabCommand(
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
-      previews.clear();
+      clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
         groupId: request.payload.targetGroupId,
         membershipId: newMembershipId
@@ -300,7 +312,7 @@ export async function dispatchCollabCommand(
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
-      previews.clear();
+      clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
         groupId: request.payload.groupId,
         membershipId: request.payload.membershipId
@@ -325,7 +337,7 @@ export async function dispatchCollabCommand(
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
-      previews.clear();
+      clearAllPreviews();
       const ref = parseRefArray(result.data);
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
         groupId: request.payload.groupId,
@@ -342,7 +354,7 @@ export async function dispatchCollabCommand(
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
-      previews.clear();
+      clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
         groupId: request.payload.groupId,
         seq: request.payload.seq
@@ -364,7 +376,7 @@ export async function dispatchCollabCommand(
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
-      previews.clear();
+      clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
         groupId: request.payload.groupId,
         membershipId: request.payload.membershipId,
@@ -372,6 +384,73 @@ export async function dispatchCollabCommand(
         replayed: result.replayed
       });
     }
+
+    case 'collab.saveBlockers': {
+      const result = await connection.mutate('saveSessionBlockers', {
+        sessionId: request.payload.sessionId,
+        blockers: request.payload.blockers,
+        savedAtMs: now(),
+        ...expected
+      }, request.requestId) as WorkerQueryResult<string>;
+      if (!result.ok) return mapFailure(request, result);
+      clearAllPreviews();
+      return successResponse(request.requestId, request.viewId, result.stateRevision, {
+        sessionId: request.payload.sessionId
+      });
+    }
+
+    case 'collab.recordCompaction': {
+      const result = await connection.mutate('recordCompactionEvent', {
+        sessionId: request.payload.sessionId,
+        eventId: request.payload.eventId,
+        ...(request.payload.correlationKey === undefined ? {} : { correlationKey: request.payload.correlationKey }),
+        source: request.payload.source,
+        outcome: request.payload.outcome,
+        occurredAtMs: now(),
+        ...expected
+      }, request.requestId) as WorkerQueryResult<string>;
+      if (!result.ok) return mapFailure(request, result);
+      clearAllPreviews();
+      const ref = parseRefArray(result.data);
+      return successResponse(request.requestId, request.viewId, result.stateRevision, {
+        sessionId: request.payload.sessionId,
+        epoch: typeof ref[1] === 'number' ? ref[1] : 0,
+        outcome: request.payload.outcome
+      });
+    }
+
+    case 'collab.restorePreview':
+      return restorePreviews.createRestorePreview(request, active);
+
+    case 'collab.copyRestore':
+      return restorePreviews.copyRestorePreview(request, active);
+
+    case 'collab.confirmRestore': {
+      const result = await connection.mutate('recordRestoreResult', {
+        id: `rst-${newId()}`,
+        sessionId: request.payload.sessionId,
+        epoch: request.payload.epoch,
+        planDigest: request.payload.planDigest,
+        status: 'confirmed',
+        byteLength: request.payload.byteLength,
+        omittedCount: request.payload.omittedCount,
+        timestampMs: now(),
+        ...expected
+      }, request.requestId) as WorkerQueryResult<string>;
+      if (!result.ok) return mapFailure(request, result);
+      clearAllPreviews();
+      return successResponse(request.requestId, request.viewId, result.stateRevision, {
+        sessionId: request.payload.sessionId,
+        epoch: request.payload.epoch,
+        confirmed: true
+      });
+    }
+
+    case 'collab.handoffPreview':
+      return restorePreviews.createHandoffPreview(request, active);
+
+    case 'collab.executeHandoff':
+      return restorePreviews.executeHandoff(request, active);
   }
 }
 
@@ -414,5 +493,6 @@ async function handleSaveProfile(
   }
 
   runtime.previews.clear();
+  runtime.restorePreviews.clear();
   return successResponse(request.requestId, request.viewId, stateRevision, { sessionId });
 }

@@ -283,6 +283,9 @@ export function deleteSession(ctx: StoreContext, input: DeleteSessionInput): Sto
       delReceipts.run(gId, mId);
       delSubs.run(gId, mId);
     }
+    ctx.database.prepare('DELETE FROM restore_records WHERE session_id = ?').run(input.sessionId);
+    ctx.database.prepare('DELETE FROM compaction_events WHERE session_id = ?').run(input.sessionId);
+    ctx.database.prepare('DELETE FROM session_epochs WHERE session_id = ?').run(input.sessionId);
     ctx.database.prepare('DELETE FROM memberships WHERE session_id = ?').run(input.sessionId);
     ctx.database.prepare('DELETE FROM sessions WHERE id = ?').run(input.sessionId);
     return changed(resultRef([input.sessionId, 'deleted']));

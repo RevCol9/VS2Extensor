@@ -1,0 +1,445 @@
+import { ageOpenBlockers, MAX_OPEN_BLOCKERS } from '../context';
+import { resultRef } from './command';
+import {
+  changed,
+  integer,
+  invalidInput,
+  notFound,
+  revisionStatus,
+  sessionRecord,
+  storeFailure,
+  text,
+  unchanged,
+  type CommandInput,
+  type StoreContext
+} from './store-helpers';
+import type {
+  CompactionOutcome,
+  RestoreBundle,
+  RestoreBundleRevision,
+  RestoreRecordStatus,
+  RestoreRecordSummary,
+  SessionContextState,
+  SessionDetail,
+  StorageResult,
+  StoredOpenBlocker
+} from './types';
+import { isOpaqueId, isTimestamp, normalizeLabel } from './validation';
+
+export interface RecordCompactionEventInput extends CommandInput {
+  sessionId: string;
+  eventId: string;
+  correlationKey?: string;
+  source: string;
+  outcome: CompactionOutcome;
+  occurredAtMs: number;
+}
+
+export interface SaveSessionBlockersInput extends CommandInput {
+  sessionId: string;
+  blockers: readonly StoredOpenBlocker[];
+  savedAtMs: number;
+}
+
+export interface RecordRestoreResultInput extends CommandInput {
+  id: string;
+  sessionId: string;
+  epoch: number;
+  planDigest: string;
+  status: RestoreRecordStatus;
+  byteLength: number;
+  omittedCount: number;
+  timestampMs: number;
+}
+
+function parseBlockers(raw: unknown): StoredOpenBlocker[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const items: StoredOpenBlocker[] = [];
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== 'object') continue;
+      const obj = entry as Record<string, unknown>;
+      if (typeof obj.id !== 'string' || typeof obj.text !== 'string') continue;
+      const status = obj.status === 'closed' ? 'closed' : 'open';
+      items.push({
+        id: obj.id,
+        text: obj.text,
+        createdEpoch: Number.isSafeInteger(obj.createdEpoch) ? Number(obj.createdEpoch) : 0,
+        lastTouchedEpoch: Number.isSafeInteger(obj.lastTouchedEpoch) ? Number(obj.lastTouchedEpoch) : 0,
+        status
+      });
+    }
+    return items.slice(0, MAX_OPEN_BLOCKERS);
+  } catch {
+    return [];
+  }
+}
+
+function normalizeBlockersInput(
+  blockers: readonly StoredOpenBlocker[],
+  currentEpoch: number
+): StoredOpenBlocker[] | undefined {
+  if (!Array.isArray(blockers) || blockers.length > MAX_OPEN_BLOCKERS) return undefined;
+  const seen = new Set<string>();
+  const out: StoredOpenBlocker[] = [];
+  for (const item of blockers) {
+    if (!item || typeof item !== 'object') return undefined;
+    const id = normalizeLabel(item.id, 48);
+    const body = normalizeLabel(item.text, 200);
+    if (!id || !body || seen.has(id)) return undefined;
+    if (item.status !== 'open' && item.status !== 'closed') return undefined;
+    const createdEpoch = Number.isSafeInteger(item.createdEpoch) && item.createdEpoch >= 0
+      ? item.createdEpoch
+      : currentEpoch;
+    const lastTouchedEpoch = Number.isSafeInteger(item.lastTouchedEpoch) && item.lastTouchedEpoch >= 0
+      ? item.lastTouchedEpoch
+      : currentEpoch;
+    seen.add(id);
+    out.push({ id, text: body, createdEpoch, lastTouchedEpoch, status: item.status });
+  }
+  return out;
+}
+
+function isCompactionOutcome(value: unknown): value is CompactionOutcome {
+  return value === 'completed' || value === 'cancelled' || value === 'unknown';
+}
+
+function isRestoreStatus(value: unknown): value is RestoreRecordStatus {
+  return value === 'generated' || value === 'handed_off' || value === 'confirmed';
+}
+
+function readContextStateInternal(ctx: StoreContext, sessionId: string): SessionContextState {
+  const row = ctx.database.prepare(`
+    SELECT epoch, needs_restore, open_blockers_json, last_saved_ms
+    FROM session_epochs WHERE session_id = ?
+  `).get(sessionId);
+
+  const latestRow = ctx.database.prepare(`
+    SELECT id, session_id, epoch, plan_digest, status, byte_length, omitted_count, created_ms, confirmed_ms
+    FROM restore_records
+    WHERE session_id = ?
+    ORDER BY epoch DESC, created_ms DESC
+    LIMIT 1
+  `).get(sessionId);
+
+  const latestRestore: RestoreRecordSummary | undefined = latestRow
+    ? {
+      id: text(latestRow.id),
+      sessionId: text(latestRow.session_id),
+      epoch: integer(latestRow.epoch),
+      planDigest: text(latestRow.plan_digest),
+      status: text(latestRow.status) as RestoreRecordStatus,
+      byteLength: integer(latestRow.byte_length),
+      omittedCount: integer(latestRow.omitted_count),
+      createdAtMs: integer(latestRow.created_ms),
+      ...(latestRow.confirmed_ms === null ? {} : { confirmedAtMs: integer(latestRow.confirmed_ms) })
+    }
+    : undefined;
+
+  return {
+    sessionId,
+    epoch: row ? integer(row.epoch) : 0,
+    needsRestore: row ? integer(row.needs_restore) === 1 : false,
+    openBlockers: row ? parseBlockers(row.open_blockers_json) : [],
+    ...(row && row.last_saved_ms !== null ? { lastSavedAtMs: integer(row.last_saved_ms) } : {}),
+    ...(latestRestore ? { latestRestore } : {})
+  };
+}
+
+export function getSessionContextState(
+  ctx: StoreContext,
+  sessionId: string
+): StorageResult<SessionContextState> {
+  if (!isOpaqueId(sessionId)) return invalidInput('Invalid session id.');
+  return ctx.read(() => {
+    if (!ctx.exists('sessions', sessionId)) throw storeFailure('NOT_FOUND', 'Session not found.');
+    return readContextStateInternal(ctx, sessionId);
+  });
+}
+
+/**
+ * M05-05: Deduplicates compaction events (by correlationKey or eventId) and increments
+ * epoch + marks needs_restore atomically ONLY for distinct completed events.
+ */
+export function recordCompactionEvent(
+  ctx: StoreContext,
+  input: RecordCompactionEventInput
+): StorageResult<string> {
+  const eventId = normalizeLabel(input.eventId, 128);
+  const correlationKey = input.correlationKey ? normalizeLabel(input.correlationKey, 128) : undefined;
+  const source = normalizeLabel(input.source, 64);
+  if (!isOpaqueId(input.sessionId) || !eventId || !source ||
+    !isCompactionOutcome(input.outcome) || !isTimestamp(input.occurredAtMs)) {
+    return invalidInput('Invalid compaction event input.');
+  }
+  const canonicalKey = correlationKey ? `corr:${correlationKey}` : `evt:${eventId}`;
+  return ctx.executeCommand(
+    input,
+    'recordCompactionEvent',
+    {
+      sessionId: input.sessionId,
+      eventKey: canonicalKey,
+      eventId,
+      source,
+      outcome: input.outcome,
+      occurredAtMs: input.occurredAtMs
+    },
+    () => {
+      if (!ctx.exists('sessions', input.sessionId)) return notFound('Session not found.');
+
+      const existingEvent = ctx.database.prepare(`
+        SELECT resulting_epoch, outcome FROM compaction_events
+        WHERE session_id = ? AND event_key IN (?, ?)
+        LIMIT 1
+      `).get(input.sessionId, canonicalKey, `evt:${eventId}`);
+      if (existingEvent) {
+        return unchanged(resultRef([input.sessionId, integer(existingEvent.resulting_epoch), 'deduped']));
+      }
+
+      const currentRow = ctx.database.prepare(`
+        SELECT epoch, needs_restore, open_blockers_json, last_saved_ms
+        FROM session_epochs WHERE session_id = ?
+      `).get(input.sessionId);
+
+      const currentEpoch = currentRow ? integer(currentRow.epoch) : 0;
+      const currentBlockers = currentRow ? parseBlockers(currentRow.open_blockers_json) : [];
+      const isCompleted = input.outcome === 'completed';
+      const nextEpoch = isCompleted ? currentEpoch + 1 : currentEpoch;
+      const nextNeedsRestore = isCompleted ? 1 : (currentRow ? integer(currentRow.needs_restore) : 0);
+      const nextBlockers = isCompleted ? ageOpenBlockers(currentBlockers, nextEpoch) : currentBlockers;
+
+      ctx.database.prepare(`
+        INSERT INTO session_epochs (session_id, epoch, needs_restore, open_blockers_json, last_saved_ms)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(session_id) DO UPDATE SET
+          epoch = excluded.epoch,
+          needs_restore = excluded.needs_restore,
+          open_blockers_json = excluded.open_blockers_json
+      `).run(
+        input.sessionId,
+        nextEpoch,
+        nextNeedsRestore,
+        JSON.stringify(nextBlockers),
+        currentRow?.last_saved_ms ?? null
+      );
+
+      ctx.database.prepare(`
+        INSERT INTO compaction_events (session_id, event_key, source, outcome, resulting_epoch, occurred_ms)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(input.sessionId, canonicalKey, source, input.outcome, nextEpoch, input.occurredAtMs);
+
+      const ref = resultRef([input.sessionId, nextEpoch, input.outcome]);
+      return isCompleted ? changed(ref) : unchanged(ref);
+    }
+  );
+}
+
+/**
+ * M05-06.1: Persists the session's bounded keep-until-closed open blockers without altering epoch.
+ */
+export function saveSessionBlockers(
+  ctx: StoreContext,
+  input: SaveSessionBlockersInput
+): StorageResult<string> {
+  if (!isOpaqueId(input.sessionId) || !isTimestamp(input.savedAtMs)) {
+    return invalidInput('Invalid blocker save input.');
+  }
+  return ctx.executeCommand(
+    input,
+    'saveSessionBlockers',
+    { sessionId: input.sessionId, blockers: input.blockers, savedAtMs: input.savedAtMs },
+    () => {
+      if (!ctx.exists('sessions', input.sessionId)) return notFound('Session not found.');
+      const currentRow = ctx.database.prepare(`
+        SELECT epoch, needs_restore FROM session_epochs WHERE session_id = ?
+      `).get(input.sessionId);
+      const currentEpoch = currentRow ? integer(currentRow.epoch) : 0;
+      const normalized = normalizeBlockersInput(input.blockers, currentEpoch);
+      if (!normalized) return invalidInput('Invalid open blockers list.');
+
+      const needsRestore = currentRow ? integer(currentRow.needs_restore) : 0;
+      ctx.database.prepare(`
+        INSERT INTO session_epochs (session_id, epoch, needs_restore, open_blockers_json, last_saved_ms)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(session_id) DO UPDATE SET
+          open_blockers_json = excluded.open_blockers_json,
+          last_saved_ms = excluded.last_saved_ms
+      `).run(input.sessionId, currentEpoch, needsRestore, JSON.stringify(normalized), input.savedAtMs);
+      return changed(resultRef([input.sessionId, currentEpoch, normalized.length]));
+    }
+  );
+}
+
+/**
+ * M05-05 / M05-06.2: Records a restore attempt/confirmation.
+ * A late confirmation for an older epoch NEVER marks a newer epoch restored.
+ */
+export function recordRestoreResult(
+  ctx: StoreContext,
+  input: RecordRestoreResultInput
+): StorageResult<string> {
+  if (!isOpaqueId(input.id) || !isOpaqueId(input.sessionId) ||
+    !Number.isSafeInteger(input.epoch) || input.epoch < 0 ||
+    typeof input.planDigest !== 'string' || input.planDigest.length < 16 || input.planDigest.length > 128 ||
+    !isRestoreStatus(input.status) ||
+    !Number.isSafeInteger(input.byteLength) || input.byteLength < 0 ||
+    !Number.isSafeInteger(input.omittedCount) || input.omittedCount < 0 ||
+    !isTimestamp(input.timestampMs)) {
+    return invalidInput('Invalid restore record input.');
+  }
+  return ctx.executeCommand(
+    input,
+    'recordRestoreResult',
+    {
+      id: input.id,
+      sessionId: input.sessionId,
+      epoch: input.epoch,
+      planDigest: input.planDigest,
+      status: input.status,
+      byteLength: input.byteLength,
+      omittedCount: input.omittedCount,
+      timestampMs: input.timestampMs
+    },
+    () => {
+      if (!ctx.exists('sessions', input.sessionId)) return notFound('Session not found.');
+      const currentRow = ctx.database.prepare(`
+        SELECT epoch, needs_restore, open_blockers_json, last_saved_ms
+        FROM session_epochs WHERE session_id = ?
+      `).get(input.sessionId);
+      const currentEpoch = currentRow ? integer(currentRow.epoch) : 0;
+
+      ctx.database.prepare(`
+        INSERT INTO restore_records
+          (id, session_id, epoch, plan_digest, status, byte_length, omitted_count, created_ms, confirmed_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        input.id,
+        input.sessionId,
+        input.epoch,
+        input.planDigest,
+        input.status,
+        input.byteLength,
+        input.omittedCount,
+        input.timestampMs,
+        input.status === 'confirmed' ? input.timestampMs : null
+      );
+
+      // M05-06.2: Only clear needs_restore when confirming the CURRENT epoch!
+      if (input.status === 'confirmed' && input.epoch === currentEpoch) {
+        ctx.database.prepare(`
+          INSERT INTO session_epochs (session_id, epoch, needs_restore, open_blockers_json, last_saved_ms)
+          VALUES (?, ?, 0, ?, ?)
+          ON CONFLICT(session_id) DO UPDATE SET needs_restore = 0
+        `).run(
+          input.sessionId,
+          currentEpoch,
+          currentRow ? text(currentRow.open_blockers_json) : '[]',
+          currentRow?.last_saved_ms ?? null
+        );
+      }
+
+      return changed(resultRef([input.sessionId, input.epoch, input.status]));
+    }
+  );
+}
+
+/**
+ * M05-04.3: Single-snapshot batch read for restore/handoff planning.
+ * Reads ONLY revisions relevant to the target session's active membership (known received,
+ * authored, subscribed active, and superseded/withdrawn known items) without scanning all history.
+ */
+export function getRestoreBundle(
+  ctx: StoreContext,
+  sessionId: string
+): StorageResult<RestoreBundle> {
+  if (!isOpaqueId(sessionId)) return invalidInput('Invalid session id.');
+
+  return ctx.read(() => {
+    const sessRow = ctx.database.prepare(`
+      SELECT id, agent, name, role, rules, file_label, work_note, mode
+      FROM sessions WHERE id = ?
+    `).get(sessionId);
+    if (!sessRow) throw storeFailure('NOT_FOUND', 'Session not found.');
+
+    const active = ctx.database.prepare(`
+      SELECT m.group_id, g.name AS group_name, m.id AS membership_id, m.joined_ms
+      FROM memberships m
+      JOIN groups g ON g.id = m.group_id
+      WHERE m.session_id = ? AND m.left_ms IS NULL
+    `).get(sessionId);
+
+    let detail: SessionDetail;
+    if (!active) {
+      detail = { session: sessionRecord(sessRow) };
+    } else {
+      const groupId = text(active.group_id);
+      const membershipId = text(active.membership_id);
+      const topics = ctx.database.prepare(`
+        SELECT topic FROM subscriptions
+        WHERE group_id = ? AND member_id = ? ORDER BY topic
+      `).all(groupId, membershipId).map(entry => text(entry.topic));
+      detail = {
+        session: sessionRecord(sessRow),
+        membership: {
+          groupId,
+          groupName: text(active.group_name),
+          membershipId,
+          joinedAtMs: integer(active.joined_ms),
+          topics
+        }
+      };
+    }
+
+    const contextState = readContextStateInternal(ctx, sessionId);
+    const membership = detail.membership;
+    if (!membership) {
+      return { detail, contextState, revisions: [] };
+    }
+
+    const topicSet = new Set(membership.topics);
+    const rows = ctx.database.prepare(`
+      SELECT
+        r.seq, r.subject, r.base_seq, r.author_member, r.topic,
+        r.title, r.body, r.critical, r.status,
+        rc.received_ms,
+        author_s.name AS author_name
+      FROM revisions r
+      LEFT JOIN receipts rc ON rc.group_id = r.group_id
+        AND rc.member_id = ? AND rc.seq = r.seq
+      LEFT JOIN subscriptions t ON t.group_id = r.group_id
+        AND t.member_id = ? AND t.topic = r.topic
+      LEFT JOIN memberships am ON am.group_id = r.group_id AND am.id = r.author_member
+      LEFT JOIN sessions author_s ON author_s.id = am.session_id
+      WHERE r.group_id = ?
+        AND (
+          rc.received_ms IS NOT NULL
+          OR r.author_member = ?
+          OR (r.status IN ('active', 'review') AND t.topic IS NOT NULL)
+        )
+      ORDER BY r.seq ASC
+    `).all(membership.membershipId, membership.membershipId, membership.groupId, membership.membershipId);
+
+    const revisions: RestoreBundleRevision[] = rows.map(row => {
+      const topic = text(row.topic);
+      return {
+        seq: integer(row.seq),
+        subject: text(row.subject),
+        topic,
+        title: text(row.title),
+        body: text(row.body),
+        risk: integer(row.critical) === 1 ? 'critical' : 'normal',
+        status: revisionStatus(row.status),
+        ...(row.base_seq === null ? {} : { baseSeq: integer(row.base_seq) }),
+        ...(row.author_member === null ? {} : { authorMembershipId: text(row.author_member) }),
+        ...(row.author_name === null ? {} : { authorName: text(row.author_name) }),
+        subscribed: topicSet.has(topic),
+        wasReceived: row.received_ms !== null,
+        isAuthor: row.author_member !== null && text(row.author_member) === membership.membershipId
+      };
+    });
+
+    return { detail, contextState, revisions };
+  });
+}

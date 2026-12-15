@@ -12,6 +12,7 @@ export const COLLAB_CORE_SCRIPT = `
     let lastGoodPayload = null;
     let usageDateRange = 'all';
     let selectedUsageDay = '';
+    let collapsedSections = { models: false, recent: false };
     let currentViewId = '';
     let requestCounter = 0;
     const pendingRequests = new Map();
@@ -45,6 +46,7 @@ export const COLLAB_CORE_SCRIPT = `
           tab: state.tab,
           activeGroupByRoot: state.activeGroupByRoot,
           usageDateRange,
+          collapsedSections,
           revisionsFilter: state.revisionsFilter,
           revisionsTopic: state.revisionsTopic
         });
@@ -65,6 +67,12 @@ export const COLLAB_CORE_SCRIPT = `
         }
         if (saved.usageDateRange === 'all' || saved.usageDateRange === '7d' || saved.usageDateRange === 'today') {
           usageDateRange = saved.usageDateRange;
+        }
+        if (saved.collapsedSections && typeof saved.collapsedSections === 'object') {
+          collapsedSections = {
+            models: Boolean(saved.collapsedSections.models),
+            recent: Boolean(saved.collapsedSections.recent)
+          };
         }
         if (saved.revisionsFilter === 'active' || saved.revisionsFilter === 'all') {
           state.revisionsFilter = saved.revisionsFilter;
@@ -588,5 +596,7 @@ export const COLLAB_CORE_SCRIPT = `
       if (page.kind === 'publish') return renderPublishPage(page, focusHeading);
       if (page.kind === 'syncChecklist') return renderSyncChecklistPage(page, focusHeading);
       if (page.kind === 'revisionDetail') return renderRevisionDetailPage(page, focusHeading);
+      if (page.kind === 'restorePreview') return renderRestorePreviewPage(page, focusHeading);
+      if (page.kind === 'handoffTool') return renderHandoffToolPage(page, focusHeading);
     }
 `;

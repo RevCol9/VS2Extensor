@@ -20,99 +20,142 @@ export interface MigrationOptions {
   backup?: (currentVersion: number) => void;
 }
 
-const indexes = {
+const v1Indexes = {
   one_live_membership: 'CREATE UNIQUE INDEX one_live_membership ON memberships(session_id) WHERE left_ms IS NULL',
   one_current_subject: "CREATE UNIQUE INDEX one_current_subject ON revisions(group_id, subject) WHERE status IN ('active', 'review')",
   revisions_summary: 'CREATE INDEX revisions_summary ON revisions(group_id, status, seq DESC)'
 };
 
-export const MIGRATIONS: readonly Migration[] = Object.freeze([{
-  version: 1,
-  up(database, projectId) {
-    database.exec(`
-      CREATE TABLE meta (
-        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-        project_id TEXT NOT NULL,
-        state_rev INTEGER NOT NULL DEFAULT 0 CHECK (state_rev >= 0)
-      ) STRICT;
+const v2Indexes = {
+  restore_records_session: 'CREATE INDEX restore_records_session ON restore_records(session_id, epoch DESC, created_ms DESC)'
+};
 
-      CREATE TABLE groups (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0)
-      ) STRICT;
+export const MIGRATIONS: readonly Migration[] = Object.freeze([
+  {
+    version: 1,
+    up(database, projectId) {
+      database.exec(`
+        CREATE TABLE meta (
+          singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+          project_id TEXT NOT NULL,
+          state_rev INTEGER NOT NULL DEFAULT 0 CHECK (state_rev >= 0)
+        ) STRICT;
 
-      CREATE TABLE sessions (
-        id TEXT PRIMARY KEY,
-        agent TEXT NOT NULL,
-        name TEXT NOT NULL,
-        role TEXT NOT NULL,
-        rules TEXT NOT NULL DEFAULT '',
-        file_label TEXT,
-        work_note TEXT NOT NULL DEFAULT '',
-        mode TEXT NOT NULL DEFAULT 'confirm'
-          CHECK (mode IN ('confirm', 'auto', 'paused'))
-      ) STRICT;
+        CREATE TABLE groups (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0)
+        ) STRICT;
 
-      CREATE TABLE memberships (
-        group_id TEXT NOT NULL REFERENCES groups(id),
-        id TEXT NOT NULL,
-        session_id TEXT NOT NULL REFERENCES sessions(id),
-        joined_ms INTEGER NOT NULL,
-        left_ms INTEGER CHECK (left_ms >= joined_ms),
-        PRIMARY KEY (group_id, id)
-      ) STRICT;
+        CREATE TABLE sessions (
+          id TEXT PRIMARY KEY,
+          agent TEXT NOT NULL,
+          name TEXT NOT NULL,
+          role TEXT NOT NULL,
+          rules TEXT NOT NULL DEFAULT '',
+          file_label TEXT,
+          work_note TEXT NOT NULL DEFAULT '',
+          mode TEXT NOT NULL DEFAULT 'confirm'
+            CHECK (mode IN ('confirm', 'auto', 'paused'))
+        ) STRICT;
 
-      CREATE TABLE subscriptions (
-        group_id TEXT NOT NULL,
-        member_id TEXT NOT NULL,
-        topic TEXT NOT NULL,
-        PRIMARY KEY (group_id, member_id, topic),
-        FOREIGN KEY (group_id, member_id) REFERENCES memberships(group_id, id)
-      ) STRICT;
+        CREATE TABLE memberships (
+          group_id TEXT NOT NULL REFERENCES groups(id),
+          id TEXT NOT NULL,
+          session_id TEXT NOT NULL REFERENCES sessions(id),
+          joined_ms INTEGER NOT NULL,
+          left_ms INTEGER CHECK (left_ms >= joined_ms),
+          PRIMARY KEY (group_id, id)
+        ) STRICT;
 
-      CREATE TABLE revisions (
-        group_id TEXT NOT NULL REFERENCES groups(id),
-        seq INTEGER NOT NULL CHECK (seq > 0),
-        subject TEXT NOT NULL,
-        base_seq INTEGER CHECK (base_seq > 0 AND base_seq < seq),
-        author_member TEXT,
-        topic TEXT NOT NULL,
-        title TEXT NOT NULL,
-        body TEXT NOT NULL,
-        critical INTEGER NOT NULL CHECK (critical IN (0, 1)),
-        status TEXT NOT NULL CHECK (status IN ('active', 'review', 'replaced', 'withdrawn')),
-        published_ms INTEGER NOT NULL,
-        PRIMARY KEY (group_id, seq),
-        FOREIGN KEY (group_id, base_seq) REFERENCES revisions(group_id, seq),
-        FOREIGN KEY (group_id, author_member) REFERENCES memberships(group_id, id)
-      ) STRICT;
+        CREATE TABLE subscriptions (
+          group_id TEXT NOT NULL,
+          member_id TEXT NOT NULL,
+          topic TEXT NOT NULL,
+          PRIMARY KEY (group_id, member_id, topic),
+          FOREIGN KEY (group_id, member_id) REFERENCES memberships(group_id, id)
+        ) STRICT;
 
-      CREATE TABLE receipts (
-        group_id TEXT NOT NULL,
-        member_id TEXT NOT NULL,
-        seq INTEGER NOT NULL,
-        received_ms INTEGER NOT NULL,
-        PRIMARY KEY (group_id, member_id, seq),
-        FOREIGN KEY (group_id, member_id) REFERENCES memberships(group_id, id),
-        FOREIGN KEY (group_id, seq) REFERENCES revisions(group_id, seq)
-      ) STRICT;
+        CREATE TABLE revisions (
+          group_id TEXT NOT NULL REFERENCES groups(id),
+          seq INTEGER NOT NULL CHECK (seq > 0),
+          subject TEXT NOT NULL,
+          base_seq INTEGER CHECK (base_seq > 0 AND base_seq < seq),
+          author_member TEXT,
+          topic TEXT NOT NULL,
+          title TEXT NOT NULL,
+          body TEXT NOT NULL,
+          critical INTEGER NOT NULL CHECK (critical IN (0, 1)),
+          status TEXT NOT NULL CHECK (status IN ('active', 'review', 'replaced', 'withdrawn')),
+          published_ms INTEGER NOT NULL,
+          PRIMARY KEY (group_id, seq),
+          FOREIGN KEY (group_id, base_seq) REFERENCES revisions(group_id, seq),
+          FOREIGN KEY (group_id, author_member) REFERENCES memberships(group_id, id)
+        ) STRICT;
 
-      CREATE TABLE commands (
-        request_id TEXT PRIMARY KEY,
-        operation TEXT NOT NULL,
-        input_hash TEXT NOT NULL,
-        result_ref TEXT NOT NULL
-      ) STRICT;
-    `);
-    for (const sql of Object.values(indexes)) database.exec(sql);
-    database.prepare(
-      'INSERT INTO meta (singleton, project_id, state_rev) VALUES (1, ?, 0)'
-    ).run(projectId);
+        CREATE TABLE receipts (
+          group_id TEXT NOT NULL,
+          member_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          received_ms INTEGER NOT NULL,
+          PRIMARY KEY (group_id, member_id, seq),
+          FOREIGN KEY (group_id, member_id) REFERENCES memberships(group_id, id),
+          FOREIGN KEY (group_id, seq) REFERENCES revisions(group_id, seq)
+        ) STRICT;
+
+        CREATE TABLE commands (
+          request_id TEXT PRIMARY KEY,
+          operation TEXT NOT NULL,
+          input_hash TEXT NOT NULL,
+          result_ref TEXT NOT NULL
+        ) STRICT;
+      `);
+      for (const sql of Object.values(v1Indexes)) database.exec(sql);
+      database.prepare(
+        'INSERT INTO meta (singleton, project_id, state_rev) VALUES (1, ?, 0)'
+      ).run(projectId);
+    }
+  },
+  {
+    version: 2,
+    up(database) {
+      database.exec(`
+        CREATE TABLE session_epochs (
+          session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+          epoch INTEGER NOT NULL DEFAULT 0 CHECK (epoch >= 0),
+          needs_restore INTEGER NOT NULL DEFAULT 0 CHECK (needs_restore IN (0, 1)),
+          open_blockers_json TEXT NOT NULL DEFAULT '[]',
+          last_saved_ms INTEGER
+        ) STRICT;
+
+        CREATE TABLE compaction_events (
+          session_id TEXT NOT NULL REFERENCES sessions(id),
+          event_key TEXT NOT NULL,
+          source TEXT NOT NULL,
+          outcome TEXT NOT NULL CHECK (outcome IN ('completed', 'cancelled', 'unknown')),
+          resulting_epoch INTEGER NOT NULL CHECK (resulting_epoch >= 0),
+          occurred_ms INTEGER NOT NULL,
+          PRIMARY KEY (session_id, event_key)
+        ) STRICT;
+
+        CREATE TABLE restore_records (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL REFERENCES sessions(id),
+          epoch INTEGER NOT NULL CHECK (epoch >= 0),
+          plan_digest TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('generated', 'handed_off', 'confirmed')),
+          byte_length INTEGER NOT NULL CHECK (byte_length >= 0),
+          omitted_count INTEGER NOT NULL DEFAULT 0 CHECK (omitted_count >= 0),
+          created_ms INTEGER NOT NULL,
+          confirmed_ms INTEGER
+        ) STRICT;
+      `);
+      for (const sql of Object.values(v2Indexes)) database.exec(sql);
+    }
   }
-}]);
+]);
 
-// Only migration paths scan data. Reopening v1 checks the catalog and the singleton row.
-const columns = {
+// Only migration paths scan data. Reopening checks the catalog and the singleton row.
+const v1Columns: Record<string, string> = {
   meta: 'singleton, project_id, state_rev',
   groups: 'id, name',
   sessions: 'id, agent, name, role, rules, file_label, work_note, mode',
@@ -123,13 +166,30 @@ const columns = {
   commands: 'request_id, operation, input_hash, result_ref'
 };
 
+const v2Columns: Record<string, string> = {
+  ...v1Columns,
+  session_epochs: 'session_id, epoch, needs_restore, open_blockers_json, last_saved_ms',
+  compaction_events: 'session_id, event_key, source, outcome, resulting_epoch, occurred_ms',
+  restore_records: 'id, session_id, epoch, plan_digest, status, byte_length, omitted_count, created_ms, confirmed_ms'
+};
+
+function columnsForVersion(version: number): Record<string, string> {
+  return version >= 2 ? v2Columns : v1Columns;
+}
+
+function indexesForVersion(version: number): Record<string, string> {
+  return version >= 2 ? { ...v1Indexes, ...v2Indexes } : v1Indexes;
+}
+
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
 
-function checkSchema(database: DatabaseSync, projectId: string): number {
+function checkSchema(database: DatabaseSync, projectId: string, version: number): number {
   const catalog = new Map(database.prepare(
     "SELECT name, type, sql FROM sqlite_schema WHERE type IN ('table', 'index')"
   ).all().map(row => [row.name, row]));
-  for (const [table, names] of Object.entries(columns)) {
+  const expectedColumns = columnsForVersion(version);
+  const expectedIndexes = indexesForVersion(version);
+  for (const [table, names] of Object.entries(expectedColumns)) {
     if (catalog.get(table)?.type !== 'table') throw new SchemaError('SCHEMA_UNKNOWN', 'Missing table: ' + table);
     try {
       database.prepare(`SELECT ${names} FROM ${table} LIMIT 0`);
@@ -137,7 +197,7 @@ function checkSchema(database: DatabaseSync, projectId: string): number {
       throw new SchemaError('SCHEMA_UNKNOWN', 'Invalid columns: ' + table);
     }
   }
-  for (const [index, expected] of Object.entries(indexes)) {
+  for (const [index, expected] of Object.entries(expectedIndexes)) {
     // Earlier v1 builds formatted the same CREATE INDEX statements across multiple lines.
     const sql = catalog.get(index)?.sql;
     if (typeof sql !== 'string' || sql.replace(/\s+/g, ' ') !== expected) {
@@ -162,8 +222,8 @@ class SchemaError extends Error {
   }
 }
 
-function rowCounts(database: DatabaseSync): number[] {
-  return Object.keys(columns).map(table =>
+function rowCounts(database: DatabaseSync, version: number): number[] {
+  return Object.keys(columnsForVersion(version)).map(table =>
     Number(database.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()?.count)
   );
 }
@@ -191,7 +251,7 @@ export function runMigrations(
     if (version === 0 && hasUserTables(database)) {
       throw new SchemaError('SCHEMA_UNKNOWN', 'Existing database has no supported schema version.');
     }
-    const stateRevision = version ? checkSchema(database, projectId) : 0;
+    const stateRevision = version ? checkSchema(database, projectId, version) : 0;
     if (version > 0 && version < target) {
       if (!options.backup && database.prepare('PRAGMA database_list').get()?.file) {
         throw new SchemaError('STORAGE_IO', 'Upgrading a file database requires a backup.');
@@ -199,10 +259,11 @@ export function runMigrations(
       options.backup?.(version);
     }
     for (const migration of migrations.slice(version)) {
-      const before = migration.version > 1 ? rowCounts(database) : [];
+      const priorVersion = migration.version - 1;
+      const before = priorVersion > 0 ? rowCounts(database, priorVersion) : [];
       migration.up(database, projectId);
-      const nextRevision = checkSchema(database, projectId);
-      const after = before.length ? rowCounts(database) : [];
+      const nextRevision = checkSchema(database, projectId, migration.version);
+      const after = priorVersion > 0 ? rowCounts(database, priorVersion) : [];
       if (nextRevision !== stateRevision || before.some((count, i) => count !== after[i])) {
         throw new SchemaError('SCHEMA_UNKNOWN', 'Migration did not preserve project data.');
       }

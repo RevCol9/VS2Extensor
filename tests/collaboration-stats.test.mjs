@@ -148,6 +148,9 @@ test('M10-04 webview provides day bucket controls without disk rescan and preser
   assert.match(html, /persistUiState/);
   assert.match(html, /memory-search-input/);
   assert.match(html, /btn-jump-active-head/);
+  assert.match(html, /btn-toggle-/);
+  assert.match(html, /btn-open-restore/);
+  assert.match(html, /btn-open-handoff/);
 });
 
 test('Route A store operations: renameGroup, deleteGroup preserves independent sessions, deleteSession, and revision deliveries/activeHeadSeq', async () => {

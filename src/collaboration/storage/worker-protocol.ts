@@ -12,7 +12,9 @@ export type CollaborationQueryOperation =
   | 'projectInbox'
   | 'listRevisions'
   | 'getRevision'
-  | 'getDeliverableRevisions';
+  | 'getDeliverableRevisions'
+  | 'getSessionContextState'
+  | 'getRestoreBundle';
 
 export type CollaborationMutationOperation =
   | 'createGroup'
@@ -28,7 +30,10 @@ export type CollaborationMutationOperation =
   | 'publishRevision'
   | 'withdrawRevision'
   | 'deleteRevisionContent'
-  | 'confirmReceipts';
+  | 'confirmReceipts'
+  | 'recordCompactionEvent'
+  | 'saveSessionBlockers'
+  | 'recordRestoreResult';
 
 export type WorkerCommand =
   | {

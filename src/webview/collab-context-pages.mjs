@@ -1,0 +1,523 @@
+export const COLLAB_CONTEXT_PAGES_SCRIPT = `
+    function renderSessionContextCard(page, session, membership) {
+      const ctxState = page.contextState || { epoch: 0, needsRestore: false, openBlockers: [] };
+      const openBlockers = (ctxState.openBlockers || []).filter(item => item.status === 'open');
+      const noteText = ctxState.needsRestore
+        ? '代次 #' + ctxState.epoch + ' · 待恢复'
+        : '代次 #' + ctxState.epoch;
+      const sec = section('上下文与压缩恢复', noteText);
+      const body = element('div', 'card-body');
+
+      const statusRow = element('div', 'btn-row');
+      statusRow.append(
+        element('span', 'tag' + (ctxState.needsRestore ? ' critical' : ' ok'), ctxState.needsRestore ? '检测到新代次 · 待恢复' : '当前代次 #' + ctxState.epoch),
+        element('span', 'tag', '手动通道 · 无自动 Hook')
+      );
+      if (ctxState.latestRestore) {
+        const lr = ctxState.latestRestore;
+        const stLabel = lr.status === 'confirmed' ? '已确认恢复' : lr.status === 'handed_off' ? '已复制待确认' : '已生成预览';
+        statusRow.append(element('span', 'tag', '最近: #' + lr.epoch + ' ' + stLabel));
+      }
+      body.append(statusRow);
+
+      const blockerTitle = element('div', 'field-label', '未关闭阻塞清单（keep-until-closed · ' + openBlockers.length + '/12）');
+      body.append(blockerTitle);
+      if (openBlockers.length === 0) {
+        body.append(element('div', 'field-hint', '暂无未关闭阻塞。重要待确认问题可登记在此，跨代压缩保留直至关闭。'));
+      } else {
+        const bList = element('div', 'row-list');
+        for (const item of openBlockers) {
+          const row = element('div', 'static-row');
+          const head = element('div', 'row-head');
+          head.append(element('span', 'row-title', item.text));
+          const closeBtn = element('button', 'link-button', '关闭');
+          closeBtn.type = 'button';
+          closeBtn.setAttribute('aria-label', '关闭阻塞项：' + item.text);
+          closeBtn.addEventListener('click', async () => {
+            const nextBlockers = (ctxState.openBlockers || []).map(entry =>
+              entry.id === item.id
+                ? { ...entry, status: 'closed', lastTouchedEpoch: ctxState.epoch }
+                : entry
+            );
+            const res = await sendCollab('collab.saveBlockers', {
+              sessionId: session.id,
+              blockers: nextBlockers
+            }, { expectedStateRevision: state.stateRevision });
+            if (!res.ok) {
+              setNotice('error', '更新阻塞清单失败', res.error?.message || '');
+              return;
+            }
+            state.stateRevision = res.stateRevision;
+            ctxState.openBlockers = nextBlockers;
+            page.contextState = ctxState;
+            setNotice('ok', '已关闭阻塞项', item.text);
+            renderWorkspace();
+          });
+          head.append(closeBtn);
+          row.append(head, element('div', 'field-hint', '创建于代次 #' + item.createdEpoch));
+          bList.append(row);
+        }
+        body.append(bList);
+      }
+
+      const addRow = element('div', 'search-row');
+      const blockerInput = element('input', 'text-input');
+      blockerInput.id = 'input-new-blocker';
+      blockerInput.maxLength = 200;
+      blockerInput.placeholder = '记录待确认阻塞（跨代保留）...';
+      blockerInput.setAttribute('aria-label', '新增未关闭阻塞');
+      const addBlockerBtn = element('button', 'secondary-button', '添加');
+      addBlockerBtn.id = 'btn-add-blocker';
+      addBlockerBtn.type = 'button';
+      addBlockerBtn.addEventListener('click', async () => {
+        const textVal = blockerInput.value.trim();
+        if (!textVal) return;
+        const currentList = (ctxState.openBlockers || []).filter(entry => entry.status === 'open');
+        if (currentList.length >= 12) {
+          setNotice('warn', '阻塞清单已达上限', '最多保留 12 条未关闭阻塞，请先关闭已解决项。');
+          return;
+        }
+        const nextBlockers = currentList.concat([{
+          id: 'blk-' + Date.now().toString(36),
+          text: textVal,
+          createdEpoch: ctxState.epoch,
+          lastTouchedEpoch: ctxState.epoch,
+          status: 'open'
+        }]);
+        addBlockerBtn.disabled = true;
+        const res = await sendCollab('collab.saveBlockers', {
+          sessionId: session.id,
+          blockers: nextBlockers
+        }, { expectedStateRevision: state.stateRevision });
+        addBlockerBtn.disabled = false;
+        if (!res.ok) {
+          setNotice('error', '保存阻塞失败', res.error?.message || '');
+          return;
+        }
+        state.stateRevision = res.stateRevision;
+        ctxState.openBlockers = nextBlockers;
+        page.contextState = ctxState;
+        blockerInput.value = '';
+        setNotice('ok', '已登记未关闭阻塞', textVal);
+        renderWorkspace();
+      });
+      addRow.append(blockerInput, addBlockerBtn);
+      body.append(addRow);
+
+      const actionRow = element('div', 'btn-row');
+      const restoreBtn = element('button', 'primary-button', '手动恢复预览');
+      restoreBtn.id = 'btn-open-restore';
+      restoreBtn.type = 'button';
+      restoreBtn.addEventListener('click', () => pushPage({
+        kind: 'restorePreview',
+        sessionId: session.id,
+        sessionName: session.name,
+        budgetMode: 'default',
+        preview: null,
+        loading: false,
+        copied: false
+      }, restoreBtn));
+
+      const handoffBtn = element('button', 'secondary-button', '跨工具接续');
+      handoffBtn.id = 'btn-open-handoff';
+      handoffBtn.type = 'button';
+      handoffBtn.addEventListener('click', () => pushPage({
+        kind: 'handoffTool',
+        sourceSession: session,
+        membership,
+        targetMode: 'new',
+        targetSessionId: '',
+        targetAgent: AGENTS.find(a => a !== session.agent) || AGENTS[0],
+        targetName: session.name + ' (接续)',
+        targetRole: session.role,
+        includeRole: true,
+        includeBlockers: true,
+        includeAgreements: true,
+        includeWorkNote: false,
+        preview: null
+      }, handoffBtn));
+      actionRow.append(restoreBtn, handoffBtn);
+      body.append(actionRow);
+
+      sec.append(body);
+      collabMain.append(sec);
+    }
+
+    async function loadRestorePreview(page) {
+      page.loading = true;
+      page.copied = false;
+      renderWorkspace();
+      const budgetTokens = page.budgetMode === '800'
+        ? 800
+        : page.budgetMode === '500'
+          ? 500
+          : undefined;
+      const res = await sendCollab('collab.restorePreview', {
+        sessionId: page.sessionId,
+        ...(budgetTokens !== undefined ? { budgetTokens } : {})
+      });
+      page.loading = false;
+      if (!res.ok) {
+        setNotice('error', '生成恢复预览失败', res.error?.message || '');
+        renderWorkspace();
+        return;
+      }
+      state.stateRevision = res.stateRevision;
+      page.preview = res.data;
+      renderWorkspace();
+    }
+
+    function renderRestorePreviewPage(page, focusHeading) {
+      collabMain.append(pageHeader('手动恢复预览 · ' + page.sessionName, focusHeading));
+
+      const ctrlCard = element('section', 'card');
+      const ctrlBody = element('div', 'card-body');
+      const budgetField = element('label', 'field');
+      budgetField.append(element('span', 'field-label', '恢复预算上限'));
+      const budgetSel = element('select', 'select-input');
+      budgetSel.id = 'select-restore-budget';
+      budgetSel.setAttribute('aria-label', '选择恢复预算上限');
+      for (const opt of [
+        { v: 'default', l: '默认（完整必要包）' },
+        { v: '800', l: '紧凑（800 Token 估算上限）' },
+        { v: '500', l: '极简（500 Token 估算上限）' }
+      ]) {
+        const node = element('option', undefined, opt.l);
+        node.value = opt.v;
+        if (page.budgetMode === opt.v) node.selected = true;
+        budgetSel.append(node);
+      }
+      budgetSel.addEventListener('change', () => {
+        page.budgetMode = budgetSel.value;
+        page.preview = null;
+        void loadRestorePreview(page);
+      });
+      budgetField.append(budgetSel, element('span', 'field-hint', '普通恢复仅重载本会话已知有效约定，不混入待确认项，也不修改未读状态。'));
+      ctrlBody.append(budgetField);
+      ctrlCard.append(ctrlBody);
+      collabMain.append(ctrlCard);
+
+      if (!page.preview && !page.loading) {
+        void loadRestorePreview(page);
+        return;
+      }
+      if (page.loading || !page.preview) {
+        collabMain.append(element('div', 'loading', '正在按当前快照生成恢复计划...'));
+        return;
+      }
+
+      const pv = page.preview;
+      const metaCard = element('section', 'card');
+      const metaBody = element('div', 'card-body');
+      const tags = element('div', 'btn-row');
+      tags.append(
+        element('span', 'tag', '代次 #' + pv.epoch),
+        element('span', 'tag', '必要包 ' + pv.requiredBytes + ' B / ~' + pv.requiredTokens + ' Token'),
+        element('span', 'tag', pv.estimationMethod === 'custom-tokenizer' ? '精确分词' : 'UTF-8 估算'),
+        element('span', 'tag', '耗时 ' + pv.assemblyDurationMs + ' ms')
+      );
+      if (pv.redactions > 0) {
+        tags.append(element('span', 'tag critical', '已脱敏 ' + pv.redactions + ' 处凭证'));
+      }
+      metaBody.append(tags);
+      metaBody.append(element('div', 'field-hint', '摘要指纹：' + pv.digest.slice(0, 16) + ' · 状态版本 r' + pv.stateRevision));
+      metaCard.append(metaBody);
+      collabMain.append(metaCard);
+
+      if (pv.warnings && pv.warnings.length > 0) {
+        const wBox = element('div', 'banner warn');
+        wBox.append(element('div', 'banner-title', '关键失效与阻塞提醒'));
+        for (const w of pv.warnings) {
+          wBox.append(element('div', undefined, '• ' + w.message));
+        }
+        collabMain.append(wBox);
+      }
+
+      if (pv.status === 'CONTEXT_REQUIRED_OVERFLOW') {
+        const ovBox = element('div', 'banner error');
+        ovBox.append(
+          element('div', 'banner-title', '必要恢复包超出当前预算上限（已拒绝自动交接）'),
+          element('div', undefined, '必要内容约 ' + pv.requiredTokens + ' Token（' + pv.requiredBytes + ' B），超过所选上限 ' + (pv.effectiveTokenBudget || pv.effectiveByteBudget) + '。请切换更高预算或回退分步核对，系统不会切断半条约定。')
+        );
+        collabMain.append(ovBox);
+      } else {
+        const textSec = section('受控恢复正文', pv.byteLength + ' B · ' + pv.includedSeqs.length + ' 条约定');
+        const textBody = element('div', 'card-body');
+        textBody.append(element('pre', 'pre-box', pv.text));
+
+        const actions = element('div', 'btn-row');
+        const copyBtn = element('button', 'primary-button', '复制恢复正文');
+        copyBtn.id = 'btn-copy-restore';
+        copyBtn.type = 'button';
+        copyBtn.addEventListener('click', async () => {
+          copyBtn.disabled = true;
+          const res = await sendCollab('collab.copyRestore', { previewId: pv.previewId });
+          copyBtn.disabled = false;
+          if (!res.ok) {
+            if (res.error?.code === 'PREVIEW_STALE') {
+              page.preview = null;
+              setNotice('warn', '恢复预览已过期', res.error.message);
+              void loadRestorePreview(page);
+            } else {
+              setNotice('error', '复制恢复正文失败', res.error?.message || '');
+            }
+            return;
+          }
+          page.copied = true;
+          setNotice('ok', '已复制恢复正文', '请粘贴给目标会话后，独立点击「确认本代已恢复」。');
+          renderWorkspace();
+        });
+
+        const confirmBtn = element('button', 'secondary-button', '确认本代已恢复');
+        confirmBtn.id = 'btn-confirm-restore';
+        confirmBtn.type = 'button';
+        let confirmReqId = nextRequestId('crst');
+        confirmBtn.addEventListener('click', async () => {
+          confirmBtn.disabled = true;
+          const res = await sendCollab('collab.confirmRestore', {
+            sessionId: pv.sessionId,
+            epoch: pv.epoch,
+            planDigest: pv.digest,
+            byteLength: pv.byteLength,
+            omittedCount: pv.omissions.length
+          }, { requestId: confirmReqId, expectedStateRevision: state.stateRevision });
+          confirmBtn.disabled = false;
+          if (!res.ok) {
+            if (res.error?.outcome !== 'unknown') confirmReqId = nextRequestId('crst');
+            setNotice('error', '确认恢复失败', res.error?.message || '');
+            return;
+          }
+          confirmReqId = nextRequestId('crst');
+          state.stateRevision = res.stateRevision;
+          setNotice('ok', '已确认代次 #' + pv.epoch + ' 恢复完成', '历史恢复记录已登记。');
+          popPage();
+        });
+        actions.append(copyBtn, confirmBtn);
+        textBody.append(actions);
+        if (page.copied) {
+          textBody.append(element('div', 'field-hint', '状态：已复制到剪贴板，等待用户独立确认恢复完成。'));
+        }
+        textSec.append(textBody);
+        collabMain.append(textSec);
+      }
+
+      if (pv.omissions && pv.omissions.length > 0) {
+        const omSec = section('未纳入的原因', pv.omissions.length + ' 项');
+        const list = element('div', 'row-list');
+        for (const item of pv.omissions) {
+          const row = element('div', 'static-row');
+          row.append(
+            element('div', 'row-title', item.ref + ' · ' + item.reason),
+            element('div', 'field-hint', item.message)
+          );
+          list.append(row);
+        }
+        omSec.append(list);
+        collabMain.append(omSec);
+      }
+    }
+
+    function renderHandoffToolPage(page, focusHeading) {
+      const src = page.sourceSession;
+      collabMain.append(pageHeader('跨工具接续 · 源自 ' + src.name, focusHeading));
+
+      const card = element('section', 'card');
+      const body = element('div', 'card-body');
+
+      // Step 1: Target first (M05-07.1)
+      const modeField = element('label', 'field');
+      modeField.append(element('span', 'field-label', '1. 选择接续目标方式'));
+      const modeSel = element('select', 'select-input');
+      modeSel.id = 'select-handoff-mode';
+      modeSel.setAttribute('aria-label', '选择接续目标方式');
+      for (const opt of [
+        { v: 'new', l: '新建独立目标身份（不继承源授权与回执）' },
+        { v: 'existing', l: '交接给已有会话（保留目标原有职责不覆盖）' }
+      ]) {
+        const node = element('option', undefined, opt.l);
+        node.value = opt.v;
+        if (page.targetMode === opt.v) node.selected = true;
+        modeSel.append(node);
+      }
+      modeSel.addEventListener('change', () => {
+        page.targetMode = modeSel.value;
+        page.preview = null;
+        renderWorkspace();
+      });
+      modeField.append(modeSel);
+      body.append(modeField);
+
+      if (page.targetMode === 'new') {
+        const agentField = element('label', 'field');
+        agentField.append(element('span', 'field-label', '目标 Agent 工具'));
+        const agentSel = element('select', 'select-input');
+        agentSel.id = 'select-handoff-agent';
+        for (const agent of AGENTS) {
+          const opt = element('option', undefined, agent);
+          opt.value = agent;
+          if (page.targetAgent === agent) opt.selected = true;
+          agentSel.append(opt);
+        }
+        agentSel.addEventListener('change', () => {
+          page.targetAgent = agentSel.value;
+          page.preview = null;
+          renderWorkspace();
+        });
+        agentField.append(agentSel);
+
+        const nameField = element('label', 'field');
+        nameField.append(element('span', 'field-label', '新目标会话名'));
+        const nameInput = element('input', 'text-input');
+        nameInput.id = 'input-handoff-name';
+        nameInput.maxLength = 36;
+        nameInput.value = page.targetName || '';
+        nameInput.addEventListener('input', () => { page.targetName = nameInput.value; page.preview = null; });
+        nameField.append(nameInput);
+
+        const roleField = element('label', 'field');
+        roleField.append(element('span', 'field-label', '新目标职责'));
+        const roleInput = element('input', 'text-input');
+        roleInput.id = 'input-handoff-role';
+        roleInput.maxLength = 28;
+        roleInput.value = page.targetRole || '';
+        roleInput.addEventListener('input', () => { page.targetRole = roleInput.value; page.preview = null; });
+        roleField.append(roleInput);
+
+        body.append(agentField, nameField, roleField);
+      } else {
+        const candidates = [];
+        for (const m of (state.activeGroup?.members || [])) {
+          if (m.sessionId !== src.id) candidates.push({ id: m.sessionId, label: m.name + ' · ' + m.agent + '（组内）', agent: m.agent });
+        }
+        for (const s of (state.independentSessions || [])) {
+          if (s.id !== src.id) candidates.push({ id: s.id, label: s.name + ' · ' + s.agent + '（独立）', agent: s.agent });
+        }
+        const targetField = element('label', 'field');
+        targetField.append(element('span', 'field-label', '选择已有目标会话'));
+        if (candidates.length === 0) {
+          targetField.append(element('div', 'field-hint', '当前没有其他可选会话，请切换为「新建独立目标身份」。'));
+        } else {
+          if (!page.targetSessionId || !candidates.some(c => c.id === page.targetSessionId)) {
+            page.targetSessionId = candidates[0].id;
+            page.targetAgent = candidates[0].agent;
+          }
+          const tSel = element('select', 'select-input');
+          tSel.id = 'select-handoff-existing';
+          for (const c of candidates) {
+            const opt = element('option', undefined, c.label);
+            opt.value = c.id;
+            if (page.targetSessionId === c.id) opt.selected = true;
+            tSel.append(opt);
+          }
+          tSel.addEventListener('change', () => {
+            page.targetSessionId = tSel.value;
+            const found = candidates.find(c => c.id === tSel.value);
+            if (found) page.targetAgent = found.agent;
+            page.preview = null;
+            renderWorkspace();
+          });
+          targetField.append(tSel);
+        }
+        body.append(targetField);
+      }
+
+      // Step 2: Explicit inclusion toggles (private workNote OFF by default per M05-07.1)
+      const optField = element('div', 'field');
+      optField.append(element('span', 'field-label', '2. 勾选移交内容（私有笔记默认不选，禁止复制他人规则）'));
+      const grid = element('div', 'check-grid');
+      for (const item of [
+        { key: 'includeRole', label: '职责说明' },
+        { key: 'includeBlockers', label: '未关闭阻塞' },
+        { key: 'includeAgreements', label: '已知有效约定' },
+        { key: 'includeWorkNote', label: '源私有工作笔记（默认关）' }
+      ]) {
+        const lbl = element('label', 'check-item');
+        const box = element('input');
+        box.type = 'checkbox';
+        box.checked = Boolean(page[item.key]);
+        box.addEventListener('change', () => {
+          page[item.key] = box.checked;
+          page.preview = null;
+          renderWorkspace();
+        });
+        lbl.append(box, element('span', undefined, item.label));
+        grid.append(lbl);
+      }
+      optField.append(grid);
+      body.append(optField);
+
+      const genBtn = element('button', 'primary-button full', '生成受限接续预览');
+      genBtn.id = 'btn-gen-handoff';
+      genBtn.type = 'button';
+      genBtn.addEventListener('click', async () => {
+        genBtn.disabled = true;
+        const res = await sendCollab('collab.handoffPreview', {
+          sourceSessionId: src.id,
+          targetMode: page.targetMode,
+          ...(page.targetMode === 'existing' && page.targetSessionId ? { targetSessionId: page.targetSessionId } : {}),
+          targetAgent: page.targetAgent || AGENTS[0],
+          ...(page.targetMode === 'new' ? { targetName: page.targetName, targetRole: page.targetRole } : {}),
+          includeRole: page.includeRole,
+          includeBlockers: page.includeBlockers,
+          includeAgreements: page.includeAgreements,
+          includeWorkNote: page.includeWorkNote
+        });
+        genBtn.disabled = false;
+        if (!res.ok) {
+          setNotice('error', '生成接续预览失败', res.error?.message || '');
+          return;
+        }
+        state.stateRevision = res.stateRevision;
+        page.preview = res.data;
+        renderWorkspace();
+      });
+      body.append(genBtn, element('div', 'field-hint', '预览不会自动启动外部工具，取消后原会话与审批状态保持不变。'));
+      card.append(body);
+      collabMain.append(card);
+
+      if (page.preview) {
+        const pv = page.preview;
+        const pSec = section('受限接续预览 · 目标 ' + pv.targetName + ' (' + pv.targetAgent + ')', pv.byteLength + ' B');
+        const pBody = element('div', 'card-body');
+        pBody.append(
+          element('div', 'field-hint', '目标职责：' + pv.targetRole + ' · 指纹 ' + pv.digest.slice(0, 16)),
+          element('pre', 'pre-box', pv.text)
+        );
+        const btnRow = element('div', 'btn-row');
+        const execBtn = element('button', 'primary-button', page.targetMode === 'new' ? '创建独立目标并复制' : '确认接续并复制');
+        execBtn.id = 'btn-exec-handoff';
+        execBtn.type = 'button';
+        let execReqId = nextRequestId('hnd');
+        execBtn.addEventListener('click', async () => {
+          execBtn.disabled = true;
+          const res = await sendCollab('collab.executeHandoff', {
+            previewId: pv.previewId
+          }, { requestId: execReqId });
+          execBtn.disabled = false;
+          if (!res.ok) {
+            if (res.error?.outcome !== 'unknown') execReqId = nextRequestId('hnd');
+            if (res.error?.code === 'PREVIEW_STALE') {
+              page.preview = null;
+              setNotice('warn', '接续预览已失效', res.error.message);
+              renderWorkspace();
+            } else {
+              setNotice('error', '接续执行失败', res.error?.message || '');
+            }
+            return;
+          }
+          execReqId = nextRequestId('hnd');
+          state.stateRevision = res.stateRevision;
+          state.stack = [];
+          setNotice('ok', res.data.createdNewSession ? '已创建独立目标会话并复制接续包' : '已复制跨工具接续包', res.data.targetName + ' (' + res.data.targetAgent + ')');
+          await refreshCollaboration();
+        });
+        const cancelBtn = element('button', 'secondary-button', '取消');
+        cancelBtn.type = 'button';
+        cancelBtn.addEventListener('click', () => popPage());
+        btnRow.append(execBtn, cancelBtn);
+        pBody.append(btnRow);
+        pSec.append(pBody);
+        collabMain.append(pSec);
+      }
+    }
+`;

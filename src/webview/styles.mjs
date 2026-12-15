@@ -128,6 +128,21 @@ export const WEBVIEW_STYLES = `
       padding: 7px 10px;
       border-bottom: 1px solid var(--vscode-widget-border);
     }
+    .section-header.collapsed { border-bottom: 0; }
+    .section-header-right { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+    .collapse-toggle {
+      min-height: 20px;
+      padding: 1px 6px;
+      border: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border));
+      border-radius: 4px;
+      background: transparent;
+      color: var(--vscode-descriptionForeground);
+      font-size: 10px;
+      line-height: 1.3;
+      cursor: pointer;
+    }
+    .collapse-toggle:hover { background: var(--vscode-toolbar-hoverBackground); color: var(--vscode-foreground); }
+    .collapse-toggle:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
     .section-title { font-size: 12px; font-weight: 600; }
     .section-note { color: var(--vscode-descriptionForeground); font-size: 10px; }
     .row-list { display: grid; }

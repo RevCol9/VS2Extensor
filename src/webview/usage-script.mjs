@@ -200,6 +200,33 @@ export const USAGE_CLIENT_SCRIPT = `
       return { node };
     }
 
+    function collapsibleTableSection(key, title, noteText, headers, rows) {
+      const collapsed = Boolean(collapsedSections[key]);
+      const sec = element('section', 'section');
+      const header = element('header', 'section-header' + (collapsed ? ' collapsed' : ''));
+      header.append(element('div', 'section-title', title));
+      const right = element('div', 'section-header-right');
+      const toggleBtn = element('button', 'collapse-toggle', collapsed ? '展开 ▸' : '收起 ▾');
+      toggleBtn.id = 'btn-toggle-' + key;
+      toggleBtn.type = 'button';
+      toggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      toggleBtn.setAttribute('aria-label', (collapsed ? '展开' : '收起') + title);
+      toggleBtn.addEventListener('click', () => {
+        collapsedSections[key] = !collapsedSections[key];
+        persistUiState();
+        if (lastGoodPayload && lastGoodPayload.ok) {
+          renderData(lastGoodPayload, lastPayload && !lastPayload.ok ? lastPayload : null);
+        }
+      });
+      right.append(toggleBtn, element('div', 'section-note', noteText));
+      header.append(right);
+      sec.append(header);
+      if (!collapsed) {
+        sec.append(table(headers, rows));
+      }
+      return sec;
+    }
+
     function renderData(payload, staleFailure) {
       const rangeData = selectActiveRangeData(payload.data);
       renderScope(payload, rangeData);
@@ -309,15 +336,19 @@ export const USAGE_CLIENT_SCRIPT = `
       nodes.push(grid, trendCard, lowerSplit);
       content.replaceChildren(...nodes);
 
-      const modelSection = section('模型分布', rangeData.models.length + ' 个模型');
-      modelSection.append(table(
+      const modelSection = collapsibleTableSection(
+        'models',
+        '模型分布',
+        rangeData.models.length + ' 个模型',
         [{ label: '模型' }, { label: '请求', numeric: true }, { label: 'Token', numeric: true }],
         rangeData.models.slice(0, 8).map(model => [model.model, compactNumber(model.requests), compactNumber(model.tokens)])
-      ));
+      );
       content.append(modelSection);
 
-      const recentSection = section('最近请求', rangeData.recent.length + ' 条');
-      recentSection.append(table(
+      const recentSection = collapsibleTableSection(
+        'recent',
+        '最近请求',
+        rangeData.recent.length + ' 条',
         [{ label: '时间' }, { label: '模型' }, { label: '来源' }, { label: 'Token', numeric: true }, { label: '状态' }],
         rangeData.recent.map(item => [
           formatTime(item.timestampMs),
@@ -326,7 +357,7 @@ export const USAGE_CLIENT_SCRIPT = `
           compactNumber(item.tokens),
           statusNode(item.status)
         ])
-      ));
+      );
       content.append(recentSection);
 
       footer.textContent = '已启用 ' + payload.providers.length + ' 个数据源 · 扫描耗时 ' + payload.durationMs + ' ms' +

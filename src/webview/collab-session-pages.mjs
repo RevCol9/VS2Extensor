@@ -269,7 +269,13 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         return;
       }
       state.stateRevision = res.stateRevision;
-      pushPage({ kind: 'sessionDetail', detail: res.data.detail, inbox: res.data.inbox, confirmLeave: false }, triggerEl);
+      pushPage({
+        kind: 'sessionDetail',
+        detail: res.data.detail,
+        inbox: res.data.inbox,
+        contextState: res.data.contextState,
+        confirmLeave: false
+      }, triggerEl);
     }
 
     function renderSessionDetailPage(page, focusHeading) {
@@ -407,6 +413,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         if (reloaded.ok) {
           page.detail = reloaded.data.detail;
           page.inbox = reloaded.data.inbox;
+          page.contextState = reloaded.data.contextState;
         }
         await refreshCollaboration({ skipRevisions: true });
       });
@@ -416,6 +423,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       collabMain.append(card);
 
       renderSessionMembershipCard(page, session, membership);
+      renderSessionContextCard(page, session, membership);
       renderSessionInboxCard(session, membership, page.inbox);
     }
 

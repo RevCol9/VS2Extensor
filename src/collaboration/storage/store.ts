@@ -15,6 +15,7 @@ import {
   type CommandStep,
   type StoreContext
 } from './store-helpers';
+import * as contextStore from './store-context';
 import * as members from './store-members';
 import * as revisions from './store-revisions';
 import type {
@@ -23,8 +24,10 @@ import type {
   GroupRecord,
   InboxPage,
   MemberSummary,
+  RestoreBundle,
   RevisionDetail,
   RevisionSummary,
+  SessionContextState,
   SessionDetail,
   SessionRecord,
   SessionSummary,
@@ -50,6 +53,11 @@ export type {
   PublishRevisionInput,
   RevisionCommandInput
 } from './store-revisions';
+export type {
+  RecordCompactionEventInput,
+  RecordRestoreResultInput,
+  SaveSessionBlockersInput
+} from './store-context';
 
 export type SqliteLoader = () => Promise<typeof import('node:sqlite')>;
 
@@ -289,6 +297,26 @@ export class CollaborationStore {
     seqs: readonly number[]
   ): StorageResult<DeliverableBatch> {
     return revisions.getDeliverableRevisions(this.ctx, groupId, membershipId, seqs);
+  }
+
+  getSessionContextState(sessionId: string): StorageResult<SessionContextState> {
+    return contextStore.getSessionContextState(this.ctx, sessionId);
+  }
+
+  getRestoreBundle(sessionId: string): StorageResult<RestoreBundle> {
+    return contextStore.getRestoreBundle(this.ctx, sessionId);
+  }
+
+  recordCompactionEvent(input: contextStore.RecordCompactionEventInput): StorageResult<string> {
+    return contextStore.recordCompactionEvent(this.ctx, input);
+  }
+
+  saveSessionBlockers(input: contextStore.SaveSessionBlockersInput): StorageResult<string> {
+    return contextStore.saveSessionBlockers(this.ctx, input);
+  }
+
+  recordRestoreResult(input: contextStore.RecordRestoreResultInput): StorageResult<string> {
+    return contextStore.recordRestoreResult(this.ctx, input);
   }
 
   private executeCommand(

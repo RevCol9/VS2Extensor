@@ -343,6 +343,162 @@ function decodePayload(
       }
       return { ok: true, request: { ...envelope, type: 'collab.copy', payload: { previewId: payload.previewId } } };
 
+    case 'collab.saveBlockers': {
+      if (!hasOnlyKeys(payload, ['sessionId', 'blockers']) ||
+        !isOpaqueId(payload.sessionId) || !Array.isArray(payload.blockers) || payload.blockers.length > 12) {
+        return invalid(requestId, viewId, 'Invalid open blockers payload.');
+      }
+      const blockers = [];
+      for (const item of payload.blockers) {
+        if (!isRecord(item) ||
+          !hasOnlyKeys(item, ['id', 'text', 'createdEpoch', 'lastTouchedEpoch', 'status']) ||
+          !requiredString(item.id, 48) || !requiredString(item.text, 200) ||
+          !Number.isSafeInteger(item.createdEpoch) || (item.createdEpoch as number) < 0 ||
+          !Number.isSafeInteger(item.lastTouchedEpoch) || (item.lastTouchedEpoch as number) < 0 ||
+          (item.status !== 'open' && item.status !== 'closed')) {
+          return invalid(requestId, viewId, 'Invalid open blocker item.');
+        }
+        blockers.push({
+          id: item.id,
+          text: item.text,
+          createdEpoch: item.createdEpoch as number,
+          lastTouchedEpoch: item.lastTouchedEpoch as number,
+          status: item.status as 'open' | 'closed'
+        });
+      }
+      return { ok: true, request: { ...envelope, type: 'collab.saveBlockers', payload: { sessionId: payload.sessionId, blockers } } };
+    }
+
+    case 'collab.recordCompaction':
+      if (!hasOnlyKeys(payload, ['sessionId', 'eventId', 'correlationKey', 'source', 'outcome']) ||
+        !isOpaqueId(payload.sessionId) || !requiredString(payload.eventId, 128) ||
+        !optionalString(payload.correlationKey, 128) || !requiredString(payload.source, 64) ||
+        (payload.outcome !== 'completed' && payload.outcome !== 'cancelled' && payload.outcome !== 'unknown')) {
+        return invalid(requestId, viewId, 'Invalid compaction event payload.');
+      }
+      return {
+        ok: true,
+        request: {
+          ...envelope,
+          type: 'collab.recordCompaction',
+          payload: {
+            sessionId: payload.sessionId,
+            eventId: payload.eventId,
+            ...(payload.correlationKey === undefined ? {} : { correlationKey: payload.correlationKey }),
+            source: payload.source,
+            outcome: payload.outcome
+          }
+        }
+      };
+
+    case 'collab.restorePreview': {
+      const budgetTokens = payload.budgetTokens;
+      const maxUtf8Bytes = payload.maxUtf8Bytes;
+      const validBudget = budgetTokens === undefined ||
+        (Number.isSafeInteger(budgetTokens) && (budgetTokens as number) > 0 && (budgetTokens as number) <= 200_000);
+      const validBytes = maxUtf8Bytes === undefined ||
+        (Number.isSafeInteger(maxUtf8Bytes) && (maxUtf8Bytes as number) > 0 && (maxUtf8Bytes as number) <= 512_000);
+      const taskReq = payload.taskRequiredSeqs === undefined
+        ? undefined
+        : (Array.isArray(payload.taskRequiredSeqs) && payload.taskRequiredSeqs.every(v => typeof v === 'number')
+          ? normalizeSequences(payload.taskRequiredSeqs) : null);
+      const allowedNew = payload.allowedNewSeqs === undefined
+        ? undefined
+        : (Array.isArray(payload.allowedNewSeqs) && payload.allowedNewSeqs.every(v => typeof v === 'number')
+          ? normalizeSequences(payload.allowedNewSeqs) : null);
+      if (!hasOnlyKeys(payload, ['sessionId', 'budgetTokens', 'maxUtf8Bytes', 'taskRequiredSeqs', 'allowedNewSeqs']) ||
+        !isOpaqueId(payload.sessionId) || !validBudget || !validBytes || taskReq === null || allowedNew === null) {
+        return invalid(requestId, viewId, 'Invalid restore preview request.');
+      }
+      return {
+        ok: true,
+        request: {
+          ...envelope,
+          type: 'collab.restorePreview',
+          payload: {
+            sessionId: payload.sessionId,
+            ...(budgetTokens === undefined ? {} : { budgetTokens: budgetTokens as number }),
+            ...(maxUtf8Bytes === undefined ? {} : { maxUtf8Bytes: maxUtf8Bytes as number }),
+            ...(taskReq === undefined ? {} : { taskRequiredSeqs: taskReq }),
+            ...(allowedNew === undefined ? {} : { allowedNewSeqs: allowedNew })
+          }
+        }
+      };
+    }
+
+    case 'collab.copyRestore':
+    case 'collab.executeHandoff':
+      if (!hasOnlyKeys(payload, ['previewId']) || !isOpaqueId(payload.previewId)) {
+        return invalid(requestId, viewId, 'Invalid preview identifier.');
+      }
+      return { ok: true, request: { ...envelope, type, payload: { previewId: payload.previewId } } };
+
+    case 'collab.confirmRestore':
+      if (!hasOnlyKeys(payload, ['sessionId', 'epoch', 'planDigest', 'byteLength', 'omittedCount']) ||
+        !isOpaqueId(payload.sessionId) ||
+        !Number.isSafeInteger(payload.epoch) || (payload.epoch as number) < 0 ||
+        !requiredString(payload.planDigest, 128) ||
+        !Number.isSafeInteger(payload.byteLength) || (payload.byteLength as number) < 0 ||
+        !Number.isSafeInteger(payload.omittedCount) || (payload.omittedCount as number) < 0) {
+        return invalid(requestId, viewId, 'Invalid restore confirmation payload.');
+      }
+      return {
+        ok: true,
+        request: {
+          ...envelope,
+          type: 'collab.confirmRestore',
+          payload: {
+            sessionId: payload.sessionId,
+            epoch: payload.epoch as number,
+            planDigest: payload.planDigest,
+            byteLength: payload.byteLength as number,
+            omittedCount: payload.omittedCount as number
+          }
+        }
+      };
+
+    case 'collab.handoffPreview': {
+      const budgetTokens = payload.budgetTokens;
+      const validBudget = budgetTokens === undefined ||
+        (Number.isSafeInteger(budgetTokens) && (budgetTokens as number) > 0 && (budgetTokens as number) <= 200_000);
+      const validBool = (v: unknown): v is boolean | undefined => v === undefined || typeof v === 'boolean';
+      if (!hasOnlyKeys(payload, [
+        'sourceSessionId', 'targetMode', 'targetSessionId', 'targetAgent',
+        'targetName', 'targetRole', 'includeRole', 'includeBlockers',
+        'includeAgreements', 'includeWorkNote', 'budgetTokens'
+      ]) || !isOpaqueId(payload.sourceSessionId) ||
+        (payload.targetMode !== 'new' && payload.targetMode !== 'existing') ||
+        !optionalOpaqueId(payload.targetSessionId) ||
+        !requiredString(payload.targetAgent, limits.agent * 2) ||
+        !optionalString(payload.targetName, limits.session * 2) ||
+        !optionalString(payload.targetRole, limits.role * 2) ||
+        !validBool(payload.includeRole) || !validBool(payload.includeBlockers) ||
+        !validBool(payload.includeAgreements) || !validBool(payload.includeWorkNote) ||
+        !validBudget) {
+        return invalid(requestId, viewId, 'Invalid cross-tool handoff preview request.');
+      }
+      return {
+        ok: true,
+        request: {
+          ...envelope,
+          type: 'collab.handoffPreview',
+          payload: {
+            sourceSessionId: payload.sourceSessionId,
+            targetMode: payload.targetMode,
+            ...(payload.targetSessionId === undefined ? {} : { targetSessionId: payload.targetSessionId }),
+            targetAgent: payload.targetAgent,
+            ...(payload.targetName === undefined ? {} : { targetName: payload.targetName }),
+            ...(payload.targetRole === undefined ? {} : { targetRole: payload.targetRole }),
+            ...(payload.includeRole === undefined ? {} : { includeRole: payload.includeRole }),
+            ...(payload.includeBlockers === undefined ? {} : { includeBlockers: payload.includeBlockers }),
+            ...(payload.includeAgreements === undefined ? {} : { includeAgreements: payload.includeAgreements }),
+            ...(payload.includeWorkNote === undefined ? {} : { includeWorkNote: payload.includeWorkNote }),
+            ...(budgetTokens === undefined ? {} : { budgetTokens: budgetTokens as number })
+          }
+        }
+      };
+    }
+
     default:
       return invalid(requestId, viewId, 'Unsupported collaboration request type.');
   }

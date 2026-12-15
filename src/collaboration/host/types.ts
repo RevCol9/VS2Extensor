@@ -1,14 +1,22 @@
+import type {
+  BudgetEstimationMethod,
+  ContextOmission,
+  InvalidationWarning
+} from '../context/types';
 import type { ReceiveMode, Risk } from '../domain/types';
 import type { NameCursor } from '../storage/validation';
 import type {
+  CompactionOutcome,
   GroupOverviewPage,
   GroupRecord,
   InboxPage,
   MemberSummary,
   RevisionDetail,
   RevisionSummary,
+  SessionContextState,
   SessionDetail,
-  SessionSummary
+  SessionSummary,
+  StoredOpenBlocker
 } from '../storage/types';
 
 export const COLLAB_PROTOCOL_VERSION = 1;
@@ -100,6 +108,64 @@ export interface CollabConfirmReceiptData {
 export interface CollabSessionDetailData {
   detail: SessionDetail;
   inbox?: InboxPage;
+  contextState?: SessionContextState;
+}
+
+export interface CollabRestorePreviewData {
+  previewId: string;
+  sessionId: string;
+  sessionName: string;
+  role: string;
+  agent: string;
+  groupId?: string;
+  groupName?: string;
+  epoch: number;
+  needsRestore: boolean;
+  stateRevision: number;
+  status: 'ready' | 'CONTEXT_REQUIRED_OVERFLOW';
+  text: string;
+  digest: string;
+  byteLength: number;
+  requiredBytes: number;
+  estimatedTokens: number;
+  requiredTokens: number;
+  effectiveTokenBudget?: number;
+  effectiveByteBudget?: number;
+  estimationMethod: BudgetEstimationMethod;
+  redactions: number;
+  includedSeqs: number[];
+  includedRestoreSeqs: number[];
+  includedNewSeqs: number[];
+  blockedSeqs: number[];
+  warnings: InvalidationWarning[];
+  omissions: ContextOmission[];
+  reviewRequired: boolean;
+  assemblyDurationMs: number;
+  expiresAtMs: number;
+}
+
+export interface CollabHandoffPreviewData {
+  previewId: string;
+  sourceSessionId: string;
+  sourceSessionName: string;
+  targetMode: 'new' | 'existing';
+  targetSessionId?: string;
+  targetAgent: string;
+  targetName: string;
+  targetRole: string;
+  status: 'ready' | 'CONTEXT_REQUIRED_OVERFLOW';
+  text: string;
+  digest: string;
+  byteLength: number;
+  estimatedTokens: number;
+  estimationMethod: BudgetEstimationMethod;
+  redactions: number;
+  includedSeqs: number[];
+  warnings: InvalidationWarning[];
+  omissions: ContextOmission[];
+  reviewRequired: boolean;
+  stateRevision: number;
+  expiresAtMs: number;
 }
 
 export interface CollabEnvelopeBase {
@@ -215,6 +281,64 @@ export type CollabRequest =
   | (CollabEnvelopeBase & {
     type: 'collab.confirmReceipt';
     payload: { groupId: string; membershipId: string; seqs: number[] };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.saveBlockers';
+    payload: { sessionId: string; blockers: StoredOpenBlocker[] };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.recordCompaction';
+    payload: {
+      sessionId: string;
+      eventId: string;
+      correlationKey?: string;
+      source: string;
+      outcome: CompactionOutcome;
+    };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.restorePreview';
+    payload: {
+      sessionId: string;
+      budgetTokens?: number;
+      maxUtf8Bytes?: number;
+      taskRequiredSeqs?: number[];
+      allowedNewSeqs?: number[];
+    };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.copyRestore';
+    payload: { previewId: string };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.confirmRestore';
+    payload: {
+      sessionId: string;
+      epoch: number;
+      planDigest: string;
+      byteLength: number;
+      omittedCount: number;
+    };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.handoffPreview';
+    payload: {
+      sourceSessionId: string;
+      targetMode: 'new' | 'existing';
+      targetSessionId?: string;
+      targetAgent: string;
+      targetName?: string;
+      targetRole?: string;
+      includeRole?: boolean;
+      includeBlockers?: boolean;
+      includeAgreements?: boolean;
+      includeWorkNote?: boolean;
+      budgetTokens?: number;
+    };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.executeHandoff';
+    payload: { previewId: string };
   });
 
 export type CollabResponseData =
@@ -223,6 +347,11 @@ export type CollabResponseData =
   | CollabPreviewData
   | CollabCopyData
   | CollabConfirmReceiptData
+  | CollabRestorePreviewData
+  | CollabHandoffPreviewData
+  | { copied: true; previewId: string; sessionId: string; epoch: number; digest: string }
+  | { copied: true; createdNewSession: boolean; targetSessionId?: string; targetAgent: string; targetName: string; digest: string }
+  | { sessionId: string; epoch: number; outcome?: CompactionOutcome; confirmed?: boolean }
   | { revisions: RevisionSummary[]; nextCursor?: number }
   | { revision: RevisionDetail }
   | { groupId: string }
