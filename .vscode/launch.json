@@ -12,6 +12,7 @@
       ],
       "env": {
         "ANTIGRAVITY_APP_DATA_DIR": "${workspaceFolder}/.vscode-test/providers/antigravity",
+        "ANTIGRAVITY_CLI_DATA_DIR": "${workspaceFolder}/.vscode-test/providers/antigravity-cli",
         "CODEX_HOME": "${workspaceFolder}/.vscode-test/providers/codex",
         "CLAUDE_CONFIG_DIR": "${workspaceFolder}/.vscode-test/providers/claude"
       },

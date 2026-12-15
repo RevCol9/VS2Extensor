@@ -48,8 +48,6 @@ class UsageViewProvider implements vscode.Disposable {
     this.scanWorker = new ScanWorkerClient(
       vscode.Uri.joinPath(context.extensionUri, 'dist', 'scan-worker.cjs').fsPath
     );
-    this.configureRefreshTimer();
-    this.configureWatchers();
   }
 
   dispose(): void {
@@ -67,11 +65,6 @@ class UsageViewProvider implements vscode.Disposable {
     this.invalidate();
     this.view = view;
     this.webviewReady = false;
-    view.webview.options = {
-      enableScripts: true,
-      localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')]
-    };
-
     this.viewDisposables = [
       view.webview.onDidReceiveMessage((message: WebviewMessage) => {
         if (message?.type === 'ready') {
@@ -89,8 +82,13 @@ class UsageViewProvider implements vscode.Disposable {
         }
       }),
       view.onDidChangeVisibility(() => {
-        if (view.visible) this.refreshIfReady();
-        else this.invalidate();
+        if (view.visible) {
+          this.refreshIfReady();
+        } else {
+          // VS Code discards the hidden document. Its ready flag cannot be reused.
+          this.webviewReady = false;
+          this.invalidate();
+        }
       }),
       view.onDidDispose(() => {
         if (this.view === view) {
@@ -100,7 +98,14 @@ class UsageViewProvider implements vscode.Disposable {
         }
       })
     ];
-    view.webview.html = getWebviewHtml(randomBytes(16).toString('base64'));
+    const html = getWebviewHtml(randomBytes(16).toString('base64'));
+    view.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')]
+    };
+    view.webview.html = html;
+    this.configureRefreshTimer();
+    this.configureWatchers();
   }
 
   private invalidate(): void {
@@ -114,7 +119,7 @@ class UsageViewProvider implements vscode.Disposable {
   }
 
   private config(): vscode.WorkspaceConfiguration {
-    return vscode.workspace.getConfiguration('extensor');
+    return vscode.workspace.getConfiguration('extensor', null);
   }
 
   private async setScope(scope: UsageScopeMode): Promise<void> {
@@ -250,8 +255,10 @@ class UsageViewProvider implements vscode.Disposable {
   }
 
   reloadConfiguration(): void {
-    this.configureRefreshTimer();
-    this.configureWatchers();
+    if (this.view) {
+      this.configureRefreshTimer();
+      this.configureWatchers();
+    }
     this.workspaceChanged();
   }
 }

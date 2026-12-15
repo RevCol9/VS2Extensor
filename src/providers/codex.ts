@@ -5,6 +5,7 @@ import {
   asRecord,
   asText,
   nonNegativeNumber,
+  parseTimestampMs,
   type UsageRecord
 } from '../model/usage';
 import type {
@@ -74,7 +75,7 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
     if (!event || !payload) continue;
 
     if (event.type === 'session_meta') {
-      sessionId = asText(payload.id) || sessionId;
+      sessionId = asText(payload.id) || asText(payload.session_id) || sessionId;
       currentTurn = '';
       current = {
         projectPath: asText(payload.cwd),
@@ -121,10 +122,10 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
     const key = !explicit && total ? `total:${turn}:${total}` : id;
     if (explicit) explicitTurns.add(turn);
     const { projectPath, gitBranch, model } = turns.get(turn) ?? current;
-    const timestampMs = Date.parse(asText(event.timestamp));
+    const timestampMs = parseTimestampMs(event.timestamp);
     const record: UsageRecord = {
       id, agent: 'codex', sessionId: session,
-      timestampMs: Number.isFinite(timestampMs) ? timestampMs : 0,
+      timestampMs,
       model: asText(payload.model) || model || 'Unknown model',
       projectName: projectName(projectPath),
       ...(projectPath ? { projectPath } : {}),

@@ -1,10 +1,10 @@
-import { lstat, readFile, readdir, stat } from 'node:fs/promises';
+import { lstat, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomicWriteFile, safeCacheDirectory } from '../../vendor/agy-core/atomic-fs.mjs';
 import type { ProviderPayload } from './types';
 import type { UsageRecord } from '../model/usage';
 
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 
 export interface CachedFileRecords {
   mtimeMs: number;
@@ -110,7 +110,9 @@ export async function scanSessionFiles(
         if (entry.isDirectory()) {
           await visit(path);
         } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-          const { mtimeMs, size } = await stat(path);
+          const info = await lstat(path);
+          if (!info.isFile()) continue;
+          const { mtimeMs, size } = info;
           let file = cached.entries.get(path);
           if (!file || file.mtimeMs !== mtimeMs || file.size !== size) {
             file = { mtimeMs, size, records: await parse(path) };

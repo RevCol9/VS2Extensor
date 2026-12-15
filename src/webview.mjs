@@ -434,6 +434,9 @@ export function getWebviewHtml(nonce) {
     }
 
     function renderUnavailable(payload) {
+      scopeMeta.textContent = '';
+      scopeMeta.title = '';
+      footer.title = '';
       const root = section('Usage data unavailable');
       const empty = element('div', 'empty');
       empty.append(element('h2', 'empty-title', payload.code === 'DATA_DIRECTORY_NOT_FOUND' ? 'Antigravity data not found' : 'Scan failed'));

@@ -39,8 +39,12 @@ function host(t) {
     },
     workspace: {
       onDidChangeConfiguration: listen('config'), onDidChangeWorkspaceFolders: listen('folders'),
-      getConfiguration: () => ({ get: (/** @type {string} */ key, /** @type {unknown} */ fallback) =>
-        key === 'usageScope' ? 'all' : fallback }),
+      getConfiguration: (/** @type {string} */ section, /** @type {unknown} */ resource) => {
+        assert.equal(section, 'extensor');
+        assert.equal(resource, null);
+        return { get: (/** @type {string} */ key, /** @type {unknown} */ fallback) =>
+          key === 'usageScope' ? 'all' : fallback };
+      },
       createFileSystemWatcher: () => ({
         ...disposable, onDidChange: listen('change'), onDidCreate() {}, onDidDelete() {}
       })
@@ -114,6 +118,22 @@ test('R1 coalesces reveal, file bursts and forced refresh while discarding old s
   callbacks.visible();
   t.mock.timers.tick(310_000);
   assert.equal(scans.length, 3);
+});
+
+test('a reopened sidebar waits for its own ready message before scanning', async t => {
+  const { callbacks, view, scans, snapshots } = host(t);
+  callbacks.finish();
+  await setImmediate();
+  view.visible = false;
+  callbacks.visible();
+  view.visible = true;
+  await callbacks['extensor.openDashboard']();
+  assert.deepEqual(scans, ['all']);
+  callbacks.message({ type: 'ready' });
+  callbacks.finish();
+  await setImmediate();
+  assert.deepEqual(scans, ['all', 'all']);
+  assert.deepEqual(snapshots, ['all', 'all']);
 });
 
 test('R1 suppresses late results for both the sidebar and status bar', async t => {

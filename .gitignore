@@ -9,3 +9,9 @@ Thumbs.db
 .vscode-test/
 docs/
 HANDOFF.md
+.env
+.env.*
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal

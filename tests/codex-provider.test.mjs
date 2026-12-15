@@ -177,7 +177,7 @@ test('prefers explicit token usage records and splits cached input', async () =>
     const cachePath = join(root, 'plugin_data', 'extensor', 'codex-usage-cache.json');
     await access(cachePath);
     const cache = JSON.parse(await readFile(cachePath, 'utf8'));
-    assert.equal(cache.version, 2);
+    assert.equal(cache.version, 3);
     assert.doesNotMatch(JSON.stringify(cache), /stream failed/);
 
     const secondResult = await provider.scan({ ...context, force: false });
@@ -292,6 +292,51 @@ test('R1 rebuilds legacy caches instead of replaying sensitive records', async t
   if (!result.ok) assert.fail(result.error);
   assert.equal(result.records[0].inputTokens, 10);
   assert.doesNotMatch(await readFile(path, 'utf8'), /sensitive message/);
+});
+
+test('reads session_meta.session_id and numeric Unix timestamps', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-codex-meta-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  await writeSession(root, '2026/12/15/rollout-abc.jsonl', [
+    {
+      timestamp: 1797292800,
+      type: 'session_meta',
+      payload: {
+        session_id: 'codex-session-7',
+        cwd: 'D:\\NIII\\extensor'
+      }
+    },
+    {
+      timestamp: 1797292801,
+      type: 'token_usage_record',
+      payload: {
+        turn_id: 'turn-1',
+        response_id: 'resp-sec',
+        model: 'gpt-5-codex',
+        usage: { input_tokens: 15, output_tokens: 5 }
+      }
+    },
+    {
+      timestamp: 1797292802500,
+      type: 'token_usage_record',
+      payload: {
+        turn_id: 'turn-1',
+        response_id: 'resp-ms',
+        model: 'gpt-5-codex',
+        usage: { input_tokens: 20, output_tokens: 10 }
+      }
+    }
+  ]);
+
+  const result = await new CodexProvider({ dataDirectory: root }).scan(context);
+  if (!result.ok) assert.fail(result.error);
+  assert.equal(result.records.length, 2);
+  assert.equal(result.records[0].sessionId, 'codex-session-7');
+  assert.equal(result.records[0].id, 'codex-session-7:resp-sec');
+  assert.equal(result.records[0].timestampMs, 1797292801000);
+  assert.equal(result.records[1].sessionId, 'codex-session-7');
+  assert.equal(result.records[1].timestampMs, 1797292802500);
 });
 
 test('returns an empty result when the Codex sessions directory is missing', async () => {

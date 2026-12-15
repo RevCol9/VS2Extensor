@@ -1,0 +1,180 @@
+const assert = require('node:assert/strict');
+const { existsSync, readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+
+// Only attach to the workbench launched for this freshly-created profile.
+exports.exercise = async (puppeteer, root, child) => {
+  const signal = name => writeFileSync(join(root, name), '');
+  const file = name => readFileSync(join(root, name), 'utf8');
+  const scans = () => existsSync(join(root, 'scans.log')) ? file('scans.log').split('\n').length - 1 : 0;
+  async function wait(label, probe, timeout = 12000) {
+    const end = performance.now() + timeout;
+    while (performance.now() < end) {
+      if (existsSync(join(root, 'error.txt'))) throw new Error(file('error.txt'));
+      if (child.exitCode !== null) throw new Error('Host exited while waiting for ' + label);
+      const value = await probe();
+      if (value) return value;
+      await delay(20);
+    }
+    throw new Error('Timed out waiting for ' + label);
+  }
+
+  const portFile = join('user', 'DevToolsActivePort');
+  await wait('isolated renderer', () => existsSync(join(root, portFile)));
+  const [port, uri] = file(portFile).trim().split(/\r?\n/);
+  assert.match(port, /^\d+$/);
+  assert.match(uri, /^\/devtools\/browser\/[a-f0-9-]+$/i);
+  const browser = await puppeteer.connect({
+    browserWSEndpoint: 'ws://127.0.0.1:' + port + uri, defaultViewport: null
+  });
+  const errors = [];
+  let page, frame;
+  const elapsed = start => Math.round(performance.now() - start);
+  const status = () => page.$eval('[id="revcol.extensor"]', e => e.ariaLabel);
+  async function open(selector) {
+    const start = performance.now();
+    await page.click(selector);
+    frame = await wait('visible Extensor Webview', async () => {
+      for (const candidate of page.frames()) {
+        if (!candidate.url().startsWith('vscode-webview:')) continue;
+        try {
+          if (await candidate.evaluate(() => document.visibilityState === 'visible' &&
+            !!document.querySelector('#settings')?.getBoundingClientRect().width)) return candidate;
+        } catch { /* A previous document may be unloading. */ }
+      }
+    });
+    return elapsed(start);
+  }
+  async function totals(scope, requests, tokens) {
+    await wait(scope + ' ' + requests + '/' + tokens, async () => {
+      const view = await frame.evaluate(() => ({
+        scope: document.querySelector('[aria-pressed="true"]')?.dataset.scope,
+        metrics: Array.from(document.querySelectorAll('.metric-value'), e => e.textContent),
+        loading: document.querySelector('#refresh').disabled
+      }));
+      if (view.loading || view.scope !== scope || view.metrics[0] !== String(requests) ||
+        view.metrics[1] !== String(tokens)) return false;
+      const label = await status();
+      return label.includes(requests + ' req / ' + tokens + ' tok') && label.includes('Extensor (' + scope + ')');
+    });
+  }
+  try {
+    page = await wait('VS Code', async () =>
+      (await browser.pages()).find(p => p.url().startsWith('vscode-file://vscode-app/')));
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => {
+      if (message.type() === 'error' && message.location().url?.startsWith('vscode-webview:')) {
+        errors.push(message.text().slice(0, 180));
+      }
+    });
+    await wait('activation', () => existsSync(join(root, 'host.json')), 25000);
+    const icon = '.action-label[aria-label="Extensor"]';
+    await page.waitForSelector(icon, { visible: true, timeout: 10000 });
+    const start = performance.now();
+    const coldMs = await open(icon);
+    await totals('current', 1, 15);
+    const firstMs = elapsed(start);
+    const csp = await frame.$eval('meta[http-equiv="Content-Security-Policy"]', node => node.content);
+    assert.match(csp, /default-src 'none'/);
+    assert.match(csp, /script-src 'nonce-/);
+    await delay(300);
+    const firstScans = scans();
+    console.log('First view', coldMs, firstMs, firstScans);
+    assert.equal(firstScans, 1);
+    await frame.click('[data-scope="all"]');
+    await totals('all', 4, 52);
+    assert.equal(await frame.$$eval('.provider-row.ok', rows => rows.length), 3);
+    assert.equal(await frame.$$eval('.agent-row', rows => rows.length), 4);
+    const feedback = performance.now();
+    await frame.click('#refresh');
+    await wait('refresh feedback', () => frame.$eval('#refresh', e => e.disabled));
+    const feedbackMs = elapsed(feedback);
+    await totals('all', 4, 52);
+    assert.equal(scans(), 3);
+    for (const scope of ['current', 'all', 'current']) await frame.click('[data-scope="' + scope + '"]');
+    await totals('current', 1, 15);
+    await delay(350);
+    await totals('current', 1, 15);
+    console.log('Refresh and scope passed');
+    signal('partial');
+    await wait('partial failure', () => frame.$('.provider-row.error'));
+    await totals('current', 1, 15);
+    signal('failure');
+    await wait('failure and retry', () => frame.$('.primary-button'));
+    assert.equal(await frame.$eval('#refresh', e => e.disabled), false);
+    assert.equal(await frame.$eval('#scope-meta', e => e.textContent), '');
+    const before = scans();
+    await frame.click('.primary-button');
+    await wait('failed request retried', () => scans() > before);
+    signal('restore');
+    await totals('current', 1, 15);
+    await wait('three recovered sources', () => frame.$$eval('.provider-row.ok', rows => rows.length === 3));
+    await frame.click('#settings');
+    await wait('VS Code settings', () => page.evaluate(() =>
+      document.querySelector('.settings-editor')?.innerText.includes('Extensor')));
+    await frame.click('[data-scope="all"]');
+    await totals('all', 4, 52);
+    await page.click('.action-label[aria-label^="Explorer ("]');
+    await delay(500);
+    const hidden = scans();
+    signal('hidden');
+    await wait('manual command while hidden', () => scans() > hidden);
+    const beforeReopen = scans();
+    const warmMs = await open('[id="revcol.extensor"] .statusbar-item-label');
+    await totals('all', 4, 52);
+    await delay(400);
+    const reopenScans = scans() - beforeReopen;
+    console.log('Reopened', warmMs, reopenScans);
+    assert.equal(reopenScans, 1);
+
+    const explorer = '.action-label[aria-label^="Explorer ("]';
+    const statusItem = '[id="revcol.extensor"] .statusbar-item-label';
+    const warmTimes = [warmMs];
+    for (let i = 1; i < 30; i++) {
+      await page.click(explorer);
+      await delay(150);
+      warmTimes.push(await open(statusItem));
+      await totals('all', 4, 52);
+    }
+    warmTimes.sort((a, b) => a - b);
+    const warmP50P95Max = [warmTimes[14], warmTimes[28], warmTimes[29]];
+    assert.equal(scans() - beforeReopen, 30);
+    console.log('30 reopens', warmP50P95Max);
+
+    // 98 new files plus two existing JSONL sessions, four existing requests across all sources.
+    const sessions = join(root, 'codex', 'sessions');
+    const line = JSON.stringify({ type: 'token_usage_record', payload: { usage: { input_tokens: 1 } } }) + '\n';
+    const beforeBurst = scans();
+    const burstStart = performance.now();
+    for (let i = 0; i < 98; i++) writeFileSync(join(sessions, i + '.jsonl'), line.repeat(102));
+    await wait('file watcher and 10,000 requests', () => frame.$eval('#scope-meta', e => e.textContent === '10000 records'));
+    await totals('all', '10K', '10K');
+    const burstMs = elapsed(burstStart);
+    await delay(700);
+    const burstScans = scans() - beforeBurst;
+    console.log('Watcher', burstMs, burstScans);
+    assert.equal(burstScans, 1);
+    await page.click(explorer);
+    await delay(500);
+    const idle = scans();
+    const changed = join(sessions, '0.jsonl');
+    for (let i = 0; i < 100; i++) writeFileSync(changed, line.repeat(103 + i));
+    console.log('Checking 60 s hidden interval');
+    await delay(60500);
+    assert.equal(scans(), idle);
+    await open(statusItem);
+    await wait('catch up on reveal', () => frame.$eval('#scope-meta', e => e.textContent === '10100 records'));
+    await delay(300);
+    assert.equal(scans(), idle + 1);
+    assert.deepEqual(errors, []);
+    return { coldMs, firstMs, feedbackMs, warmP50P95Max, firstScans, reopenScans, burstMs, burstScans, errors };
+  } catch (error) {
+    console.error('Page errors', errors, 'scans', scans());
+    if (page) console.error('Status', await status().catch(() => 'unavailable'));
+    if (frame) console.error('Side', await frame.evaluate(() => document.body.innerText.slice(0, 400)).catch(() => 'detached'));
+    throw error;
+  } finally {
+    browser.disconnect();
+  }
+};

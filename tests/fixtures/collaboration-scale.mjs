@@ -11,9 +11,9 @@ export const recipient = { groupId: 'main', membershipId: 'm0' };
 /** @typedef {import('node:sqlite').DatabaseSync} Database */
 /** @typedef {typeof samples[number]} Sample */
 
-/** @param {Database} db @param {Sample} sample */
-export function seed(db, { members, revisions, active }) {
-  const migration = runMigrations(db, projectId);
+/** @param {Database} db @param {Sample} sample @param {string} [id] */
+export function seed(db, { members, revisions, active }, id = projectId) {
+  const migration = runMigrations(db, id);
   if (!migration.ok) throw new Error(migration.message);
   const hash = createHash('sha256');
   db.exec("BEGIN; INSERT INTO groups VALUES ('main','Main'), ('other','Other')");

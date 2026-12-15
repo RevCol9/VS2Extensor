@@ -141,6 +141,75 @@ test('parses Claude usage, cache creation, and deduplicates request ids', async 
   }
 });
 
+test('isolates Claude subagent sidechain records by agentId and parses numeric timestamps', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-claude-sidechain-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  await writeSession(root, [
+    {
+      type: 'assistant',
+      sessionId: 'parent-session',
+      cwd: 'D:\\NIII\\extensor',
+      timestamp: 1797292800,
+      message: {
+        role: 'assistant',
+        model: 'claude-sonnet-4',
+        usage: { input_tokens: 10, output_tokens: 2 }
+      }
+    }
+  ]);
+
+  const subagentPath = join(
+    root,
+    'projects',
+    '-D-NIII-extensor',
+    'parent-session',
+    'subagents',
+    'agent-child-1.jsonl'
+  );
+  await mkdir(dirname(subagentPath), { recursive: true });
+  await writeFile(subagentPath, [
+    {
+      type: 'assistant',
+      isSidechain: true,
+      sessionId: 'parent-session',
+      agentId: 'agent-child-1',
+      cwd: 'D:\\NIII\\extensor',
+      timestamp: 1797292805500,
+      message: {
+        role: 'assistant',
+        model: 'claude-sonnet-4',
+        usage: { input_tokens: 30, output_tokens: 6 }
+      }
+    },
+    {
+      type: 'assistant',
+      isSidechain: true,
+      sessionId: 'parent-session',
+      cwd: 'D:\\NIII\\extensor',
+      timestamp: '2026-12-15T00:00:10.000Z',
+      message: {
+        role: 'assistant',
+        model: 'claude-sonnet-4',
+        usage: { input_tokens: 40, output_tokens: 8 }
+      }
+    }
+  ].map(event => JSON.stringify(event)).join('\n'), 'utf8');
+
+  const result = await new ClaudeCodeProvider({ dataDirectory: root }).scan(context);
+  if (!result.ok) assert.fail(result.error);
+  assert.equal(result.records.length, 3);
+  const bySession = new Map();
+  for (const record of result.records) {
+    bySession.set(record.sessionId, (bySession.get(record.sessionId) ?? 0) + 1);
+  }
+  assert.equal(bySession.get('parent-session'), 1);
+  assert.equal(bySession.get('agent-child-1'), 2);
+  assert.equal(new Set(result.records.map(record => record.id)).size, 3);
+  assert.ok(result.records.some(record => record.timestampMs === 1797292800000));
+  assert.ok(result.records.some(record => record.timestampMs === 1797292805500));
+});
+
 test('returns an empty result when Claude projects are missing', async () => {
   const root = await mkdtemp(join(tmpdir(), 'extensor-claude-missing-'));
 

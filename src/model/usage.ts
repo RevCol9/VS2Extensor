@@ -110,6 +110,23 @@ export function nonNegativeNumber(value: unknown): number {
   return Number.isFinite(number) && number > 0 ? number : 0;
 }
 
+export function parseTimestampMs(value: unknown): number {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) return 0;
+    return Math.trunc(value < 1e12 ? value * 1000 : value);
+  }
+  if (typeof value !== 'string') return 0;
+  const trimmed = value.trim();
+  if (!trimmed) return 0;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const numeric = Number(trimmed);
+    if (!Number.isFinite(numeric) || numeric <= 0) return 0;
+    return Math.trunc(numeric < 1e12 ? numeric * 1000 : numeric);
+  }
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
 export function sumTokens(
   inputTokens: unknown,
   cacheReadTokens: unknown,

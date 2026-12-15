@@ -5,6 +5,7 @@ import {
   asRecord,
   asText,
   nonNegativeNumber,
+  parseTimestampMs,
   type UsageRecord
 } from '../model/usage';
 import type {
@@ -46,7 +47,10 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
     if (!event) continue;
 
     const message = asRecord(event.message);
-    const sessionId = asText(event.sessionId) || currentSessionId;
+    const isSidechain = event.isSidechain === true;
+    const sidechainAgentId = isSidechain ? asText(event.agentId) : '';
+    const sessionId = sidechainAgentId ||
+      (isSidechain ? currentSessionId : asText(event.sessionId) || currentSessionId);
     const cwd = asText(event.cwd);
     if (sessionId !== currentSessionId || (cwd && cwd !== currentProjectPath)) {
       currentGitBranch = '';
@@ -67,12 +71,12 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
       asText(message?.id) ||
       asText(event.uuid) ||
       `line-${lineNumber}`;
-    const timestampMs = Date.parse(asText(event.timestamp));
+    const timestampMs = parseTimestampMs(event.timestamp);
     const cacheReadTokens = nonNegativeNumber(usage.cache_read_input_tokens);
     const candidate: UsageRecord = {
       agent: 'claude-code',
       id: `${currentSessionId}:${requestId}`,
-      timestampMs: Number.isFinite(timestampMs) ? timestampMs : 0,
+      timestampMs,
       sessionId: currentSessionId,
       model: asText(message?.model) || 'Claude',
       projectName: projectName(currentProjectPath),
