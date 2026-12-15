@@ -1,9 +1,11 @@
 import type {
   DaySummary,
+  HourSummary,
   ModelSummary,
   ProjectSummary,
   RecentRequestSummary,
   SourceSummary,
+  UsageRangeSummary,
   UsageRecord,
   UsageSummary
 } from './model/usage';
@@ -51,6 +53,151 @@ function projectForRecord(record: UsageRecord): string {
   return record.projectName || record.projectPath || 'Unattributed';
 }
 
+interface RangeBucketAccumulator {
+  totalRequests: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  errorCount: number;
+  models: Map<string, ModelSummary>;
+  sources: Map<string, SourceSummary>;
+  projects: Map<string, ProjectSummary>;
+  days: Map<string, DaySummary>;
+  topRecent: UsageRecord[];
+}
+
+function createAccumulator(): RangeBucketAccumulator {
+  return {
+    totalRequests: 0,
+    inputTokens: 0,
+    cacheReadTokens: 0,
+    outputTokens: 0,
+    errorCount: 0,
+    models: new Map(),
+    sources: new Map(),
+    projects: new Map(),
+    days: new Map(),
+    topRecent: []
+  };
+}
+
+function addRecordToBucket(
+  bucket: RangeBucketAccumulator,
+  record: UsageRecord,
+  tokens: number,
+  sourceId: string,
+  project: string,
+  dayId: string,
+  recentCap: number
+): void {
+  bucket.totalRequests += 1;
+  bucket.inputTokens += record.inputTokens;
+  bucket.cacheReadTokens += record.cacheReadTokens;
+  bucket.outputTokens += record.outputTokens;
+  if (record.status === 'error') bucket.errorCount += 1;
+
+  const modelEntry = bucket.models.get(record.model) ?? {
+    model: record.model,
+    requests: 0,
+    tokens: 0
+  };
+  modelEntry.requests += 1;
+  modelEntry.tokens += tokens;
+  bucket.models.set(record.model, modelEntry);
+
+  const sourceEntry = bucket.sources.get(sourceId) ?? {
+    id: sourceId,
+    label: sourceLabel(sourceId),
+    requests: 0,
+    tokens: 0
+  };
+  sourceEntry.requests += 1;
+  sourceEntry.tokens += tokens;
+  bucket.sources.set(sourceId, sourceEntry);
+
+  const projectEntry = bucket.projects.get(project) ?? {
+    name: project,
+    requests: 0,
+    tokens: 0
+  };
+  projectEntry.requests += 1;
+  projectEntry.tokens += tokens;
+  bucket.projects.set(project, projectEntry);
+
+  if (dayId) {
+    const dayEntry = bucket.days.get(dayId) ?? {
+      date: dayId,
+      requests: 0,
+      tokens: 0,
+      inputTokens: 0,
+      cacheReadTokens: 0,
+      outputTokens: 0,
+      errors: 0
+    };
+    dayEntry.requests += 1;
+    dayEntry.tokens += tokens;
+    dayEntry.inputTokens = (dayEntry.inputTokens ?? 0) + record.inputTokens;
+    dayEntry.cacheReadTokens = (dayEntry.cacheReadTokens ?? 0) + record.cacheReadTokens;
+    dayEntry.outputTokens = (dayEntry.outputTokens ?? 0) + record.outputTokens;
+    if (record.status === 'error') dayEntry.errors = (dayEntry.errors ?? 0) + 1;
+    bucket.days.set(dayId, dayEntry);
+  }
+
+  if (recentCap > 0) {
+    const ts = record.timestampMs;
+    const topRecent = bucket.topRecent;
+    if (topRecent.length < recentCap || ts > topRecent[topRecent.length - 1].timestampMs) {
+      let pos = topRecent.length;
+      while (pos > 0 && ts > topRecent[pos - 1].timestampMs) pos -= 1;
+      if (pos < recentCap) {
+        topRecent.splice(pos, 0, record);
+        if (topRecent.length > recentCap) topRecent.pop();
+      }
+    }
+  }
+}
+
+function finalizeBucket(
+  bucket: RangeBucketAccumulator,
+  dayLimit: number
+): UsageRangeSummary {
+  const recent: RecentRequestSummary[] = bucket.topRecent.map(record => ({
+    timestampMs: record.timestampMs,
+    model: record.model,
+    source: sourceLabel(sourceIdForAgent(record.agent)),
+    project: projectForRecord(record),
+    tokens: sumTokens(
+      record.inputTokens,
+      record.cacheReadTokens,
+      record.outputTokens
+    ),
+    status: record.status
+  }));
+  return {
+    totalRequests: bucket.totalRequests,
+    totalErrors: bucket.errorCount,
+    inputTokens: bucket.inputTokens,
+    cacheReadTokens: bucket.cacheReadTokens,
+    outputTokens: bucket.outputTokens,
+    totalTokens: bucket.inputTokens + bucket.cacheReadTokens + bucket.outputTokens,
+    cacheHitRate: calculateCacheHitRate(bucket.inputTokens, bucket.cacheReadTokens),
+    errorRate: calculateErrorRate(bucket.errorCount, bucket.totalRequests),
+    sources: [...bucket.sources.values()].sort(
+      (a, b) => b.tokens - a.tokens || a.label.localeCompare(b.label)
+    ),
+    models: [...bucket.models.values()].sort(
+      (a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model)
+    ),
+    projects: [...bucket.projects.values()].sort(
+      (a, b) => b.tokens - a.tokens || a.name.localeCompare(b.name)
+    ),
+    days: [...bucket.days.values()]
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .slice(-dayLimit),
+    recent
+  };
+}
+
 export function summarizeRecords(
   records: readonly UsageRecord[],
   options: SummarizeOptions = {}
@@ -60,17 +207,41 @@ export function summarizeRecords(
     dayLimit = 14,
     now = Date.now()
   } = options;
-  const models = new Map<string, ModelSummary>();
-  const sources = new Map<string, SourceSummary>();
-  const projects = new Map<string, ProjectSummary>();
-  const days = new Map<string, DaySummary>();
-  let inputTokens = 0;
-  let cacheReadTokens = 0;
-  let outputTokens = 0;
-  let errorCount = 0;
-  let latestTimestampMs = 0;
-  const topRecent: UsageRecord[] = [];
+  const allBucket = createAccumulator();
+  const sevenDayBucket = createAccumulator();
+  const todayBucket = createAccumulator();
   const cap = Math.max(0, Math.floor(recentLimit));
+
+  const nowDate = new Date(now);
+  const todayStartMs = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate()
+  ).getTime();
+  const todayEndMs = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate() + 1
+  ).getTime();
+  const sevenDayStartMs = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate() - 6
+  ).getTime();
+
+  const todayHourBuckets: HourSummary[] = Array.from({ length: 24 }, (_, hour) => ({
+    hour: `${String(hour).padStart(2, '0')}:00`,
+    requests: 0,
+    tokens: 0,
+    inputTokens: 0,
+    cacheReadTokens: 0,
+    outputTokens: 0,
+    errors: 0
+  }));
+  let maxTodayHour = nowDate.getHours();
+  let hasTodayHourData = false;
+
+  let latestTimestampMs = 0;
   let cachedDayStart = -1;
   let cachedDayEnd = -1;
   let cachedDayId = '';
@@ -84,44 +255,12 @@ export function summarizeRecords(
     const sourceId = sourceIdForAgent(record.agent);
     const project = projectForRecord(record);
     const timestampMs = nonNegativeNumber(record.timestampMs);
-    inputTokens += record.inputTokens;
-    cacheReadTokens += record.cacheReadTokens;
-    outputTokens += record.outputTokens;
     if (timestampMs > latestTimestampMs) latestTimestampMs = timestampMs;
-    if (record.status === 'error') errorCount += 1;
 
-    const modelEntry = models.get(record.model) ?? {
-      model: record.model,
-      requests: 0,
-      tokens: 0
-    };
-    modelEntry.requests += 1;
-    modelEntry.tokens += tokens;
-    models.set(record.model, modelEntry);
-
-    const sourceEntry = sources.get(sourceId) ?? {
-      id: sourceId,
-      label: sourceLabel(sourceId),
-      requests: 0,
-      tokens: 0
-    };
-    sourceEntry.requests += 1;
-    sourceEntry.tokens += tokens;
-    sources.set(sourceId, sourceEntry);
-
-    const projectEntry = projects.get(project) ?? {
-      name: project,
-      requests: 0,
-      tokens: 0
-    };
-    projectEntry.requests += 1;
-    projectEntry.tokens += tokens;
-    projects.set(project, projectEntry);
-
+    let dayId = '';
     if (timestampMs > 0) {
-      let id: string;
       if (timestampMs >= cachedDayStart && timestampMs < cachedDayEnd) {
-        id = cachedDayId;
+        dayId = cachedDayId;
       } else {
         const date = new Date(timestampMs);
         const year = date.getFullYear();
@@ -130,63 +269,43 @@ export function summarizeRecords(
         cachedDayStart = new Date(year, month, day).getTime();
         cachedDayEnd = new Date(year, month, day + 1).getTime();
         cachedDayId = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-        id = cachedDayId;
+        dayId = cachedDayId;
       }
-      const dayEntry = days.get(id) ?? { date: id, requests: 0, tokens: 0 };
-      dayEntry.requests += 1;
-      dayEntry.tokens += tokens;
-      days.set(id, dayEntry);
     }
 
-    if (cap > 0) {
-      const ts = record.timestampMs;
-      if (topRecent.length < cap || ts > topRecent[topRecent.length - 1].timestampMs) {
-        let pos = topRecent.length;
-        while (pos > 0 && ts > topRecent[pos - 1].timestampMs) pos -= 1;
-        if (pos < cap) {
-          topRecent.splice(pos, 0, record);
-          if (topRecent.length > cap) topRecent.pop();
-        }
+    addRecordToBucket(allBucket, record, tokens, sourceId, project, dayId, cap);
+
+    if (timestampMs >= sevenDayStartMs && timestampMs < todayEndMs) {
+      addRecordToBucket(sevenDayBucket, record, tokens, sourceId, project, dayId, cap);
+      if (timestampMs >= todayStartMs) {
+        addRecordToBucket(todayBucket, record, tokens, sourceId, project, dayId, cap);
+        const hourIndex = Math.max(0, Math.min(23, Math.floor((timestampMs - todayStartMs) / 3_600_000)));
+        const h = todayHourBuckets[hourIndex];
+        h.requests += 1;
+        h.tokens += tokens;
+        h.inputTokens += record.inputTokens;
+        h.cacheReadTokens += record.cacheReadTokens;
+        h.outputTokens += record.outputTokens;
+        if (record.status === 'error') h.errors += 1;
+        if (hourIndex > maxTodayHour) maxTodayHour = hourIndex;
+        hasTodayHourData = true;
       }
     }
   }
 
-  const recent: RecentRequestSummary[] = topRecent.map(record => ({
-    timestampMs: record.timestampMs,
-    model: record.model,
-    source: sourceLabel(sourceIdForAgent(record.agent)),
-    project: projectForRecord(record),
-    tokens: sumTokens(
-      record.inputTokens,
-      record.cacheReadTokens,
-      record.outputTokens
-    ),
-    status: record.status
-  }));
+  const allSummary = finalizeBucket(allBucket, dayLimit);
+  const sevenDaySummary = finalizeBucket(sevenDayBucket, 7);
+  const todaySummary = finalizeBucket(todayBucket, 1);
 
   return {
     generatedAt: now,
     updatedAtMs: options.updatedAtMs ?? latestTimestampMs,
-    totalRequests: records.length,
-    totalErrors: errorCount,
-    inputTokens,
-    cacheReadTokens,
-    outputTokens,
-    totalTokens: inputTokens + cacheReadTokens + outputTokens,
-    cacheHitRate: calculateCacheHitRate(inputTokens, cacheReadTokens),
-    errorRate: calculateErrorRate(errorCount, records.length),
-    sources: [...sources.values()].sort(
-      (a, b) => b.tokens - a.tokens || a.label.localeCompare(b.label)
-    ),
-    models: [...models.values()].sort(
-      (a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model)
-    ),
-    projects: [...projects.values()].sort(
-      (a, b) => b.tokens - a.tokens || a.name.localeCompare(b.name)
-    ),
-    days: [...days.values()]
-      .sort((a, b) => a.date.localeCompare(b.date))
-      .slice(-dayLimit),
-    recent
+    ...allSummary,
+    ranges: {
+      all: allSummary,
+      '7d': sevenDaySummary,
+      today: todaySummary
+    },
+    todayHours: hasTodayHourData ? todayHourBuckets.slice(0, maxTodayHour + 1) : []
   };
 }

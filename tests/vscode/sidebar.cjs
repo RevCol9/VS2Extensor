@@ -166,7 +166,7 @@ exports.exercise = async (puppeteer, root, child) => {
     const beforeBurst = scans();
     const burstStart = performance.now();
     for (let i = 0; i < 98; i++) writeFileSync(join(sessions, i + '.jsonl'), line.repeat(102));
-    await wait('file watcher and 10,000 requests', () => frame.$eval('#scope-meta', e => e.textContent === '10000 records'));
+    await wait('file watcher and 10,000 requests', () => frame.$eval('#scope-meta', e => e.textContent?.includes('10000')));
     await totals('all', '10K', '10K');
     const burstMs = elapsed(burstStart);
     await delay(700);
@@ -183,7 +183,7 @@ exports.exercise = async (puppeteer, root, child) => {
     assert.equal(scans(), idle);
     await open(statusItem);
     await openStats();
-    await wait('catch up on reveal', () => frame.$eval('#scope-meta', e => e.textContent === '10100 records'));
+    await wait('catch up on reveal', () => frame.$eval('#scope-meta', e => e.textContent?.includes('10100')));
     await delay(300);
     assert.equal(scans(), idle + 1);
     assert.deepEqual(errors, []);

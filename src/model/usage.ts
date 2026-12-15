@@ -47,6 +47,20 @@ export interface DaySummary {
   date: string;
   requests: number;
   tokens: number;
+  inputTokens?: number;
+  cacheReadTokens?: number;
+  outputTokens?: number;
+  errors?: number;
+}
+
+export interface HourSummary {
+  hour: string;
+  requests: number;
+  tokens: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  errors: number;
 }
 
 export interface RecentRequestSummary {
@@ -58,9 +72,7 @@ export interface RecentRequestSummary {
   status: RequestStatus;
 }
 
-export interface UsageSummary {
-  generatedAt: number;
-  updatedAtMs: number;
+export interface UsageRangeSummary {
   totalRequests: number;
   totalErrors: number;
   inputTokens: number;
@@ -74,6 +86,17 @@ export interface UsageSummary {
   projects: ProjectSummary[];
   days: DaySummary[];
   recent: RecentRequestSummary[];
+}
+
+export interface UsageSummary extends UsageRangeSummary {
+  generatedAt: number;
+  updatedAtMs: number;
+  ranges?: {
+    all: UsageRangeSummary;
+    '7d': UsageRangeSummary;
+    today: UsageRangeSummary;
+  };
+  todayHours?: HourSummary[];
 }
 
 export interface NormalizeUsageRecordOptions {

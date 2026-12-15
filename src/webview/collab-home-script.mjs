@@ -16,7 +16,11 @@ export const COLLAB_HOME_SCRIPT = `
         createSessionBtn.id = 'btn-empty-create-session';
         createSessionBtn.type = 'button';
         createSessionBtn.addEventListener('click', () => pushPage({ kind: 'createSession', groupId: null }, createSessionBtn));
-        actions.append(createGroupBtn, createSessionBtn);
+        const viewStatsBtn = element('button', 'link-button', '查看用量统计 →');
+        viewStatsBtn.id = 'btn-empty-view-stats';
+        viewStatsBtn.type = 'button';
+        viewStatsBtn.addEventListener('click', () => switchTab('stats'));
+        actions.append(createGroupBtn, createSessionBtn, viewStatsBtn);
         empty.append(actions);
         card.append(empty);
         collabMain.append(card);
@@ -211,7 +215,6 @@ export const COLLAB_HOME_SCRIPT = `
         if (state.revisionsFilter === opt.v) node.selected = true;
         statusSel.append(node);
       }
-      statusSel.addEventListener('change', () => { state.revisionsFilter = statusSel.value; renderWorkspace(); });
 
       const topicSel = element('select', 'select-input');
       topicSel.setAttribute('aria-label', '按主题筛选');
@@ -224,7 +227,6 @@ export const COLLAB_HOME_SCRIPT = `
         if (state.revisionsTopic === topic.id) node.selected = true;
         topicSel.append(node);
       }
-      topicSel.addEventListener('change', () => { state.revisionsTopic = topicSel.value; renderWorkspace(); });
 
       const publishBtn = element('button', 'primary-button', '发布更新');
       publishBtn.id = 'btn-memory-publish';
@@ -233,39 +235,88 @@ export const COLLAB_HOME_SCRIPT = `
       bar.append(statusSel, topicSel, publishBtn);
       collabMain.append(bar);
 
-      const filtered = state.revisions.filter(rev => {
-        if (state.revisionsFilter === 'active' && rev.status !== 'active') return false;
-        if (state.revisionsTopic !== 'all' && rev.topic !== state.revisionsTopic) return false;
-        return true;
-      });
+      const searchRow = element('div', 'search-row');
+      const searchInput = element('input', 'text-input');
+      searchInput.id = 'memory-search-input';
+      searchInput.type = 'search';
+      searchInput.placeholder = '搜索标题、业务键或版本号 (如 v3)...';
+      searchInput.setAttribute('aria-label', '搜索共享记忆');
+      searchInput.value = state.revisionsQuery || '';
+      const clearSearchBtn = element('button', 'secondary-button', '清空');
+      clearSearchBtn.type = 'button';
+      clearSearchBtn.setAttribute('aria-label', '清空搜索关键词');
+      if (!state.revisionsQuery) clearSearchBtn.classList.add('hidden');
+      searchRow.append(searchInput, clearSearchBtn);
+      collabMain.append(searchRow);
 
-      const sec = section('共享记忆', filtered.length + ' 条可见');
+      const sec = section('共享记忆', '');
+      const countNote = sec.querySelector('.section-note');
       const list = element('div', 'row-list');
-      if (filtered.length === 0) {
-        const note = element('div', 'card-body');
-        note.append(element('div', 'field-hint', '当前筛选条件下没有修订。'));
-        list.append(note);
-      } else {
-        for (const rev of filtered) {
-          const row = element('button', 'list-row');
-          row.id = 'mem-rev-' + rev.seq;
-          row.type = 'button';
-          row.addEventListener('click', () => openRevisionDetail(rev.groupId, rev.seq, row));
-          const head = element('div', 'row-head');
-          head.append(
-            element('span', 'row-title', 'v' + rev.seq + ' · ' + rev.title),
-            element('span', 'tag' + (rev.risk === 'critical' ? ' critical' : ''), revisionStatusLabel(rev.status))
-          );
-          const sub = element('div', 'row-sub');
-          sub.append(
-            element('span', undefined, topicLabel(rev.topic) + ' · ' + rev.subject),
-            element('span', undefined, formatTime(rev.publishedAtMs))
-          );
-          row.append(head, sub);
-          list.append(row);
+      sec.append(list);
+
+      function renderFilteredRevisions() {
+        const query = (state.revisionsQuery || '').trim().toLowerCase();
+        const filtered = state.revisions.filter(rev => {
+          if (state.revisionsFilter === 'active' && rev.status !== 'active') return false;
+          if (state.revisionsTopic !== 'all' && rev.topic !== state.revisionsTopic) return false;
+          if (query) {
+            const hay = ('v' + rev.seq + ' ' + rev.title + ' ' + rev.subject + ' ' + topicLabel(rev.topic)).toLowerCase();
+            if (!hay.includes(query)) return false;
+          }
+          return true;
+        });
+        if (countNote) countNote.textContent = filtered.length + ' 条可见';
+        clearSearchBtn.classList.toggle('hidden', !query);
+        list.replaceChildren();
+        if (filtered.length === 0) {
+          const note = element('div', 'card-body');
+          note.append(element('div', 'field-hint', query ? '没有匹配「' + state.revisionsQuery.trim() + '」的修订。' : '当前筛选条件下没有修订。'));
+          list.append(note);
+        } else {
+          for (const rev of filtered) {
+            const row = element('button', 'list-row');
+            row.id = 'mem-rev-' + rev.seq;
+            row.type = 'button';
+            row.addEventListener('click', () => openRevisionDetail(rev.groupId, rev.seq, row));
+            const head = element('div', 'row-head');
+            head.append(
+              element('span', 'row-title', 'v' + rev.seq + ' · ' + rev.title),
+              element('span', 'tag' + (rev.risk === 'critical' ? ' critical' : ''), revisionStatusLabel(rev.status))
+            );
+            const sub = element('div', 'row-sub');
+            sub.append(
+              element('span', undefined, topicLabel(rev.topic) + ' · ' + rev.subject),
+              element('span', undefined, formatTime(rev.publishedAtMs))
+            );
+            row.append(head, sub);
+            list.append(row);
+          }
         }
       }
-      sec.append(list);
+
+      statusSel.addEventListener('change', () => {
+        state.revisionsFilter = statusSel.value;
+        persistUiState();
+        renderFilteredRevisions();
+      });
+      topicSel.addEventListener('change', () => {
+        state.revisionsTopic = topicSel.value;
+        persistUiState();
+        renderFilteredRevisions();
+      });
+      searchInput.addEventListener('input', () => {
+        state.revisionsQuery = searchInput.value;
+        renderFilteredRevisions();
+      });
+      clearSearchBtn.addEventListener('click', () => {
+        state.revisionsQuery = '';
+        searchInput.value = '';
+        renderFilteredRevisions();
+        searchInput.focus();
+      });
+
+      renderFilteredRevisions();
+
       if (state.revisionsCursor) {
         const moreWrap = element('div', 'card-body');
         const moreBtn = element('button', 'secondary-button', '加载更早历史');

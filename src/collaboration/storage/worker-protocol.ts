@@ -16,7 +16,10 @@ export type CollaborationQueryOperation =
 
 export type CollaborationMutationOperation =
   | 'createGroup'
+  | 'renameGroup'
+  | 'deleteGroup'
   | 'createSession'
+  | 'deleteSession'
   | 'saveProfile'
   | 'joinGroup'
   | 'switchGroup'

@@ -25,17 +25,67 @@ export const COLLAB_CORE_SCRIPT = `
       independentSessions: [],
       nextIndependentCursor: undefined,
       activeGroupId: undefined,
+      activeGroupByRoot: {},
       activeGroup: undefined,
       revisions: [],
       revisionsCursor: undefined,
       revisionsFilter: 'active',
       revisionsTopic: 'all',
+      revisionsQuery: '',
       collabLoading: false,
       notice: null,
       stack: [],
       draftDirty: false,
       pendingSwitch: null
     };
+
+    function persistUiState() {
+      try {
+        vscode.setState({
+          tab: state.tab,
+          activeGroupByRoot: state.activeGroupByRoot,
+          usageDateRange,
+          revisionsFilter: state.revisionsFilter,
+          revisionsTopic: state.revisionsTopic
+        });
+      } catch {
+        // Ignore state persistence failures in restricted environments.
+      }
+    }
+
+    function restoreUiState() {
+      try {
+        const saved = vscode.getState();
+        if (!saved || typeof saved !== 'object') return;
+        if (saved.tab === 'sessions' || saved.tab === 'memory' || saved.tab === 'stats') {
+          state.tab = saved.tab;
+        }
+        if (saved.activeGroupByRoot && typeof saved.activeGroupByRoot === 'object') {
+          state.activeGroupByRoot = { ...saved.activeGroupByRoot };
+        }
+        if (saved.usageDateRange === 'all' || saved.usageDateRange === '7d' || saved.usageDateRange === 'today') {
+          usageDateRange = saved.usageDateRange;
+        }
+        if (saved.revisionsFilter === 'active' || saved.revisionsFilter === 'all') {
+          state.revisionsFilter = saved.revisionsFilter;
+        }
+        if (typeof saved.revisionsTopic === 'string' && saved.revisionsTopic) {
+          state.revisionsTopic = saved.revisionsTopic;
+        }
+      } catch {
+        // Ignore corrupt saved state.
+      }
+      for (const button of tabButtons) {
+        button.setAttribute('aria-selected', button.dataset.tab === state.tab ? 'true' : 'false');
+      }
+      for (const button of dayRangeButtons) {
+        button.setAttribute('aria-pressed', button.dataset.dayRange === usageDateRange ? 'true' : 'false');
+      }
+      if (state.tab === 'stats') {
+        collabMain.classList.add('hidden');
+        statsMain.classList.remove('hidden');
+      }
+    }
 
     function element(tag, className, text) {
       const node = document.createElement(tag);
@@ -146,10 +196,10 @@ export const COLLAB_CORE_SCRIPT = `
     }
 
     function formatTime(timestampMs) {
-      if (!timestampMs) return 'Unknown';
-      return new Date(timestampMs).toLocaleString([], {
-        month: 'short',
-        day: 'numeric',
+      if (!timestampMs) return '未知';
+      return new Date(timestampMs).toLocaleString('zh-CN', {
+        month: '2-digit',
+        day: '2-digit',
         hour: '2-digit',
         minute: '2-digit'
       });
@@ -160,6 +210,7 @@ export const COLLAB_CORE_SCRIPT = `
       state.stack = [];
       state.draftDirty = false;
       state.pendingSwitch = null;
+      persistUiState();
       for (const button of tabButtons) {
         button.setAttribute('aria-selected', button.dataset.tab === nextTab ? 'true' : 'false');
       }
@@ -232,6 +283,13 @@ export const COLLAB_CORE_SCRIPT = `
         state.activeGroup = data.activeGroup;
       }
       state.activeGroupId = data.activeGroup?.group.id || state.groups[0]?.id;
+      const rootKey = data.context?.selectedRootId || 'default';
+      if (state.activeGroupId) {
+        state.activeGroupByRoot[rootKey] = state.activeGroupId;
+      } else {
+        delete state.activeGroupByRoot[rootKey];
+      }
+      persistUiState();
       updateTabCounts();
     }
 
@@ -358,12 +416,27 @@ export const COLLAB_CORE_SCRIPT = `
             if (!nextGroupId || nextGroupId === state.activeGroupId) return;
             requestContextChange(async () => {
               state.activeGroupId = nextGroupId;
+              state.activeGroupByRoot[state.context.selectedRootId || 'default'] = nextGroupId;
+              persistUiState();
               state.revisions = [];
               state.revisionsCursor = undefined;
               await refreshCollaboration({ groupId: nextGroupId });
             });
           });
           row.append(groupSelect);
+        }
+        if (state.activeGroup) {
+          const manageBtn = element('button', 'secondary-button', '管理');
+          manageBtn.id = 'btn-manage-group-top';
+          manageBtn.type = 'button';
+          manageBtn.title = '重命名或删除当前协作组';
+          manageBtn.setAttribute('aria-label', '管理当前协作组');
+          manageBtn.addEventListener('click', () => pushPage({
+            kind: 'manageGroup',
+            group: state.activeGroup.group,
+            confirmDelete: false
+          }, manageBtn));
+          row.append(manageBtn);
         }
         const addGroupBtn = element('button', 'secondary-button', '+ 组');
         addGroupBtn.id = 'btn-new-group-top';
@@ -509,6 +582,7 @@ export const COLLAB_CORE_SCRIPT = `
 
     function renderSubPage(page, focusHeading) {
       if (page.kind === 'createGroup') return renderCreateGroupPage(focusHeading);
+      if (page.kind === 'manageGroup') return renderManageGroupPage(page, focusHeading);
       if (page.kind === 'createSession') return renderCreateSessionPage(page, focusHeading);
       if (page.kind === 'sessionDetail') return renderSessionDetailPage(page, focusHeading);
       if (page.kind === 'publish') return renderPublishPage(page, focusHeading);

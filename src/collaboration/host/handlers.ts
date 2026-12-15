@@ -79,16 +79,23 @@ export async function buildSnapshot(
 
   let stateRevision = independentResult.stateRevision;
   let activeGroup: GroupOverviewPage | undefined;
-  const targetGroupId = params.groupId && groups.some(group => group.id === params.groupId)
+  let targetGroupId = params.groupId && groups.some(group => group.id === params.groupId)
     ? params.groupId
     : params.groupId ?? groups[0]?.id;
 
   if (targetGroupId) {
-    const overviewResult = await active.connection.query('projectGroupOverview', {
+    let overviewResult = await active.connection.query('projectGroupOverview', {
       groupId: targetGroupId,
       ...(params.memberAfter ? { after: params.memberAfter } : {}),
       limit
     }) as WorkerQueryResult<GroupOverviewPage>;
+    if (!overviewResult.ok && overviewResult.code === 'NOT_FOUND' && groups[0] && groups[0].id !== targetGroupId) {
+      targetGroupId = groups[0].id;
+      overviewResult = await active.connection.query('projectGroupOverview', {
+        groupId: targetGroupId,
+        limit
+      }) as WorkerQueryResult<GroupOverviewPage>;
+    }
     if (overviewResult.ok) {
       activeGroup = overviewResult.data;
       stateRevision = overviewResult.stateRevision;
@@ -193,6 +200,31 @@ export async function dispatchCollabCommand(
       });
     }
 
+    case 'collab.renameGroup': {
+      const result = await connection.mutate('renameGroup', {
+        groupId: request.payload.groupId,
+        name: request.payload.name,
+        ...expected
+      }, request.requestId) as WorkerQueryResult<string>;
+      if (!result.ok) return mapFailure(request, result);
+      previews.clear();
+      return successResponse(request.requestId, request.viewId, result.stateRevision, {
+        groupId: request.payload.groupId
+      });
+    }
+
+    case 'collab.deleteGroup': {
+      const result = await connection.mutate('deleteGroup', {
+        groupId: request.payload.groupId,
+        ...expected
+      }, request.requestId) as WorkerQueryResult<string>;
+      if (!result.ok) return mapFailure(request, result);
+      previews.clear();
+      return successResponse(request.requestId, request.viewId, result.stateRevision, {
+        groupId: request.payload.groupId
+      });
+    }
+
     case 'collab.createSession': {
       const id = `ses-${newId()}`;
       const result = await connection.mutate('createSession', {
@@ -206,6 +238,18 @@ export async function dispatchCollabCommand(
       if (!result.ok) return mapFailure(request, result);
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
         sessionId: firstRef(result.data) || id
+      });
+    }
+
+    case 'collab.deleteSession': {
+      const result = await connection.mutate('deleteSession', {
+        sessionId: request.payload.sessionId,
+        ...expected
+      }, request.requestId) as WorkerQueryResult<string>;
+      if (!result.ok) return mapFailure(request, result);
+      previews.clear();
+      return successResponse(request.requestId, request.viewId, result.stateRevision, {
+        sessionId: request.payload.sessionId
       });
     }
 

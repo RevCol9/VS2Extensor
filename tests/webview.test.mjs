@@ -30,7 +30,7 @@ test('renders untrusted values through text content and exposes retry', () => {
 
   assert.match(html, /node\.textContent = text/);
   assert.match(html, /function renderUnavailable/);
-  assert.match(html, /Retry/);
+  assert.match(html, /重试扫描/);
   assert.match(html, /vscode\.postMessage\(\{ type: 'ready' \}\)/);
 });
 

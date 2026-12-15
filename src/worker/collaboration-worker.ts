@@ -6,9 +6,12 @@ import {
   type ConfirmReceiptsInput,
   type CreateGroupInput,
   type CreateSessionInput,
+  type DeleteGroupInput,
+  type DeleteSessionInput,
   type JoinGroupInput,
   type MembershipCommandInput,
   type PublishRevisionInput,
+  type RenameGroupInput,
   type RevisionCommandInput,
   type SaveProfileInput,
   type SetSubscriptionsInput,
@@ -191,11 +194,20 @@ function handleMutation(
     case 'createGroup':
       if (!matches<CreateGroupInput>(payload, { ...base, id: string, name: string })) break;
       return current.createGroup(payload);
+    case 'renameGroup':
+      if (!matches<RenameGroupInput>(payload, { ...base, groupId: string, name: string })) break;
+      return current.renameGroup(payload);
+    case 'deleteGroup':
+      if (!matches<DeleteGroupInput>(payload, { ...base, groupId: string })) break;
+      return current.deleteGroup(payload);
     case 'createSession':
       if (!matches<CreateSessionInput>(payload, {
         ...base, id: string, agent: string, name: string, role: string, mode
       })) break;
       return current.createSession(payload);
+    case 'deleteSession':
+      if (!matches<DeleteSessionInput>(payload, { ...base, sessionId: string })) break;
+      return current.deleteSession(payload);
     case 'saveProfile':
       if (!matches<SaveProfileInput>(payload, {
         ...base, id: string, name: optional(string), role: optional(string),

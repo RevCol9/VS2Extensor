@@ -142,5 +142,76 @@ test('M10-04 webview provides day bucket controls without disk rescan and preser
   const html = getWebviewHtml('nonce-m10');
   assert.match(html, /dayRange/);
   assert.match(html, /用量刷新失败 · 以下为最近可信快照（已过期）/);
-  assert.match(html, /Session attribution unavailable/);
+  assert.match(html, /手工版暂不支持按会话归属用量/);
+  assert.match(html, /buildTrendCard/);
+  assert.match(html, /buildSparklineSvg/);
+  assert.match(html, /persistUiState/);
+  assert.match(html, /memory-search-input/);
+  assert.match(html, /btn-jump-active-head/);
+});
+
+test('Route A store operations: renameGroup, deleteGroup preserves independent sessions, deleteSession, and revision deliveries/activeHeadSeq', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'extensor-route-a-'));
+  let store;
+  try {
+    const opened = await openCollaborationStore({ dataRoot: dir, projectId: 'b'.repeat(64) });
+    assert.equal(opened.ok, true);
+    if (!opened.ok) return;
+    store = opened.store;
+
+    assert.equal(store.createGroup({ id: 'grp-1', name: '原组名', requestId: 'g1' }).ok, true);
+    assert.equal(store.renameGroup({ groupId: 'grp-1', name: '新组名', requestId: 'g2' }).ok, true);
+    const groups = store.listGroups();
+    assert.ok(groups.ok && groups.data[0].name === '新组名');
+
+    assert.equal(store.createSession({ id: 'ses-1', agent: 'Antigravity', name: '甲', role: '算法', mode: 'auto', requestId: 's1' }).ok, true);
+    assert.equal(store.createSession({ id: 'ses-2', agent: 'Codex', name: '乙', role: '后端', mode: 'confirm', requestId: 's2' }).ok, true);
+    assert.equal(store.joinGroup({ groupId: 'grp-1', membershipId: 'mem-1', sessionId: 'ses-1', topics: ['api'], joinedAtMs: 1000, requestId: 'j1' }).ok, true);
+    assert.equal(store.joinGroup({ groupId: 'grp-1', membershipId: 'mem-2', sessionId: 'ses-2', topics: ['api', 'model'], joinedAtMs: 1001, requestId: 'j2' }).ok, true);
+
+    // MemberOverview includes topics for live publish recipient preview
+    const overview = store.projectGroupOverview('grp-1');
+    assert.ok(overview.ok);
+    const m2 = overview.data.members.find(m => m.membershipId === 'mem-2');
+    assert.deepEqual(m2?.topics, ['api', 'model']);
+
+    // Publish v1 and replace with v2 -> v1 should expose activeHeadSeq=2 and v2 should expose deliveries
+    assert.equal(store.publishRevision({
+      groupId: 'grp-1', sourceMemberId: 'mem-1', subject: 'api.v1', topic: 'api',
+      title: '首版接口', body: 'body1', risk: 'normal', status: 'active', publishedAtMs: 1010, requestId: 'p1'
+    }).ok, true);
+    assert.equal(store.publishRevision({
+      groupId: 'grp-1', sourceMemberId: 'mem-1', subject: 'api.v1', baseSeq: 1, topic: 'api',
+      title: '二版接口', body: 'body2', risk: 'normal', status: 'active', publishedAtMs: 1020, requestId: 'p2'
+    }).ok, true);
+
+    const rev1 = store.getRevision('grp-1', 1);
+    assert.ok(rev1.ok && rev1.data.status === 'replaced' && rev1.data.activeHeadSeq === 2);
+
+    const rev2 = store.getRevision('grp-1', 2);
+    assert.ok(rev2.ok && rev2.data.deliveries?.length === 1);
+    assert.equal(rev2.data.deliveries[0].membershipId, 'mem-2');
+    assert.equal(rev2.data.deliveries[0].state, 'approval');
+
+    assert.equal(store.confirmReceipts({ groupId: 'grp-1', membershipId: 'mem-2', seqs: [2], receivedAtMs: 1030, requestId: 'rc1' }).ok, true);
+    const rev2After = store.getRevision('grp-1', 2);
+    assert.ok(rev2After.ok && rev2After.data.deliveries?.[0].state === 'received');
+
+    // Cannot delete session while still active in a group
+    const blockedDel = store.deleteSession({ sessionId: 'ses-1', requestId: 'ds-blocked' });
+    assert.equal(blockedDel.ok, false);
+
+    // Deleting group removes group & revisions while preserving sessions as independent archives
+    assert.equal(store.deleteGroup({ groupId: 'grp-1', requestId: 'dg1' }).ok, true);
+    const ind = store.listIndependentSessions();
+    assert.ok(ind.ok && ind.data.length === 2);
+
+    // Now independent session can be deleted cleanly
+    assert.equal(store.deleteSession({ sessionId: 'ses-1', requestId: 'ds-ok' }).ok, true);
+    const indAfter = store.listIndependentSessions();
+    assert.ok(indAfter.ok && indAfter.data.length === 1 && indAfter.data[0].id === 'ses-2');
+  } finally {
+    store?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

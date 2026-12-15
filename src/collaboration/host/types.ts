@@ -141,8 +141,20 @@ export type CollabRequest =
     payload: { name: string };
   })
   | (CollabEnvelopeBase & {
+    type: 'collab.renameGroup';
+    payload: { groupId: string; name: string };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.deleteGroup';
+    payload: { groupId: string };
+  })
+  | (CollabEnvelopeBase & {
     type: 'collab.createSession';
     payload: { agent: string; name: string; role: string; mode?: ReceiveMode };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.deleteSession';
+    payload: { sessionId: string };
   })
   | (CollabEnvelopeBase & {
     type: 'collab.join';

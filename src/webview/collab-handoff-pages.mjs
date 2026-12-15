@@ -3,9 +3,6 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const replacing = page.baseSeq !== undefined;
       collabMain.append(pageHeader(replacing ? '替代修订 v' + page.baseSeq : '发布共享更新', focusHeading));
 
-      const card = element('section', 'card');
-      const form = element('form', 'card-body');
-
       if (!page.draft) {
         page.draft = {
           sourceMemberId: '',
@@ -16,6 +13,59 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           risk: page.risk || 'normal'
         };
       }
+
+      // Optional quick-pick for replacing an existing active revision (placed outside <form> so form field indices stay stable)
+      const activeChoices = [];
+      const seenSeq = new Set();
+      for (const rev of [...(state.activeGroup?.recentRevisions || []), ...(state.revisions || [])]) {
+        if (rev.status === 'active' && !seenSeq.has(rev.seq)) {
+          seenSeq.add(rev.seq);
+          activeChoices.push(rev);
+        }
+      }
+      if (activeChoices.length > 0 && !page.lockedBaseSeq) {
+        const quickBox = element('div', 'card');
+        const quickBody = element('div', 'card-body');
+        const quickField = element('label', 'field');
+        quickField.append(element('span', 'field-label', '发布方式（可快速替代现行修订）'));
+        const quickSel = element('select', 'select-input');
+        quickSel.id = 'select-replace-target';
+        quickSel.setAttribute('aria-label', '选择新建或替代已有修订');
+        const newOpt = element('option', undefined, '新建独立修订');
+        newOpt.value = '';
+        quickSel.append(newOpt);
+        for (const rev of activeChoices) {
+          const opt = element('option', undefined, '替代 v' + rev.seq + ' · ' + rev.title + ' (' + rev.subject + ')');
+          opt.value = String(rev.seq);
+          if (page.baseSeq === rev.seq) opt.selected = true;
+          quickSel.append(opt);
+        }
+        quickSel.addEventListener('change', () => {
+          const chosenSeq = Number(quickSel.value);
+          if (!chosenSeq) {
+            page.baseSeq = undefined;
+            page.draft.subject = 'note.' + Date.now().toString(36);
+          } else {
+            const target = activeChoices.find(item => item.seq === chosenSeq);
+            if (target) {
+              page.baseSeq = target.seq;
+              page.draft.subject = target.subject;
+              page.draft.topic = target.topic;
+              if (!page.draft.title) page.draft.title = target.title;
+              page.draft.risk = target.risk;
+            }
+          }
+          state.draftDirty = true;
+          renderWorkspace();
+        });
+        quickField.append(quickSel);
+        quickBody.append(quickField);
+        quickBox.append(quickBody);
+        collabMain.append(quickBox);
+      }
+
+      const card = element('section', 'card');
+      const form = element('form', 'card-body');
 
       if (page.conflictMessage) {
         const conflict = element('div', 'banner error');
@@ -92,14 +142,53 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       titleField.append(titleInput);
 
       const bodyField = element('label', 'field');
-      bodyField.append(element('span', 'field-label', '变更正文与依据'));
+      const bodyLabel = element('span', 'field-label');
+      const charCount = element('span', 'section-note', (page.draft.body || '').length + ' / 800');
+      bodyLabel.append(element('span', undefined, '变更正文与依据'), charCount);
+      bodyField.append(bodyLabel);
       const bodyInput = element('textarea', 'textarea-input');
       bodyInput.maxLength = 800;
       bodyInput.required = true;
       bodyInput.placeholder = '写清已确认事实、变更内容及待确认项（最多 800 字符）';
       bodyInput.value = page.draft.body;
-      bodyInput.addEventListener('input', () => { page.draft.body = bodyInput.value; state.draftDirty = true; });
+      bodyInput.addEventListener('input', () => {
+        page.draft.body = bodyInput.value;
+        charCount.textContent = bodyInput.value.length + ' / 800';
+        state.draftDirty = true;
+      });
       bodyField.append(bodyInput);
+
+      const impactBox = element('div', 'banner');
+      impactBox.id = 'publish-impact-preview';
+      function updateImpactPreview() {
+        impactBox.replaceChildren();
+        const topic = topicSel.value;
+        const sourceId = sourceSel.value;
+        const members = state.activeGroup?.members || [];
+        const subscribed = members.filter(m =>
+          m.membershipId !== sourceId &&
+          Array.isArray(m.topics) &&
+          m.topics.includes(topic)
+        );
+        const activeTargets = subscribed.filter(m => m.mode !== 'paused');
+        const pausedTargets = subscribed.filter(m => m.mode === 'paused');
+        const titleText = subscribed.length > 0
+          ? '预计分发给 ' + subscribed.length + ' 位订阅「' + topicLabel(topic) + '」的成员'
+          : '当前「' + topicLabel(topic) + '」主题暂无其他订阅成员';
+        impactBox.append(element('div', 'banner-title', titleText));
+        if (activeTargets.length > 0) {
+          impactBox.append(element('div', 'field-hint', '待交接：' + activeTargets.map(m => m.name).join('、')));
+        }
+        if (pausedTargets.length > 0) {
+          impactBox.append(element('div', 'field-hint', '已暂停接收：' + pausedTargets.map(m => m.name).join('、')));
+        }
+        if (subscribed.length === 0) {
+          impactBox.append(element('div', 'field-hint', '发布后仍会记录在共享记忆中，后续订阅该主题的成员可见。'));
+        }
+      }
+      sourceSel.addEventListener('change', updateImpactPreview);
+      topicSel.addEventListener('change', updateImpactPreview);
+      updateImpactPreview();
 
       const submit = element('button', 'primary-button full', replacing ? '确认发布替代版本' : '发布到协作组');
       submit.id = 'btn-submit-publish';
@@ -139,7 +228,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         await refreshCollaboration({ groupId: page.groupId });
       });
 
-      form.append(sourceField, topicField, subjectField, riskField, titleField, bodyField, submit);
+      form.append(sourceField, topicField, subjectField, riskField, titleField, bodyField, impactBox, submit);
       card.append(form);
       collabMain.append(card);
     }
@@ -231,6 +320,18 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       if (pendingItems.length === 0) {
         const note = element('div', 'card-body');
         note.append(element('div', 'field-hint', '该会话当前无待接收修订。'));
+        const nextPending = activeReceivers.find(m => m.membershipId !== page.selectedMemberId && (m.counts.approval + m.counts.ready) > 0);
+        if (nextPending) {
+          const nextBtn = element('button', 'primary-button', '切换下一待处理成员：' + nextPending.name + ' (' + (nextPending.counts.approval + nextPending.counts.ready) + ' 项)');
+          nextBtn.type = 'button';
+          nextBtn.addEventListener('click', () => {
+            page.selectedMemberId = nextPending.membershipId;
+            page.preview = null;
+            page.copied = false;
+            void loadMemberInboxForChecklist(page);
+          });
+          note.append(nextBtn);
+        }
         listSec.append(note);
         collabMain.append(listSec);
         return;
@@ -297,6 +398,34 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         renderWorkspace();
       });
       actionWrap.append(genBtn);
+      const quickConfirmBtn = element('button', 'secondary-button', '直接核实已收到（跳过预览）');
+      quickConfirmBtn.id = 'btn-quick-confirm';
+      quickConfirmBtn.type = 'button';
+      quickConfirmBtn.disabled = selectedSeqs.size === 0;
+      let quickConfirmReqId = nextRequestId('qrcpt');
+      quickConfirmBtn.addEventListener('click', async () => {
+        const seqs = Array.from(selectedSeqs).sort((a, b) => a - b);
+        quickConfirmBtn.disabled = true;
+        const res = await sendCollab('collab.confirmReceipt', {
+          groupId: page.groupId,
+          membershipId: page.selectedMemberId,
+          seqs
+        }, { requestId: quickConfirmReqId, expectedStateRevision: state.stateRevision });
+        quickConfirmBtn.disabled = false;
+        if (!res.ok) {
+          if (res.error?.outcome !== 'unknown') quickConfirmReqId = nextRequestId('qrcpt');
+          setNotice('error', '核实接收失败', res.error?.message || '');
+          return;
+        }
+        quickConfirmReqId = nextRequestId('qrcpt');
+        state.stateRevision = res.stateRevision;
+        page.preview = null;
+        page.copied = false;
+        setNotice('ok', '已记录手工接收回执', '已直接核实 ' + seqs.map(s => 'v' + s).join(', ') + '。');
+        await refreshCollaboration({ groupId: page.groupId, skipRevisions: true });
+        await loadMemberInboxForChecklist(page);
+      });
+      actionWrap.append(quickConfirmBtn);
       listSec.append(actionWrap);
       collabMain.append(listSec);
 
@@ -398,6 +527,13 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       );
 
       const actions = element('div', 'btn-row');
+      if (rev.status !== 'active' && rev.activeHeadSeq) {
+        const jumpBtn = element('button', 'primary-button', '查看现行版本 v' + rev.activeHeadSeq);
+        jumpBtn.id = 'btn-jump-active-head';
+        jumpBtn.type = 'button';
+        jumpBtn.addEventListener('click', () => openRevisionDetail(rev.groupId, rev.activeHeadSeq, jumpBtn));
+        actions.append(jumpBtn);
+      }
       if (rev.status === 'active') {
         const replaceBtn = element('button', 'primary-button', '替代为新版本');
         replaceBtn.type = 'button';
@@ -405,6 +541,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           kind: 'publish',
           groupId: rev.groupId,
           baseSeq: rev.seq,
+          lockedBaseSeq: true,
           subject: rev.subject,
           topic: rev.topic,
           title: rev.title,
@@ -462,5 +599,44 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
 
       card.append(body);
       collabMain.append(card);
+
+      if (rev.status === 'active' && Array.isArray(rev.deliveries)) {
+        const receivedCount = rev.deliveries.filter(d => d.state === 'received').length;
+        const delSec = section('成员接收明细', receivedCount + ' / ' + rev.deliveries.length + ' 已接收');
+        const list = element('div', 'row-list');
+        if (rev.deliveries.length === 0) {
+          const note = element('div', 'card-body');
+          note.append(element('div', 'field-hint', '当前没有订阅此主题的其他活跃成员。'));
+          list.append(note);
+        } else {
+          for (const item of rev.deliveries) {
+            const row = element('div', 'static-row');
+            const head = element('div', 'row-head');
+            head.append(
+              element('span', 'row-title', item.name + ' · ' + item.agent),
+              element('span', 'tag' + (item.state === 'received' ? ' ok' : item.state === 'paused' ? '' : ' critical'), inboxStateLabel(item.state))
+            );
+            const sub = element('div', 'row-sub');
+            sub.append(
+              element('span', undefined, item.role + (item.receivedAtMs ? ' · ' + formatTime(item.receivedAtMs) : '')),
+              (() => {
+                if (item.state === 'received' || item.state === 'paused') return element('span', undefined, '');
+                const handoffBtn = element('button', 'link-button', '去交接 →');
+                handoffBtn.type = 'button';
+                handoffBtn.addEventListener('click', () => pushPage({
+                  kind: 'syncChecklist',
+                  groupId: rev.groupId,
+                  initialMemberId: item.membershipId
+                }, handoffBtn));
+                return handoffBtn;
+              })()
+            );
+            row.append(head, sub);
+            list.append(row);
+          }
+        }
+        delSec.append(list);
+        collabMain.append(delSec);
+      }
     }
 `;

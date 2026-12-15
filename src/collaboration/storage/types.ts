@@ -66,10 +66,23 @@ export interface RevisionSummary {
   publishedAtMs: number;
 }
 
+export interface RevisionDeliveryStatus {
+  membershipId: string;
+  sessionId: string;
+  name: string;
+  role: string;
+  agent: string;
+  mode: SessionRecord['mode'];
+  state: 'received' | 'paused' | 'approval' | 'ready';
+  receivedAtMs?: number;
+}
+
 export interface RevisionDetail extends RevisionSummary {
   baseSeq?: number;
   authorMembershipId?: string;
   body: string;
+  activeHeadSeq?: number;
+  deliveries?: RevisionDeliveryStatus[];
 }
 
 export interface InboxCounts {
@@ -102,6 +115,7 @@ export interface SessionDetail {
 }
 
 export interface MemberOverview extends MemberSummary {
+  topics: string[];
   counts: InboxCounts;
   hasGap: boolean;
   highestReceivedSeq?: number;

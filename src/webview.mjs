@@ -3,6 +3,7 @@ import { COLLAB_HANDOFF_PAGES_SCRIPT } from './webview/collab-handoff-pages.mjs'
 import { COLLAB_HOME_SCRIPT } from './webview/collab-home-script.mjs';
 import { COLLAB_SESSION_PAGES_SCRIPT } from './webview/collab-session-pages.mjs';
 import { WEBVIEW_STYLES } from './webview/styles.mjs';
+import { USAGE_CHARTS_SCRIPT } from './webview/usage-charts.mjs';
 import { USAGE_CLIENT_SCRIPT } from './webview/usage-script.mjs';
 
 /**
@@ -24,7 +25,7 @@ export function getWebviewHtml(nonce) {
 <body>
   <header class="toolbar">
     <div>
-      <div class="eyebrow">Multi-agent collaboration &amp; usage</div>
+      <div class="eyebrow">多 Agent 协作与本地用量</div>
       <h1>Extensor</h1>
     </div>
     <div class="actions">
@@ -53,14 +54,21 @@ export function getWebviewHtml(nonce) {
   <section id="stats-main" class="content hidden">
     <div id="collab-stats-slot"></div>
     <div class="scope-bar">
-      <div class="segmented" role="group" aria-label="用量范围">
-        <button class="scope-button" type="button" data-scope="current" aria-pressed="false">Workspace</button>
-        <button class="scope-button" type="button" data-scope="all" aria-pressed="false">All</button>
+      <div class="scope-controls">
+        <div class="segmented" role="group" aria-label="用量范围">
+          <button class="scope-button" type="button" data-scope="current" aria-pressed="false">当前工作区</button>
+          <button class="scope-button" type="button" data-scope="all" aria-pressed="false">全局</button>
+        </div>
+        <div class="segmented" role="group" aria-label="统计时段">
+          <button class="scope-button" type="button" data-day-range="all" aria-pressed="true">全部</button>
+          <button class="scope-button" type="button" data-day-range="7d" aria-pressed="false">近7日</button>
+          <button class="scope-button" type="button" data-day-range="today" aria-pressed="false">今日</button>
+        </div>
       </div>
       <span id="scope-meta" class="scope-meta"></span>
     </div>
     <div id="content" class="content">
-      <div class="loading"><span class="spinner"></span><span>Scanning local usage...</span></div>
+      <div class="loading"><span class="spinner"></span><span>正在扫描本地用量...</span></div>
     </div>
     <div id="footer" class="footer"></div>
   </section>
@@ -71,7 +79,8 @@ export function getWebviewHtml(nonce) {
     const footer = document.getElementById('footer');
     const refresh = document.getElementById('refresh');
     const scopeMeta = document.getElementById('scope-meta');
-    const scopeButtons = Array.from(document.querySelectorAll('.scope-button'));
+    const scopeButtons = Array.from(document.querySelectorAll('.scope-button[data-scope]'));
+    const dayRangeButtons = Array.from(document.querySelectorAll('.scope-button[data-day-range]'));
     const tabButtons = Array.from(document.querySelectorAll('.tab-button'));
     const contextBar = document.getElementById('context-bar');
     const noticeSlot = document.getElementById('notice-slot');
@@ -84,6 +93,7 @@ export function getWebviewHtml(nonce) {
     ${COLLAB_HOME_SCRIPT}
     ${COLLAB_SESSION_PAGES_SCRIPT}
     ${COLLAB_HANDOFF_PAGES_SCRIPT}
+    ${USAGE_CHARTS_SCRIPT}
     ${USAGE_CLIENT_SCRIPT}
 
     document.getElementById('settings').addEventListener('click', () => vscode.postMessage({ type: 'openSettings' }));
@@ -94,9 +104,25 @@ export function getWebviewHtml(nonce) {
     for (const button of scopeButtons) {
       button.addEventListener('click', () => vscode.postMessage({ type: 'setScope', scope: button.dataset.scope }));
     }
+    for (const button of dayRangeButtons) {
+      button.addEventListener('click', () => {
+        usageDateRange = button.dataset.dayRange || 'all';
+        selectedUsageDay = '';
+        persistUiState();
+        if (lastGoodPayload && lastGoodPayload.ok) {
+          renderData(lastGoodPayload, lastPayload && !lastPayload.ok ? lastPayload : null);
+        } else {
+          for (const b of dayRangeButtons) {
+            b.setAttribute('aria-pressed', b.dataset.dayRange === usageDateRange ? 'true' : 'false');
+          }
+        }
+      });
+    }
     for (const button of tabButtons) {
       button.addEventListener('click', () => switchTab(button.dataset.tab));
     }
+
+    restoreUiState();
 
     window.addEventListener('message', event => {
       const message = event.data;
@@ -129,6 +155,8 @@ export function getWebviewHtml(nonce) {
           renderWorkspace();
           return;
         }
+        const savedGroup = state.activeGroupByRoot[message.context.selectedRootId || 'default'];
+        if (savedGroup) state.activeGroupId = savedGroup;
         if (!state.draftDirty) state.stack = [];
         void refreshCollaboration({ preserveEditing: true });
         return;

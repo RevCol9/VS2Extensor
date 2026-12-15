@@ -45,7 +45,42 @@ test('summarizes usage by model, source, project and day', () => {
   assert.equal(summary.models[0].model, 'Claude Sonnet');
   assert.equal(summary.projects[0].name, 'extensor');
   assert.equal(summary.recent[0].status, 'error');
-  assert.deepEqual(summary.days, [{ date: '2026-12-12', requests: 2, tokens: 415 }]);
+  assert.deepEqual(summary.days, [{
+    date: '2026-12-12',
+    requests: 2,
+    tokens: 415,
+    inputTokens: 300,
+    cacheReadTokens: 50,
+    outputTokens: 65,
+    errors: 1
+  }]);
+  assert.equal(summary.ranges?.today.totalRequests, 2);
+  assert.equal(summary.ranges?.['7d'].totalTokens, 415);
+  assert.equal(summary.ranges?.all.totalTokens, 415);
+  assert.ok(Array.isArray(summary.todayHours) && summary.todayHours.length >= 13);
+  assert.equal(summary.todayHours[11].tokens, 175);
+  assert.equal(summary.todayHours[12].tokens, 240);
+});
+
+test('splits all, 7d, and today range summaries in one pass', () => {
+  const now = Date.parse('2026-12-12T15:30:00+08:00');
+  const dayMs = 24 * 60 * 60 * 1000;
+  const dashboard = {
+    updatedAtMs: now,
+    requests: [
+      { id: 'old', timestampMs: now - 10 * dayMs, model: 'm-old', source: 'app', inputTokens: 100, outputTokens: 20 },
+      { id: 'mid', timestampMs: now - 3 * dayMs, model: 'm-7d', source: 'codex', inputTokens: 200, outputTokens: 50 },
+      { id: 'now', timestampMs: now - 60_000, model: 'm-today', source: 'claude-code', inputTokens: 300, cacheReadTokens: 100, outputTokens: 80 }
+    ]
+  };
+  const summary = summarizeDashboard(dashboard, { now });
+  assert.equal(summary.ranges?.all.totalRequests, 3);
+  assert.equal(summary.ranges?.all.totalTokens, 850);
+  assert.equal(summary.ranges?.['7d'].totalRequests, 2);
+  assert.equal(summary.ranges?.['7d'].totalTokens, 730);
+  assert.equal(summary.ranges?.today.totalRequests, 1);
+  assert.equal(summary.ranges?.today.totalTokens, 480);
+  assert.equal(summary.ranges?.today.models[0].model, 'm-today');
 });
 
 test('handles an empty dashboard', () => {

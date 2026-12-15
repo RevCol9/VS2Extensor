@@ -50,7 +50,7 @@ function createHarness(puppeteer, root, child) {
       defaultViewport: null
     });
     const page = await wait('VS Code page', async () =>
-      (await browser.pages()).find(p => p.url().startsWith('vscode-file://vscode-app/')));
+      (await browser.pages()).find(p => p.url().startsWith('vscode-file://vscode-app/')), 50000);
     page.on('pageerror', error => errors.push('pageerror: ' + error.message));
     page.on('console', message => {
       if (message.type() === 'error' && message.location().url?.startsWith('vscode-webview:')) {

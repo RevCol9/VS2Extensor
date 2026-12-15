@@ -5,36 +5,103 @@ export const USAGE_CLIENT_SCRIPT = `
       if (lastPayload) return;
       content.replaceChildren();
       const loading = element('div', 'loading');
-      loading.append(element('span', 'spinner'), element('span', undefined, 'Scanning local usage...'));
+      loading.append(element('span', 'spinner'), element('span', undefined, '正在扫描本地用量...'));
       content.append(loading);
     }
 
-    function metric(label, value, detail) {
+    function selectActiveRangeData(payloadData) {
+      if (payloadData?.ranges && payloadData.ranges[usageDateRange]) {
+        return payloadData.ranges[usageDateRange];
+      }
+      return payloadData;
+    }
+
+    function seriesPointsForRange(payloadData, rangeData) {
+      if (usageDateRange === 'today' && Array.isArray(payloadData?.todayHours) && payloadData.todayHours.length > 0) {
+        return {
+          isHourly: true,
+          points: payloadData.todayHours.map(h => ({
+            key: h.hour,
+            requests: h.requests || 0,
+            tokens: h.tokens || 0,
+            inputTokens: h.inputTokens || 0,
+            cacheReadTokens: h.cacheReadTokens || 0,
+            outputTokens: h.outputTokens || 0,
+            errors: h.errors || 0
+          }))
+        };
+      }
+      const days = Array.isArray(rangeData?.days) ? rangeData.days : [];
+      return {
+        isHourly: false,
+        points: days.map(day => ({
+          key: day.date,
+          requests: day.requests || 0,
+          tokens: day.tokens || 0,
+          inputTokens: day.inputTokens || 0,
+          cacheReadTokens: day.cacheReadTokens || 0,
+          outputTokens: day.outputTokens || 0,
+          errors: day.errors || 0
+        }))
+      };
+    }
+
+    function sparkStats(values, formatter) {
+      const clean = values.map(v => Math.max(0, Number(v) || 0));
+      if (!clean.length) return { avg: formatter(0), peak: formatter(0) };
+      const sum = clean.reduce((a, b) => a + b, 0);
+      const peak = Math.max(...clean);
+      return { avg: formatter(sum / clean.length), peak: formatter(peak) };
+    }
+
+    function metricCard(config) {
       const card = element('section', 'metric');
-      card.append(element('div', 'metric-label', label));
-      card.append(element('div', 'metric-value', value));
-      if (detail) card.append(element('div', 'metric-detail', detail));
+      const top = element('div', 'metric-top');
+      const head = element('div', 'metric-head');
+      const dot = element('span', 'metric-dot');
+      dot.style.background = config.color;
+      head.append(dot, element('span', 'metric-label', config.label));
+      top.append(
+        head,
+        element('div', 'metric-value', config.value),
+        element('div', 'metric-detail', config.detail)
+      );
+      const meta = element('div', 'metric-meta');
+      meta.append(
+        element('span', undefined, '均值 ' + config.avgText),
+        element('span', undefined, '峰值 ' + config.peakText)
+      );
+      top.append(meta);
+      card.append(top);
+      const spark = element('div', 'metric-spark');
+      spark.append(buildSparklineSvg(config.series, config.color, config.fixedMax));
+      card.append(spark);
       return card;
     }
 
-    function renderScope(payload) {
+    function renderScope(payload, rangeData) {
       for (const button of scopeButtons) {
         const selected = button.dataset.scope === payload.scope;
         button.setAttribute('aria-pressed', selected ? 'true' : 'false');
         if (button.dataset.scope === 'current') button.disabled = payload.workspaceCount === 0;
       }
+      for (const button of dayRangeButtons) {
+        const selected = button.dataset.dayRange === usageDateRange;
+        button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      }
+      const rangeSuffix = usageDateRange === 'today' ? '今日' : usageDateRange === '7d' ? '近7日' : '全部';
       scopeMeta.textContent = payload.scope === 'current'
-        ? payload.workspaceCount + (payload.workspaceCount === 1 ? ' workspace' : ' workspaces')
-        : payload.totalRecords + ' records';
+        ? payload.workspaceCount + ' 个工作区 · ' + (rangeData?.totalRequests ?? payload.totalRecords) + ' 条'
+        : (rangeData?.totalRequests ?? payload.totalRecords) + ' 条记录（' + rangeSuffix + '）';
       scopeMeta.title = payload.unattributedRecords > 0
-        ? payload.unattributedRecords + ' unattributed records'
+        ? '另有 ' + payload.unattributedRecords + ' 条未归属工作区记录'
         : '';
     }
 
     function renderAgents(sources, totalTokens) {
-      const root = section('Agents', sources.length + ' active');
+      const root = section('Agent 分布', sources.length + ' 个活跃');
       const list = element('div', 'agent-list');
-      if (!sources.length) list.append(element('span', 'section-note', 'No usage recorded'));
+      if (!sources.length) list.append(element('div', 'card-body', '当前范围暂无 Agent 用量记录。'));
       for (const source of sources) {
         const total = Math.max(1, Number(totalTokens) || 0);
         const share = Math.max(0, Math.min(1, source.tokens / total));
@@ -54,7 +121,7 @@ export const USAGE_CLIENT_SCRIPT = `
           element(
             'div',
             'agent-detail',
-            compactNumber(source.tokens) + ' tokens / ' + source.requests + ' requests'
+            compactNumber(source.tokens) + ' Token · ' + source.requests + ' 次请求'
           )
         );
         list.append(row);
@@ -66,12 +133,12 @@ export const USAGE_CLIENT_SCRIPT = `
     function renderProviderHealth(providers) {
       const issues = providers.filter(provider => provider.status !== 'ok').length;
       const root = section(
-        'Data sources',
-        issues > 0 ? issues + (issues === 1 ? ' issue' : ' issues') : 'healthy'
+        '数据源状态',
+        issues > 0 ? issues + ' 项异常' : '全部正常'
       );
       const list = element('div', 'provider-list');
       if (!providers.length) {
-        list.append(element('div', 'section-note', 'No providers enabled'));
+        list.append(element('div', 'card-body', '未启用任何本地数据源'));
       }
       for (const provider of providers) {
         const row = element('div', 'provider-row ' + provider.status);
@@ -81,96 +148,19 @@ export const USAGE_CLIENT_SCRIPT = `
           element('span', 'provider-dot'),
           element('span', 'provider-name', provider.label)
         );
-        const detail = provider.message ||
-          (provider.recordCount + (provider.recordCount === 1 ? ' record' : ' records'));
+        const detail = provider.message || (provider.recordCount + ' 条记录');
         const detailNode = element('div', 'provider-detail', detail);
         detailNode.title = [detail, provider.path].filter(Boolean).join('\\n');
         const stateNode = element(
           'span',
           'provider-state',
-          provider.status === 'error' ? 'Error' : provider.status === 'warning' ? 'Limited' : 'OK'
+          provider.status === 'error' ? '异常' : provider.status === 'warning' ? '受限' : '正常'
         );
         main.append(title, detailNode);
         row.append(main, stateNode);
         list.append(row);
       }
       root.append(list);
-      return root;
-    }
-
-    function localDayKey(timestampMs) {
-      const d = new Date(timestampMs);
-      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-    }
-
-    function filterDayBuckets(days) {
-      if (usageDateRange === 'today') {
-        const today = localDayKey(Date.now());
-        return days.filter(day => day.date === today);
-      }
-      if (usageDateRange === '7d') {
-        return days.slice(-7);
-      }
-      return days;
-    }
-
-    function renderActivity(days) {
-      const visibleDays = filterDayBuckets(days);
-      const rangeLabel = usageDateRange === 'today' ? 'Today' : usageDateRange === '7d' ? 'Last 7 days' : 'Last ' + days.length + ' days';
-      const root = section('Daily activity', rangeLabel);
-      const controls = element('div', 'card-body');
-      const rangeBar = element('div', 'segmented');
-      rangeBar.setAttribute('role', 'group');
-      rangeBar.setAttribute('aria-label', '按日视图范围');
-      for (const opt of [{ id: 'all', label: '全部' }, { id: '7d', label: '近7日' }, { id: 'today', label: '今日' }]) {
-        const btn = element('button', 'scope-button', opt.label);
-        btn.type = 'button';
-        btn.dataset.dayRange = opt.id;
-        btn.setAttribute('aria-pressed', usageDateRange === opt.id ? 'true' : 'false');
-        btn.addEventListener('click', () => {
-          usageDateRange = opt.id;
-          selectedUsageDay = '';
-          if (lastGoodPayload && lastGoodPayload.ok) renderData(lastGoodPayload, lastPayload && !lastPayload.ok ? lastPayload : null);
-        });
-        rangeBar.append(btn);
-      }
-      controls.append(rangeBar);
-      const selectedBucket = selectedUsageDay ? visibleDays.find(day => day.date === selectedUsageDay) : null;
-      const totalDayTokens = visibleDays.reduce((sum, day) => sum + (Number(day.tokens) || 0), 0);
-      const totalDayReqs = visibleDays.reduce((sum, day) => sum + (Number(day.requests) || 0), 0);
-      controls.append(element(
-        'div',
-        'field-hint',
-        selectedBucket
-          ? selectedBucket.date + '：' + compactNumber(selectedBucket.tokens) + ' tokens / ' + selectedBucket.requests + ' requests（单日聚合桶）'
-          : visibleDays.length > 0
-            ? rangeLabel + ' 聚合：' + compactNumber(totalDayTokens) + ' tokens / ' + totalDayReqs + ' requests（点击柱体查看单日）'
-            : '当前日期范围暂无记录（已聚合时间桶，无磁盘重扫）。'
-      ));
-      root.append(controls);
-
-      const chart = element('div', 'chart');
-      const max = Math.max(1, ...visibleDays.map(day => day.tokens || day.requests));
-      for (const day of visibleDays) {
-        const wrap = element('button', 'bar-wrap');
-        wrap.type = 'button';
-        wrap.style.border = '0';
-        wrap.style.background = 'transparent';
-        wrap.style.padding = '0';
-        wrap.style.cursor = 'pointer';
-        wrap.title = day.date + ': ' + compactNumber(day.tokens) + ' tokens / ' + day.requests + ' requests';
-        wrap.setAttribute('aria-label', wrap.title);
-        wrap.addEventListener('click', () => {
-          selectedUsageDay = selectedUsageDay === day.date ? '' : day.date;
-          if (lastGoodPayload && lastGoodPayload.ok) renderData(lastGoodPayload, lastPayload && !lastPayload.ok ? lastPayload : null);
-        });
-        const bar = element('div', 'bar');
-        bar.style.height = Math.max(4, Math.round(((day.tokens || day.requests) / max) * 100)) + '%';
-        wrap.append(bar);
-        chart.append(wrap);
-      }
-      if (!visibleDays.length) chart.append(element('span', 'section-note', 'No activity recorded in range'));
-      root.append(chart);
       return root;
     }
 
@@ -182,15 +172,23 @@ export const USAGE_CLIENT_SCRIPT = `
       for (const header of headers) headRow.append(element('th', header.numeric ? 'numeric' : '', header.label));
       thead.append(headRow);
       const tbody = element('tbody');
-      for (const row of rows) {
+      if (!rows.length) {
         const tr = element('tr');
-        row.forEach((cell, index) => {
-          const td = element('td', headers[index]?.numeric ? 'numeric' : '');
-          if (cell?.node) td.append(cell.node);
-          else td.textContent = String(cell ?? '');
-          tr.append(td);
-        });
+        const td = element('td', 'section-note', '当前时间范围暂无记录');
+        td.colSpan = headers.length;
+        tr.append(td);
         tbody.append(tr);
+      } else {
+        for (const row of rows) {
+          const tr = element('tr');
+          row.forEach((cell, index) => {
+            const td = element('td', headers[index]?.numeric ? 'numeric' : '');
+            if (cell?.node) td.append(cell.node);
+            else td.textContent = String(cell ?? '');
+            tr.append(td);
+          });
+          tbody.append(tr);
+        }
       }
       tbl.append(thead, tbody);
       wrap.append(tbl);
@@ -198,59 +196,130 @@ export const USAGE_CLIENT_SCRIPT = `
     }
 
     function statusNode(status) {
-      const node = element('span', 'status ' + (status === 'error' ? 'error' : ''), status === 'error' ? 'Error' : 'OK');
+      const node = element('span', 'status ' + (status === 'error' ? 'error' : ''), status === 'error' ? '失败' : '正常');
       return { node };
     }
 
     function renderData(payload, staleFailure) {
-      const data = payload.data;
-      renderScope(payload);
+      const rangeData = selectActiveRangeData(payload.data);
+      renderScope(payload, rangeData);
       if (staleFailure) {
         scopeMeta.textContent = '';
         scopeMeta.title = '';
       }
+
+      const { isHourly, points } = seriesPointsForRange(payload.data, rangeData);
+      const reqSeries = points.map(p => p.requests);
+      const tokSeries = points.map(p => p.tokens);
+      const cacheSeries = points.map(p => {
+        const denom = (p.inputTokens || 0) + (p.cacheReadTokens || 0);
+        return denom > 0 ? (p.cacheReadTokens || 0) / denom : 0;
+      });
+      const errSeries = points.map(p => p.requests > 0 ? (p.errors || 0) / p.requests : 0);
+
+      const reqSpk = sparkStats(reqSeries, v => compactNumber(Math.round(v)));
+      const tokSpk = sparkStats(tokSeries, v => compactNumber(Math.round(v)));
+      const cacheSpk = sparkStats(cacheSeries, v => formatPercent(v));
+      const errSpk = sparkStats(errSeries, v => formatPercent(v));
+
       const grid = element('div', 'metric-grid');
       grid.append(
-        metric('Requests', compactNumber(data.totalRequests), data.totalErrors + ' errors'),
-        metric('Tokens', compactNumber(data.totalTokens), compactNumber(data.inputTokens) + ' input / ' + compactNumber(data.outputTokens) + ' output'),
-        metric('Cache reuse', formatPercent(data.cacheHitRate), compactNumber(data.cacheReadTokens) + ' cached tokens'),
-        metric('Error rate', formatPercent(data.errorRate), data.totalErrors + ' failed requests')
+        metricCard({
+          label: '请求数',
+          value: compactNumber(rangeData.totalRequests),
+          detail: rangeData.totalErrors > 0 ? rangeData.totalErrors + ' 次失败' : '全部成功',
+          color: 'var(--vscode-charts-blue)',
+          series: reqSeries,
+          avgText: reqSpk.avg,
+          peakText: reqSpk.peak
+        }),
+        metricCard({
+          label: 'Token 总量',
+          value: compactNumber(rangeData.totalTokens),
+          detail: '入 ' + compactNumber(rangeData.inputTokens) + ' / 出 ' + compactNumber(rangeData.outputTokens),
+          color: 'var(--vscode-charts-green)',
+          series: tokSeries,
+          avgText: tokSpk.avg,
+          peakText: tokSpk.peak
+        }),
+        metricCard({
+          label: '缓存复用',
+          value: formatPercent(rangeData.cacheHitRate),
+          detail: '命中 ' + compactNumber(rangeData.cacheReadTokens),
+          color: 'var(--vscode-charts-purple, var(--vscode-charts-blue))',
+          series: cacheSeries,
+          fixedMax: 1,
+          avgText: cacheSpk.avg,
+          peakText: cacheSpk.peak
+        }),
+        metricCard({
+          label: '错误率',
+          value: formatPercent(rangeData.errorRate),
+          detail: rangeData.totalErrors + ' / ' + rangeData.totalRequests + ' 次',
+          color: 'var(--vscode-charts-red, var(--vscode-errorForeground))',
+          series: errSeries,
+          fixedMax: 1,
+          avgText: errSpk.avg,
+          peakText: errSpk.peak
+        })
       );
+
+      const rangeLabel = usageDateRange === 'today'
+        ? (isHourly ? '今日按小时' : '今日')
+        : usageDateRange === '7d'
+          ? '近 7 日'
+          : '近 ' + Math.max(points.length, 1) + ' 日';
+
+      const trendCard = buildTrendCard(points, {
+        title: '用量趋势',
+        rangeLabel,
+        isHourly,
+        selectedKey: selectedUsageDay,
+        onSelectPoint: key => {
+          selectedUsageDay = selectedUsageDay === key ? '' : key;
+          if (lastGoodPayload && lastGoodPayload.ok) {
+            renderData(lastGoodPayload, lastPayload && !lastPayload.ok ? lastPayload : null);
+          }
+        }
+      });
+
       const nodes = [];
       if (staleFailure) {
         const staleBox = element('div', 'banner warn');
         staleBox.setAttribute('role', 'status');
         staleBox.append(
           element('div', 'banner-title', '用量刷新失败 · 以下为最近可信快照（已过期）'),
-          element('div', undefined, staleFailure.message || 'Extensor could not refresh local usage data.')
+          element('div', undefined, staleFailure.message || '无法刷新本地用量数据，请检查数据源目录。')
         );
         const actions = element('div', 'empty-actions');
-        const retry = element('button', 'primary-button', 'Retry');
+        const retry = element('button', 'primary-button', '重试扫描');
         retry.type = 'button';
         retry.addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
         actions.append(retry);
         staleBox.append(actions);
         nodes.push(staleBox);
       }
-      nodes.push(
-        grid,
-        renderProviderHealth(payload.providers || []),
-        renderAgents(data.sources, data.totalTokens),
-        renderActivity(data.days)
+
+      const lowerSplit = element('div', 'stats-two-col');
+      lowerSplit.append(
+        renderAgents(rangeData.sources, rangeData.totalTokens),
+        renderProviderHealth(payload.providers || [])
       );
+
+      nodes.push(grid, trendCard, lowerSplit);
       content.replaceChildren(...nodes);
 
-      const modelSection = section('Models', data.models.length + ' detected');
+      const modelSection = section('模型分布', rangeData.models.length + ' 个模型');
       modelSection.append(table(
-        [{ label: 'Model' }, { label: 'Requests', numeric: true }, { label: 'Tokens', numeric: true }],
-        data.models.slice(0, 8).map(model => [model.model, compactNumber(model.requests), compactNumber(model.tokens)])
+        [{ label: '模型' }, { label: '请求', numeric: true }, { label: 'Token', numeric: true }],
+        rangeData.models.slice(0, 8).map(model => [model.model, compactNumber(model.requests), compactNumber(model.tokens)])
       ));
       content.append(modelSection);
 
-      const recentSection = section('Recent requests', data.recent.length + ' shown');
+      const recentSection = section('最近请求', rangeData.recent.length + ' 条');
       recentSection.append(table(
-        [{ label: 'Time' }, { label: 'Model' }, { label: 'Source' }, { label: 'Tokens', numeric: true }, { label: 'Status' }],
-        data.recent.map(item => [
+        [{ label: '时间' }, { label: '模型' }, { label: '来源' }, { label: 'Token', numeric: true }, { label: '状态' }],
+        rangeData.recent.map(item => [
           formatTime(item.timestampMs),
           item.model,
           item.source,
@@ -260,8 +329,8 @@ export const USAGE_CLIENT_SCRIPT = `
       ));
       content.append(recentSection);
 
-      footer.textContent = payload.providers.length + ' providers / scanned in ' + payload.durationMs + ' ms' +
-        ' · Session attribution unavailable (manual edition)';
+      footer.textContent = '已启用 ' + payload.providers.length + ' 个数据源 · 扫描耗时 ' + payload.durationMs + ' ms' +
+        ' · 手工版暂不支持按会话归属用量';
       footer.title = payload.providers
         .map(provider => provider.label + (provider.path ? ': ' + provider.path : ''))
         .join('\\n');
@@ -275,19 +344,19 @@ export const USAGE_CLIENT_SCRIPT = `
       scopeMeta.textContent = '';
       scopeMeta.title = '';
       footer.title = '';
-      const root = section('Usage data unavailable');
+      const root = section('本地用量暂不可用');
       const empty = element('div', 'empty');
-      empty.append(element('h2', 'empty-title', payload.code === 'DATA_DIRECTORY_NOT_FOUND' ? 'Antigravity data not found' : 'Scan failed'));
-      empty.append(element('p', 'empty-copy', payload.message || 'Extensor could not read the selected usage data.'));
-      empty.append(element('div', 'path', payload.dataDir || 'No data directory selected'));
+      empty.append(element('h2', 'empty-title', payload.code === 'DATA_DIRECTORY_NOT_FOUND' ? '未找到本地数据目录' : '本地用量扫描失败'));
+      empty.append(element('p', 'empty-copy', payload.message || 'Extensor 无法读取所选本地用量数据。'));
+      empty.append(element('div', 'path', payload.dataDir || '未配置数据目录'));
       const actions = element('div', 'empty-actions');
-      const retry = element('button', 'primary-button', 'Retry');
+      const retry = element('button', 'primary-button', '重试扫描');
       retry.type = 'button';
       retry.addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
       actions.append(retry);
       empty.append(actions);
       root.append(empty);
       content.replaceChildren(root);
-      footer.textContent = 'Open Extensor settings to configure provider data directories.';
+      footer.textContent = '点击右上角设置按钮可配置 Antigravity / Codex / Claude Code 本地数据目录。';
     }
 `;

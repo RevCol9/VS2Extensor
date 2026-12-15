@@ -39,6 +39,105 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       collabMain.append(card);
     }
 
+    function renderManageGroupPage(page, focusHeading) {
+      const group = page.group;
+      collabMain.append(pageHeader('管理协作组 · ' + group.name, focusHeading));
+
+      const renameCard = element('section', 'card');
+      const renameForm = element('form', 'card-body');
+      const nameField = element('label', 'field');
+      nameField.append(element('span', 'field-label', '重命名协作组'));
+      const nameInput = element('input', 'text-input');
+      nameInput.id = 'input-rename-group';
+      nameInput.maxLength = 32;
+      nameInput.required = true;
+      nameInput.value = page.draftName !== undefined ? page.draftName : group.name;
+      nameInput.addEventListener('input', () => {
+        page.draftName = nameInput.value;
+        state.draftDirty = true;
+      });
+      nameField.append(nameInput, element('span', 'field-hint', '仅修改组名，不影响组内会话或历史修订。'));
+
+      const renameBtn = element('button', 'primary-button full', '保存新组名');
+      renameBtn.id = 'btn-submit-rename-group';
+      renameBtn.type = 'submit';
+      let renameReqId = nextRequestId('rng');
+
+      renameForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        renameBtn.disabled = true;
+        const res = await sendCollab('collab.renameGroup', {
+          groupId: group.id,
+          name: nameInput.value
+        }, { requestId: renameReqId, expectedStateRevision: state.stateRevision });
+        renameBtn.disabled = false;
+        if (!res.ok) {
+          if (res.error?.outcome !== 'unknown') renameReqId = nextRequestId('rng');
+          setNotice('error', '重命名失败', res.error?.message || '');
+          return;
+        }
+        renameReqId = nextRequestId('rng');
+        state.draftDirty = false;
+        state.stack = [];
+        setNotice('ok', '已更新协作组名称', nameInput.value.trim());
+        await refreshCollaboration({ groupId: group.id });
+      });
+
+      renameForm.append(nameField, renameBtn);
+      renameCard.append(renameForm);
+      collabMain.append(renameCard);
+
+      const dangerSec = section('危险操作', '不可恢复');
+      const dangerBody = element('div', 'card-body');
+      if (!page.confirmDelete) {
+        dangerBody.append(element('div', 'field-hint', '删除协作组会移除该组的共享记忆与接收记录；组内会话会自动转为独立会话并保留私有职责与笔记。'));
+        const delBtn = element('button', 'secondary-button danger', '删除当前协作组');
+        delBtn.id = 'btn-delete-group';
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', () => { page.confirmDelete = true; renderWorkspace(); });
+        dangerBody.append(delBtn);
+      } else {
+        const warn = element('div', 'banner warn');
+        warn.append(
+          element('div', 'banner-title', '确认删除协作组「' + group.name + '」？'),
+          element('div', undefined, '该组所有共享修订、订阅和回执将被永久清除；组内会话档案仍会保留在「独立会话」中。')
+        );
+        const row = element('div', 'btn-row');
+        const confirmBtn = element('button', 'secondary-button danger', '确认删除协作组');
+        confirmBtn.id = 'btn-confirm-delete-group';
+        confirmBtn.type = 'button';
+        let delReqId = nextRequestId('delg');
+        confirmBtn.addEventListener('click', async () => {
+          confirmBtn.disabled = true;
+          const res = await sendCollab('collab.deleteGroup', {
+            groupId: group.id
+          }, { requestId: delReqId, expectedStateRevision: state.stateRevision });
+          confirmBtn.disabled = false;
+          if (!res.ok) {
+            if (res.error?.outcome !== 'unknown') delReqId = nextRequestId('delg');
+            setNotice('error', '删除协作组失败', res.error?.message || '');
+            return;
+          }
+          delReqId = nextRequestId('delg');
+          state.draftDirty = false;
+          state.stack = [];
+          state.activeGroupId = undefined;
+          state.revisions = [];
+          state.revisionsCursor = undefined;
+          setNotice('ok', '已删除协作组', group.name + '（原成员已保留为独立会话）');
+          await refreshCollaboration();
+        });
+        const cancelBtn = element('button', 'secondary-button', '取消');
+        cancelBtn.type = 'button';
+        cancelBtn.addEventListener('click', () => { page.confirmDelete = false; renderWorkspace(); });
+        row.append(confirmBtn, cancelBtn);
+        warn.append(row);
+        dangerBody.append(warn);
+      }
+      dangerSec.append(dangerBody);
+      collabMain.append(dangerSec);
+    }
+
     function renderCreateSessionPage(page, focusHeading) {
       collabMain.append(pageHeader(page.groupId ? '添加会话到当前组' : '添加独立会话', focusHeading));
       const info = element('div', 'banner');
@@ -351,6 +450,47 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             await refreshCollaboration({ groupId: targetSel.value });
           });
           memBody.append(targetSel, joinBtn);
+        }
+        if (!page.confirmDeleteSession) {
+          const delSessBtn = element('button', 'secondary-button danger', '删除独立会话');
+          delSessBtn.id = 'btn-delete-session';
+          delSessBtn.type = 'button';
+          delSessBtn.addEventListener('click', () => { page.confirmDeleteSession = true; renderWorkspace(); });
+          memBody.append(delSessBtn);
+        } else {
+          const warn = element('div', 'banner warn');
+          warn.append(
+            element('div', 'banner-title', '确认删除独立会话「' + session.name + '」？'),
+            element('div', undefined, '删除后该会话的私有职责、规则与工作笔记将被永久清除且不可恢复。')
+          );
+          const row = element('div', 'btn-row');
+          const confirmBtn = element('button', 'secondary-button danger', '确认删除会话');
+          confirmBtn.id = 'btn-confirm-delete-session';
+          confirmBtn.type = 'button';
+          let delSessReqId = nextRequestId('dels');
+          confirmBtn.addEventListener('click', async () => {
+            confirmBtn.disabled = true;
+            const res = await sendCollab('collab.deleteSession', {
+              sessionId: session.id
+            }, { requestId: delSessReqId, expectedStateRevision: state.stateRevision });
+            confirmBtn.disabled = false;
+            if (!res.ok) {
+              if (res.error?.outcome !== 'unknown') delSessReqId = nextRequestId('dels');
+              setNotice('error', '删除会话失败', res.error?.message || '');
+              return;
+            }
+            delSessReqId = nextRequestId('dels');
+            state.draftDirty = false;
+            state.stack = [];
+            setNotice('ok', '已删除独立会话', session.name);
+            await refreshCollaboration();
+          });
+          const cancelBtn = element('button', 'secondary-button', '取消');
+          cancelBtn.type = 'button';
+          cancelBtn.addEventListener('click', () => { page.confirmDeleteSession = false; renderWorkspace(); });
+          row.append(confirmBtn, cancelBtn);
+          warn.append(row);
+          memBody.append(warn);
         }
       } else {
         const otherGroups = state.groups.filter(g => g.id !== membership.groupId);

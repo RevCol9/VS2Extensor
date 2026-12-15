@@ -193,6 +193,26 @@ function decodePayload(
       }
       return { ok: true, request: { ...envelope, type: 'collab.createGroup', payload: { name: payload.name } } };
 
+    case 'collab.renameGroup':
+      if (!hasOnlyKeys(payload, ['groupId', 'name']) ||
+        !isOpaqueId(payload.groupId) || !requiredString(payload.name, limits.group * 2)) {
+        return invalid(requestId, viewId, 'Invalid group rename payload.');
+      }
+      return {
+        ok: true,
+        request: {
+          ...envelope,
+          type: 'collab.renameGroup',
+          payload: { groupId: payload.groupId, name: payload.name }
+        }
+      };
+
+    case 'collab.deleteGroup':
+      if (!hasOnlyKeys(payload, ['groupId']) || !isOpaqueId(payload.groupId)) {
+        return invalid(requestId, viewId, 'Invalid group delete payload.');
+      }
+      return { ok: true, request: { ...envelope, type: 'collab.deleteGroup', payload: { groupId: payload.groupId } } };
+
     case 'collab.createSession':
       if (!hasOnlyKeys(payload, ['agent', 'name', 'role', 'mode']) ||
         !requiredString(payload.agent, limits.agent * 2) ||
@@ -214,6 +234,12 @@ function decodePayload(
           }
         }
       };
+
+    case 'collab.deleteSession':
+      if (!hasOnlyKeys(payload, ['sessionId']) || !isOpaqueId(payload.sessionId)) {
+        return invalid(requestId, viewId, 'Invalid session delete payload.');
+      }
+      return { ok: true, request: { ...envelope, type: 'collab.deleteSession', payload: { sessionId: payload.sessionId } } };
 
     case 'collab.join': {
       const topics = parseTopics(payload.topics);

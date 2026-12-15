@@ -43,6 +43,19 @@ export interface CreateGroupInput extends CommandInput {
   name: string;
 }
 
+export interface RenameGroupInput extends CommandInput {
+  groupId: string;
+  name: string;
+}
+
+export interface DeleteGroupInput extends CommandInput {
+  groupId: string;
+}
+
+export interface DeleteSessionInput extends CommandInput {
+  sessionId: string;
+}
+
 export interface CreateSessionInput extends CommandInput {
   id: string;
   agent: string;
@@ -212,6 +225,67 @@ export function createGroup(ctx: StoreContext, input: CreateGroupInput): Storage
   return ctx.executeCommand(input, 'createGroup', { id: input.id, name }, () => {
     ctx.database.prepare('INSERT INTO groups (id, name) VALUES (?, ?)').run(input.id, name);
     return changed(resultRef([input.id]));
+  });
+}
+
+export function renameGroup(ctx: StoreContext, input: RenameGroupInput): StorageResult<string> {
+  const name = normalizeLabel(input.name, limits.group);
+  if (!name || !isOpaqueId(input.groupId)) return invalidInput('Invalid group id or name.');
+  return ctx.executeCommand(input, 'renameGroup', { groupId: input.groupId, name }, () => {
+    const existing = ctx.database.prepare('SELECT name FROM groups WHERE id = ?').get(input.groupId);
+    if (!existing) return notFound('Group not found.');
+    if (text(existing.name) === name) return unchanged(resultRef([input.groupId, name]));
+    ctx.database.prepare('UPDATE groups SET name = ? WHERE id = ?').run(name, input.groupId);
+    return changed(resultRef([input.groupId, name]));
+  });
+}
+
+export function deleteGroup(ctx: StoreContext, input: DeleteGroupInput): StorageResult<string> {
+  if (!isOpaqueId(input.groupId)) return invalidInput('Invalid group id.');
+  return ctx.executeCommand(input, 'deleteGroup', { groupId: input.groupId }, () => {
+    if (!ctx.exists('groups', input.groupId)) return notFound('Group not found.');
+    ctx.database.prepare('DELETE FROM receipts WHERE group_id = ?').run(input.groupId);
+    ctx.database.prepare('DELETE FROM subscriptions WHERE group_id = ?').run(input.groupId);
+    ctx.database.prepare('UPDATE revisions SET base_seq = NULL, author_member = NULL WHERE group_id = ?').run(input.groupId);
+    ctx.database.prepare('DELETE FROM revisions WHERE group_id = ?').run(input.groupId);
+    ctx.database.prepare('DELETE FROM memberships WHERE group_id = ?').run(input.groupId);
+    ctx.database.prepare('DELETE FROM groups WHERE id = ?').run(input.groupId);
+    return changed(resultRef([input.groupId, 'deleted']));
+  });
+}
+
+export function deleteSession(ctx: StoreContext, input: DeleteSessionInput): StorageResult<string> {
+  if (!isOpaqueId(input.sessionId)) return invalidInput('Invalid session id.');
+  return ctx.executeCommand(input, 'deleteSession', { sessionId: input.sessionId }, () => {
+    if (!ctx.exists('sessions', input.sessionId)) return notFound('Session not found.');
+    const active = ctx.database.prepare(
+      'SELECT 1 AS found FROM memberships WHERE session_id = ? AND left_ms IS NULL'
+    ).get(input.sessionId);
+    if (active) {
+      return invalidState('Session is still in a group. Leave the group before deleting.');
+    }
+    const pastMemberships = ctx.database.prepare(
+      'SELECT group_id, id FROM memberships WHERE session_id = ?'
+    ).all(input.sessionId);
+    const clearAuthor = ctx.database.prepare(
+      'UPDATE revisions SET author_member = NULL WHERE group_id = ? AND author_member = ?'
+    );
+    const delReceipts = ctx.database.prepare(
+      'DELETE FROM receipts WHERE group_id = ? AND member_id = ?'
+    );
+    const delSubs = ctx.database.prepare(
+      'DELETE FROM subscriptions WHERE group_id = ? AND member_id = ?'
+    );
+    for (const m of pastMemberships) {
+      const gId = text(m.group_id);
+      const mId = text(m.id);
+      clearAuthor.run(gId, mId);
+      delReceipts.run(gId, mId);
+      delSubs.run(gId, mId);
+    }
+    ctx.database.prepare('DELETE FROM memberships WHERE session_id = ?').run(input.sessionId);
+    ctx.database.prepare('DELETE FROM sessions WHERE id = ?').run(input.sessionId);
+    return changed(resultRef([input.sessionId, 'deleted']));
   });
 }
 

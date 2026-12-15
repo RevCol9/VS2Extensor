@@ -386,6 +386,18 @@ export function projectGroupOverview(
       ORDER BY seq DESC LIMIT 5
     `).all(groupId);
 
+    const subRows = ctx.database.prepare(`
+      SELECT member_id, topic FROM subscriptions
+      WHERE group_id = ? ORDER BY topic
+    `).all(groupId);
+    const topicsByMember = new Map<string, string[]>();
+    for (const row of subRows) {
+      const mId = text(row.member_id);
+      const list = topicsByMember.get(mId) ?? [];
+      list.push(text(row.topic));
+      topicsByMember.set(mId, list);
+    }
+
     const emptyCounts: InboxCounts = { total: 0, received: 0, paused: 0, approval: 0, ready: 0 };
     const members = memberRows.map(row => {
       const membershipId = text(row.id);
@@ -399,6 +411,7 @@ export function projectGroupOverview(
         role: text(row.role),
         mode: mode(row.mode),
         joinedAtMs: integer(row.joined_ms),
+        topics: topicsByMember.get(membershipId) ?? [],
         counts: stats?.counts ?? { ...emptyCounts },
         hasGap: stats?.hasGap ?? false,
         ...(stats?.highestReceivedSeq === undefined ? {} : { highestReceivedSeq: stats.highestReceivedSeq })
@@ -454,11 +467,48 @@ export function getRevision(
       FROM revisions WHERE group_id = ? AND seq = ?
     `).get(groupId, seq);
     if (!row) throw storeFailure('NOT_FOUND', 'Revision not found.');
+    const summary = revisionSummary(row);
+    let activeHeadSeq: number | undefined;
+    if (summary.status !== 'active') {
+      const head = ctx.database.prepare(`
+        SELECT seq FROM revisions
+        WHERE group_id = ? AND subject = ? AND status = 'active'
+        ORDER BY seq DESC LIMIT 1
+      `).get(groupId, summary.subject);
+      if (head) activeHeadSeq = integer(head.seq);
+    }
+    const deliveries = summary.status === 'active'
+      ? ctx.database.prepare(`
+        SELECT m.id AS membership_id, m.session_id, s.name, s.role, s.agent, s.mode,
+          rc.received_ms, r.critical
+        FROM revisions r
+        JOIN memberships m ON m.group_id = r.group_id AND m.left_ms IS NULL
+        JOIN sessions s ON s.id = m.session_id
+        JOIN subscriptions t ON t.group_id = r.group_id
+          AND t.member_id = m.id AND t.topic = r.topic
+        LEFT JOIN receipts rc ON rc.group_id = r.group_id
+          AND rc.member_id = m.id AND rc.seq = r.seq
+        WHERE r.group_id = ? AND r.seq = ?
+          AND (r.author_member IS NULL OR r.author_member <> m.id)
+        ORDER BY s.name, m.id
+      `).all(groupId, seq).map(entry => ({
+        membershipId: text(entry.membership_id),
+        sessionId: text(entry.session_id),
+        name: text(entry.name),
+        role: text(entry.role),
+        agent: text(entry.agent),
+        mode: mode(entry.mode),
+        state: inboxState(entry),
+        ...(entry.received_ms === null ? {} : { receivedAtMs: integer(entry.received_ms) })
+      }))
+      : undefined;
     return {
-      ...revisionSummary(row),
+      ...summary,
       ...(row.base_seq === null ? {} : { baseSeq: integer(row.base_seq) }),
       ...(row.author_member === null ? {} : { authorMembershipId: text(row.author_member) }),
-      body: text(row.body)
+      body: text(row.body),
+      ...(activeHeadSeq === undefined ? {} : { activeHeadSeq }),
+      ...(deliveries === undefined ? {} : { deliveries })
     };
   });
 }

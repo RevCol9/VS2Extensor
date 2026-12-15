@@ -36,8 +36,11 @@ import { isOpaqueId, isTimestamp, type NameCursor } from './validation';
 export type {
   CreateGroupInput,
   CreateSessionInput,
+  DeleteGroupInput,
+  DeleteSessionInput,
   JoinGroupInput,
   MembershipCommandInput,
+  RenameGroupInput,
   SaveProfileInput,
   SetSubscriptionsInput,
   SwitchGroupInput
@@ -197,6 +200,18 @@ export class CollaborationStore {
 
   createGroup(input: members.CreateGroupInput): StorageResult<string> {
     return members.createGroup(this.ctx, input);
+  }
+
+  renameGroup(input: members.RenameGroupInput): StorageResult<string> {
+    return members.renameGroup(this.ctx, input);
+  }
+
+  deleteGroup(input: members.DeleteGroupInput): StorageResult<string> {
+    return members.deleteGroup(this.ctx, input);
+  }
+
+  deleteSession(input: members.DeleteSessionInput): StorageResult<string> {
+    return members.deleteSession(this.ctx, input);
   }
 
   createSession(input: members.CreateSessionInput): StorageResult<string> {
