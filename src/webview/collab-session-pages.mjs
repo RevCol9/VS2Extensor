@@ -1,0 +1,458 @@
+export const COLLAB_SESSION_PAGES_SCRIPT = `
+    function renderCreateGroupPage(focusHeading) {
+      collabMain.append(pageHeader('新建协作组', focusHeading));
+      const card = element('section', 'card');
+      const form = element('form', 'card-body');
+      const field = element('label', 'field');
+      field.append(element('span', 'field-label', '协作组名称'));
+      const input = element('input', 'text-input');
+      input.maxLength = 32;
+      input.required = true;
+      input.placeholder = '例如：算法研发组';
+      input.addEventListener('input', () => { state.draftDirty = true; });
+      field.append(input, element('span', 'field-hint', '最多 32 个字符，组间共享记忆相互隔离。'));
+
+      const submit = element('button', 'primary-button full', '创建协作组');
+      submit.type = 'submit';
+      let requestId = nextRequestId('grp');
+
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        submit.disabled = true;
+        const res = await sendCollab('collab.createGroup', { name: input.value }, { requestId });
+        submit.disabled = false;
+        if (!res.ok) {
+          if (res.error?.outcome !== 'unknown') requestId = nextRequestId('grp');
+          setNotice('error', '创建协作组失败', res.error?.message || '');
+          return;
+        }
+        state.draftDirty = false;
+        state.activeGroupId = res.data.groupId;
+        state.stack = [];
+        setNotice('ok', '已创建协作组', input.value.trim());
+        await refreshCollaboration({ groupId: res.data.groupId });
+      });
+
+      form.append(field, submit);
+      card.append(form);
+      collabMain.append(card);
+    }
+
+    function renderCreateSessionPage(page, focusHeading) {
+      collabMain.append(pageHeader(page.groupId ? '添加会话到当前组' : '添加独立会话', focusHeading));
+      const info = element('div', 'banner');
+      info.append(
+        element('div', 'banner-title', '手动创建档案 · 未绑定自动通道'),
+        element('div', undefined, '选择 Agent 仅作标签，不授予读取或自动注入权限。')
+      );
+      collabMain.append(info);
+
+      const card = element('section', 'card');
+      const form = element('form', 'card-body');
+
+      const agentField = element('label', 'field');
+      agentField.append(element('span', 'field-label', 'Agent 工具'));
+      const agentSel = element('select', 'select-input');
+      for (const agent of AGENTS) {
+        const opt = element('option', undefined, agent);
+        opt.value = agent;
+        agentSel.append(opt);
+      }
+      agentField.append(agentSel);
+
+      const nameField = element('label', 'field');
+      nameField.append(element('span', 'field-label', '会话显示名'));
+      const nameInput = element('input', 'text-input');
+      nameInput.maxLength = 36;
+      nameInput.required = true;
+      nameInput.placeholder = '例如：后处理与后端';
+      nameInput.addEventListener('input', () => { state.draftDirty = true; });
+      nameField.append(nameInput);
+
+      const roleField = element('label', 'field');
+      roleField.append(element('span', 'field-label', '私有职责'));
+      const roleInput = element('input', 'text-input');
+      roleInput.maxLength = 28;
+      roleInput.required = true;
+      roleInput.placeholder = '例如：后端工程师';
+      roleInput.addEventListener('input', () => { state.draftDirty = true; });
+      roleField.append(roleInput);
+
+      const modeField = element('label', 'field');
+      modeField.append(element('span', 'field-label', '接收模式'));
+      const modeSel = element('select', 'select-input');
+      for (const opt of [
+        { v: 'confirm', l: '每次确认（推荐）' },
+        { v: 'auto', l: '下轮自动（无自动通道时仍手工）' },
+        { v: 'paused', l: '暂停接收' }
+      ]) {
+        const node = element('option', undefined, opt.l);
+        node.value = opt.v;
+        modeSel.append(node);
+      }
+      modeField.append(modeSel);
+
+      form.append(agentField, nameField, roleField, modeField);
+
+      const topicChecks = [];
+      if (page.groupId) {
+        const topicsField = element('div', 'field');
+        topicsField.append(element('span', 'field-label', '关注主题'));
+        const grid = element('div', 'check-grid');
+        for (const topic of TOPICS) {
+          const label = element('label', 'check-item');
+          const box = element('input');
+          box.type = 'checkbox';
+          box.value = topic.id;
+          box.checked = topic.id === 'model' || topic.id === 'api';
+          topicChecks.push(box);
+          label.append(box, element('span', undefined, topic.label));
+          grid.append(label);
+        }
+        topicsField.append(grid);
+        form.append(topicsField);
+      }
+
+      const submit = element('button', 'primary-button full', page.groupId ? '创建并加入协作组' : '创建独立会话');
+      submit.type = 'submit';
+      let createReqId = nextRequestId('ses');
+      let joinReqId = nextRequestId('join');
+
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        submit.disabled = true;
+        const created = await sendCollab('collab.createSession', {
+          agent: agentSel.value,
+          name: nameInput.value,
+          role: roleInput.value,
+          mode: modeSel.value
+        }, { requestId: createReqId });
+        if (!created.ok) {
+          submit.disabled = false;
+          if (created.error?.outcome !== 'unknown') createReqId = nextRequestId('ses');
+          setNotice('error', '创建会话失败', created.error?.message || '');
+          return;
+        }
+        if (page.groupId) {
+          const selectedTopics = topicChecks.filter(box => box.checked).map(box => box.value);
+          const joined = await sendCollab('collab.join', {
+            sessionId: created.data.sessionId,
+            groupId: page.groupId,
+            topics: selectedTopics
+          }, { requestId: joinReqId });
+          if (!joined.ok) {
+            submit.disabled = false;
+            if (joined.error?.outcome !== 'unknown') joinReqId = nextRequestId('join');
+            setNotice('warn', '会话已创建但入组失败', joined.error?.message || '');
+            await refreshCollaboration();
+            return;
+          }
+        }
+        submit.disabled = false;
+        state.draftDirty = false;
+        state.stack = [];
+        setNotice('ok', '已创建会话档案', nameInput.value.trim());
+        await refreshCollaboration();
+      });
+
+      form.append(submit);
+      card.append(form);
+      collabMain.append(card);
+    }
+
+    async function openSessionDetail(sessionId, triggerEl) {
+      const res = await sendCollab('collab.getSession', { sessionId });
+      if (!res.ok) {
+        setNotice('error', '读取会话详情失败', res.error?.message || '');
+        return;
+      }
+      state.stateRevision = res.stateRevision;
+      pushPage({ kind: 'sessionDetail', detail: res.data.detail, inbox: res.data.inbox, confirmLeave: false }, triggerEl);
+    }
+
+    function renderSessionDetailPage(page, focusHeading) {
+      const { session, membership } = page.detail;
+      collabMain.append(pageHeader(session.name + ' #' + shortId(session.id), focusHeading));
+
+      const idBanner = element('div', 'banner');
+      idBanner.append(
+        element('div', 'banner-title', session.agent + ' · 未绑定 · 手动交接'),
+        element('div', undefined, membership
+          ? '所属协作组：' + membership.groupName + ' · 接收模式：' + modeLabel(session.mode)
+          : '独立会话（未加入协作组，不接收组内消息）')
+      );
+      collabMain.append(idBanner);
+
+      const card = element('section', 'card');
+      const form = element('form', 'card-body');
+
+      const nameField = element('label', 'field');
+      nameField.append(element('span', 'field-label', '会话名称'));
+      const nameInput = element('input', 'text-input');
+      nameInput.maxLength = 36;
+      nameInput.value = session.name;
+      nameInput.addEventListener('input', () => { state.draftDirty = true; });
+      nameField.append(nameInput);
+
+      const roleField = element('label', 'field');
+      roleField.append(element('span', 'field-label', '私有职责'));
+      const roleInput = element('input', 'text-input');
+      roleInput.maxLength = 28;
+      roleInput.value = session.role;
+      roleInput.addEventListener('input', () => { state.draftDirty = true; });
+      roleField.append(roleInput);
+
+      const fileField = element('label', 'field');
+      fileField.append(element('span', 'field-label', '角色文件名标签（可选，仅内部标签）'));
+      const fileInput = element('input', 'text-input');
+      fileInput.maxLength = 50;
+      fileInput.placeholder = '例如：backend-role.md（不写入磁盘）';
+      fileInput.value = session.fileLabel || '';
+      fileInput.addEventListener('input', () => { state.draftDirty = true; });
+      fileField.append(fileInput, element('span', 'field-hint', '仅允许单个 .md 文件名，禁止目录路径；不会触碰仓库 AGENTS.md。'));
+
+      const rulesField = element('label', 'field');
+      rulesField.append(element('span', 'field-label', '私有会话规则（仅本会话可见）'));
+      const rulesInput = element('textarea', 'textarea-input');
+      rulesInput.maxLength = 1200;
+      rulesInput.value = session.rules;
+      rulesInput.addEventListener('input', () => { state.draftDirty = true; });
+      rulesField.append(rulesInput);
+
+      const workField = element('label', 'field');
+      workField.append(element('span', 'field-label', '私有进度与下一步（L2 工作笔记）'));
+      const workInput = element('textarea', 'textarea-input');
+      workInput.maxLength = 8000;
+      workInput.value = session.workNote;
+      workInput.addEventListener('input', () => { state.draftDirty = true; });
+      workField.append(workInput, element('span', 'field-hint', '不会默认进入发布表单，也不共享给其他会话。'));
+
+      const modeField = element('label', 'field');
+      modeField.append(element('span', 'field-label', '接收模式'));
+      const modeSel = element('select', 'select-input');
+      for (const opt of [
+        { v: 'confirm', l: '每次确认' },
+        { v: 'auto', l: '下轮自动（手工通道仍需操作）' },
+        { v: 'paused', l: '暂停接收' }
+      ]) {
+        const node = element('option', undefined, opt.l);
+        node.value = opt.v;
+        if (session.mode === opt.v) node.selected = true;
+        modeSel.append(node);
+      }
+      modeSel.addEventListener('change', () => { state.draftDirty = true; });
+      modeField.append(modeSel);
+
+      form.append(nameField, roleField, fileField, rulesField, workField, modeField);
+
+      const topicBoxes = [];
+      if (membership) {
+        const topicsField = element('div', 'field');
+        topicsField.append(element('span', 'field-label', '订阅主题（全不选即退订全部）'));
+        const grid = element('div', 'check-grid');
+        for (const topic of TOPICS) {
+          const label = element('label', 'check-item');
+          const box = element('input');
+          box.type = 'checkbox';
+          box.value = topic.id;
+          box.checked = membership.topics.includes(topic.id);
+          box.addEventListener('change', () => { state.draftDirty = true; });
+          topicBoxes.push(box);
+          label.append(box, element('span', undefined, topic.label));
+          grid.append(label);
+        }
+        topicsField.append(grid);
+        form.append(topicsField);
+      }
+
+      const saveBtn = element('button', 'primary-button full', '保存角色与设置');
+      saveBtn.type = 'submit';
+      let saveReqId = nextRequestId('prof');
+
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        saveBtn.disabled = true;
+        const trimmedFile = fileInput.value.trim();
+        const payload = {
+          sessionId: session.id,
+          name: nameInput.value,
+          role: roleInput.value,
+          rules: rulesInput.value,
+          workNote: workInput.value,
+          fileLabel: trimmedFile ? trimmedFile : null,
+          mode: modeSel.value,
+          ...(membership ? {
+            groupId: membership.groupId,
+            membershipId: membership.membershipId,
+            topics: topicBoxes.filter(box => box.checked).map(box => box.value)
+          } : {})
+        };
+        const res = await sendCollab('collab.saveProfile', payload, {
+          requestId: saveReqId,
+          expectedStateRevision: state.stateRevision
+        });
+        saveBtn.disabled = false;
+        if (!res.ok) {
+          if (res.error?.outcome !== 'unknown') saveReqId = nextRequestId('prof');
+          setNotice('error', '保存失败', res.error?.message || '');
+          return;
+        }
+        state.draftDirty = false;
+        state.stateRevision = res.stateRevision;
+        setNotice('ok', '已保存会话档案', '私有角色与订阅已更新。');
+        const reloaded = await sendCollab('collab.getSession', { sessionId: session.id });
+        if (reloaded.ok) {
+          page.detail = reloaded.data.detail;
+          page.inbox = reloaded.data.inbox;
+        }
+        await refreshCollaboration({ skipRevisions: true });
+      });
+
+      form.append(saveBtn);
+      card.append(form);
+      collabMain.append(card);
+
+      renderSessionMembershipCard(page, session, membership);
+      renderSessionInboxCard(session, membership, page.inbox);
+    }
+
+    function renderSessionMembershipCard(page, session, membership) {
+      const memSec = section('协作组归属', membership ? membership.groupName : '独立');
+      const memBody = element('div', 'card-body');
+      if (!membership) {
+        if (state.groups.length === 0) {
+          memBody.append(element('div', 'field-hint', '请先新建协作组，再将此独立会话加入。'));
+        } else {
+          const targetSel = element('select', 'select-input');
+          targetSel.setAttribute('aria-label', '选择目标协作组');
+          for (const g of state.groups) {
+            const opt = element('option', undefined, g.name);
+            opt.value = g.id;
+            targetSel.append(opt);
+          }
+          const joinBtn = element('button', 'secondary-button', '加入所选协作组');
+          joinBtn.type = 'button';
+          joinBtn.addEventListener('click', async () => {
+            const res = await sendCollab('collab.join', {
+              sessionId: session.id,
+              groupId: targetSel.value,
+              topics: ['model', 'api']
+            });
+            if (!res.ok) {
+              setNotice('error', '加入失败', res.error?.message || '');
+              return;
+            }
+            setNotice('ok', '已加入协作组', '默认订阅模型设计与接口协议。');
+            state.stack = [];
+            await refreshCollaboration({ groupId: targetSel.value });
+          });
+          memBody.append(targetSel, joinBtn);
+        }
+      } else {
+        const otherGroups = state.groups.filter(g => g.id !== membership.groupId);
+        if (otherGroups.length > 0) {
+          const switchRow = element('div', 'btn-row');
+          const switchSel = element('select', 'select-input');
+          switchSel.setAttribute('aria-label', '切换目标组');
+          for (const g of otherGroups) {
+            const opt = element('option', undefined, g.name);
+            opt.value = g.id;
+            switchSel.append(opt);
+          }
+          const switchBtn = element('button', 'secondary-button', '换组');
+          switchBtn.type = 'button';
+          switchBtn.addEventListener('click', async () => {
+            const res = await sendCollab('collab.switchGroup', {
+              groupId: membership.groupId,
+              membershipId: membership.membershipId,
+              targetGroupId: switchSel.value,
+              topics: membership.topics
+            }, { expectedStateRevision: state.stateRevision });
+            if (!res.ok) {
+              setNotice('error', '换组失败', res.error?.message || '');
+              return;
+            }
+            setNotice('ok', '已完成换组', '旧组许可已失效，新组成员已建立。');
+            state.stack = [];
+            await refreshCollaboration({ groupId: switchSel.value });
+          });
+          switchRow.append(switchSel, switchBtn);
+          memBody.append(switchRow);
+        }
+
+        if (!page.confirmLeave) {
+          const leaveBtn = element('button', 'secondary-button danger', '移出当前组');
+          leaveBtn.type = 'button';
+          leaveBtn.addEventListener('click', () => { page.confirmLeave = true; renderWorkspace(); });
+          memBody.append(leaveBtn);
+        } else {
+          const warn = element('div', 'banner warn');
+          warn.append(
+            element('div', 'banner-title', '确认移出协作组？'),
+            element('div', undefined, '移出后：私有职责与工作笔记保留；已发布的组内历史保留；该组后续读取和接收许可立即失效，再次入组不继承旧许可。')
+          );
+          const row = element('div', 'btn-row');
+          const confirmBtn = element('button', 'secondary-button danger', '确认移出');
+          confirmBtn.type = 'button';
+          confirmBtn.addEventListener('click', async () => {
+            const res = await sendCollab('collab.leave', {
+              groupId: membership.groupId,
+              membershipId: membership.membershipId
+            }, { expectedStateRevision: state.stateRevision });
+            if (!res.ok) {
+              setNotice('error', '移出失败', res.error?.message || '');
+              return;
+            }
+            setNotice('ok', '已移出协作组', '会话转为独立档案，私有职责已保留。');
+            state.stack = [];
+            await refreshCollaboration();
+          });
+          const cancelBtn = element('button', 'secondary-button', '取消');
+          cancelBtn.type = 'button';
+          cancelBtn.addEventListener('click', () => { page.confirmLeave = false; renderWorkspace(); });
+          row.append(confirmBtn, cancelBtn);
+          warn.append(row);
+          memBody.append(warn);
+        }
+      }
+      memSec.append(memBody);
+      collabMain.append(memSec);
+    }
+
+    function renderSessionInboxCard(session, membership, inbox) {
+      if (!membership || !inbox) return;
+      const inboxSec = section('接收记录', inbox.counts.received + '/' + inbox.counts.total + ' 已接收');
+      const pendingItems = inbox.items.filter(item => item.state !== 'received');
+      if (pendingItems.length > 0 && session.mode !== 'paused') {
+        const previewBtn = element('button', 'link-button', '预览交接');
+        previewBtn.type = 'button';
+        previewBtn.addEventListener('click', () => pushPage({
+          kind: 'syncChecklist',
+          groupId: membership.groupId,
+          initialMemberId: membership.membershipId
+        }, previewBtn));
+        inboxSec.firstChild.append(previewBtn);
+      }
+      const list = element('div', 'row-list');
+      if (inbox.items.length === 0) {
+        const note = element('div', 'card-body');
+        note.append(element('div', 'field-hint', '当前订阅下暂无生效修订。'));
+        list.append(note);
+      } else {
+        for (const item of inbox.items) {
+          const row = element('button', 'list-row');
+          row.type = 'button';
+          row.addEventListener('click', () => openRevisionDetail(membership.groupId, item.seq, row));
+          const head = element('div', 'row-head');
+          head.append(
+            element('span', 'row-title', 'v' + item.seq + ' · ' + item.title),
+            element('span', 'tag' + (item.state === 'received' ? ' ok' : item.risk === 'critical' ? ' critical' : ''), inboxStateLabel(item.state))
+          );
+          row.append(head, element('div', 'row-sub', topicLabel(item.topic)));
+          list.append(row);
+        }
+      }
+      inboxSec.append(list);
+      collabMain.append(inboxSec);
+    }
+`;

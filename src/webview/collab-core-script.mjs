@@ -1,0 +1,497 @@
+export const COLLAB_CORE_SCRIPT = `
+    const TOPICS = [
+      { id: 'model', label: '模型设计' },
+      { id: 'api', label: '接口协议' },
+      { id: 'implementation', label: '工程实现' },
+      { id: 'test', label: '测试验证' },
+      { id: 'data', label: '数据实验' }
+    ];
+    const AGENTS = ['Antigravity', 'Codex', 'Claude Code', 'Gemini CLI', '其他'];
+
+    let lastPayload = null;
+    let currentViewId = '';
+    let requestCounter = 0;
+    const pendingRequests = new Map();
+
+    const state = {
+      tab: 'sessions',
+      context: { status: 'no_project', roots: [] },
+      stateRevision: 0,
+      groups: [],
+      nextGroupCursor: undefined,
+      independentSessions: [],
+      nextIndependentCursor: undefined,
+      activeGroupId: undefined,
+      activeGroup: undefined,
+      revisions: [],
+      revisionsCursor: undefined,
+      revisionsFilter: 'active',
+      revisionsTopic: 'all',
+      collabLoading: false,
+      notice: null,
+      stack: [],
+      draftDirty: false,
+      pendingSwitch: null
+    };
+
+    function element(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function section(title, note) {
+      const root = element('section', 'section');
+      const header = element('header', 'section-header');
+      header.append(element('div', 'section-title', title));
+      if (note) header.append(element('div', 'section-note', note));
+      root.append(header);
+      return root;
+    }
+
+    function announce(text) {
+      liveStatus.textContent = '';
+      setTimeout(() => { liveStatus.textContent = text; }, 10);
+    }
+
+    function setNotice(kind, title, message) {
+      state.notice = kind ? { kind, title, message } : null;
+      renderNotice();
+      if (title) announce(title + (message ? '：' + message : ''));
+    }
+
+    function renderNotice() {
+      noticeSlot.replaceChildren();
+      if (!state.notice) return;
+      const box = element('div', 'banner ' + state.notice.kind);
+      if (state.notice.title) box.append(element('div', 'banner-title', state.notice.title));
+      if (state.notice.message) box.append(element('div', undefined, state.notice.message));
+      const row = element('div', 'btn-row');
+      const dismiss = element('button', 'link-button', '关闭提示');
+      dismiss.type = 'button';
+      dismiss.addEventListener('click', () => setNotice(null));
+      row.append(dismiss);
+      box.append(row);
+      noticeSlot.append(box);
+    }
+
+    function nextRequestId(prefix) {
+      requestCounter += 1;
+      return (prefix || 'req') + '-' + Date.now() + '-' + requestCounter;
+    }
+
+    function sendCollab(type, payload, options) {
+      if (!currentViewId) {
+        return Promise.resolve({ ok: false, error: { code: 'INVALID_VIEW', message: '视图尚未就绪。' } });
+      }
+      const requestId = options?.requestId || nextRequestId('req');
+      const message = {
+        protocol: 1,
+        type,
+        requestId,
+        viewId: currentViewId,
+        ...(options?.expectedStateRevision !== undefined ? { expectedStateRevision: options.expectedStateRevision } : {}),
+        payload: payload || {}
+      };
+      return new Promise(resolve => {
+        pendingRequests.set(requestId, { viewId: currentViewId, resolve });
+        vscode.postMessage(message);
+      });
+    }
+
+    function topicLabel(id) {
+      return TOPICS.find(item => item.id === id)?.label || id;
+    }
+
+    function modeLabel(mode) {
+      if (mode === 'auto') return '下轮自动（当前手工）';
+      if (mode === 'paused') return '暂停接收';
+      return '每次确认';
+    }
+
+    function revisionStatusLabel(status) {
+      if (status === 'active') return '生效中';
+      if (status === 'replaced') return '已替代';
+      if (status === 'withdrawn') return '已撤回';
+      return '待复核';
+    }
+
+    function inboxStateLabel(itemState) {
+      if (itemState === 'received') return '已接收 · 手工核实';
+      if (itemState === 'paused') return '暂停接收';
+      if (itemState === 'approval') return '待确认';
+      return '可手工领取';
+    }
+
+    function shortId(id) {
+      return id && id.length > 6 ? id.slice(-6) : String(id || '');
+    }
+
+    function compactNumber(value) {
+      const number = Number(value) || 0;
+      if (number < 1000) return String(number);
+      if (number < 1e6) return (number / 1000).toFixed(number < 1e4 ? 1 : 0) + 'K';
+      if (number < 1e9) return (number / 1e6).toFixed(number < 1e7 ? 1 : 0) + 'M';
+      return (number / 1e9).toFixed(1) + 'B';
+    }
+
+    function formatPercent(value) {
+      return (Math.max(0, Math.min(1, Number(value) || 0)) * 100).toFixed(1) + '%';
+    }
+
+    function formatTime(timestampMs) {
+      if (!timestampMs) return 'Unknown';
+      return new Date(timestampMs).toLocaleString([], {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+    }
+
+    function switchTab(nextTab) {
+      state.tab = nextTab;
+      state.stack = [];
+      state.draftDirty = false;
+      state.pendingSwitch = null;
+      for (const button of tabButtons) {
+        button.setAttribute('aria-selected', button.dataset.tab === nextTab ? 'true' : 'false');
+      }
+      if (nextTab === 'memory' && state.activeGroupId && state.revisions.length === 0) {
+        void loadRevisions(false);
+      }
+      renderWorkspace();
+    }
+
+    function pushPage(page, triggerEl) {
+      state.stack.push({ page, scrollY: window.scrollY, triggerId: triggerEl?.id || '' });
+      state.draftDirty = false;
+      renderWorkspace(true);
+    }
+
+    function popPage() {
+      const popped = state.stack.pop();
+      state.draftDirty = false;
+      state.pendingSwitch = null;
+      renderWorkspace();
+      if (popped) {
+        window.scrollTo(0, popped.scrollY || 0);
+        if (popped.triggerId) {
+          const target = document.getElementById(popped.triggerId);
+          if (target) target.focus();
+        }
+      }
+    }
+
+    function pageHeader(title, focusHeading) {
+      const wrap = element('div', 'page-header');
+      const back = element('button', 'secondary-button', '← 返回');
+      back.type = 'button';
+      back.addEventListener('click', () => popPage());
+      const heading = element('h2', undefined, title);
+      heading.tabIndex = -1;
+      wrap.append(back, heading);
+      if (focusHeading) setTimeout(() => heading.focus(), 0);
+      return wrap;
+    }
+
+    function requestContextChange(action) {
+      if (!state.draftDirty) {
+        state.stack = [];
+        state.pendingSwitch = null;
+        action();
+        return;
+      }
+      state.pendingSwitch = action;
+      renderContextBar();
+    }
+
+    function applySnapshotData(data, options) {
+      state.context = data.context;
+      state.groups = options?.appendGroups ? state.groups.concat(data.groups) : data.groups;
+      state.nextGroupCursor = data.nextGroupCursor;
+      state.independentSessions = options?.appendIndependent
+        ? state.independentSessions.concat(data.independentSessions)
+        : data.independentSessions;
+      state.nextIndependentCursor = data.nextIndependentCursor;
+      if (options?.appendMembers && state.activeGroup && data.activeGroup &&
+        state.activeGroup.group.id === data.activeGroup.group.id) {
+        state.activeGroup = {
+          ...data.activeGroup,
+          members: state.activeGroup.members.concat(data.activeGroup.members)
+        };
+      } else {
+        state.activeGroup = data.activeGroup;
+      }
+      state.activeGroupId = data.activeGroup?.group.id || state.groups[0]?.id;
+      updateTabCounts();
+    }
+
+    async function refreshCollaboration(options) {
+      if (!currentViewId) return;
+      state.collabLoading = true;
+      const res = await sendCollab('collab.snapshot', {
+        ...(options?.groupId !== undefined ? { groupId: options.groupId } : state.activeGroupId ? { groupId: state.activeGroupId } : {}),
+        ...(options?.groupAfter ? { groupAfter: options.groupAfter } : {}),
+        ...(options?.memberAfter ? { memberAfter: options.memberAfter } : {}),
+        ...(options?.independentAfter ? { independentAfter: options.independentAfter } : {})
+      });
+      state.collabLoading = false;
+      if (!res.ok) {
+        setNotice('error', '协作状态读取失败', res.error?.message || '请重试。');
+        renderWorkspace();
+        return;
+      }
+      state.stateRevision = res.stateRevision;
+      applySnapshotData(res.data, options);
+      if (state.tab === 'memory' && state.activeGroupId && !options?.skipRevisions) {
+        await loadRevisions(false);
+        return;
+      }
+      renderWorkspace();
+    }
+
+    async function loadRevisions(append) {
+      if (!state.activeGroupId) {
+        state.revisions = [];
+        state.revisionsCursor = undefined;
+        renderWorkspace();
+        return;
+      }
+      const res = await sendCollab('collab.listRevisions', {
+        groupId: state.activeGroupId,
+        ...(append && state.revisionsCursor ? { beforeSeq: state.revisionsCursor } : {})
+      });
+      if (!res.ok) {
+        setNotice('error', '读取共享记忆失败', res.error?.message || '');
+        return;
+      }
+      state.stateRevision = res.stateRevision;
+      state.revisions = append ? state.revisions.concat(res.data.revisions) : res.data.revisions;
+      state.revisionsCursor = res.data.nextCursor;
+      renderWorkspace();
+    }
+
+    function updateTabCounts() {
+      const sessionsTab = document.getElementById('tab-sessions');
+      const memoryTab = document.getElementById('tab-memory');
+      const memberCount = state.activeGroup ? state.activeGroup.members.length : 0;
+      const activeRevs = state.activeGroup ? state.activeGroup.activeRevisionCount : 0;
+      sessionsTab.textContent = memberCount > 0 ? '会话 ' + memberCount : '会话';
+      memoryTab.textContent = activeRevs > 0 ? '共享记忆 ' + activeRevs : '共享记忆';
+    }
+
+    function renderContextBar() {
+      contextBar.replaceChildren();
+      const ctx = state.context;
+      const row = element('div', 'context-row');
+
+      if (ctx.roots && ctx.roots.length > 1) {
+        const rootSelect = element('select', 'select-input');
+        rootSelect.setAttribute('aria-label', '选择项目工作区');
+        if (!ctx.selectedRootId) {
+          const placeholder = element('option', undefined, '选择项目工作区...');
+          placeholder.value = '';
+          rootSelect.append(placeholder);
+        }
+        for (const root of ctx.roots) {
+          const opt = element('option', undefined, root.label);
+          opt.value = root.id;
+          if (root.id === ctx.selectedRootId) opt.selected = true;
+          rootSelect.append(opt);
+        }
+        rootSelect.addEventListener('change', () => {
+          const nextRoot = rootSelect.value;
+          if (!nextRoot || nextRoot === state.context.selectedRootId) return;
+          requestContextChange(async () => {
+            const res = await sendCollab('collab.selectRoot', { rootId: nextRoot });
+            if (!res.ok) {
+              setNotice('error', '切换项目失败', res.error?.message || '');
+              return;
+            }
+            state.stateRevision = res.stateRevision;
+            applySnapshotData(res.data);
+            state.revisions = [];
+            state.revisionsCursor = undefined;
+            setNotice(null);
+            renderWorkspace();
+          });
+        });
+        row.append(rootSelect);
+      } else if (ctx.projectLabel) {
+        row.append(element('span', 'tag', ctx.projectLabel));
+      }
+
+      if (ctx.status === 'ready') {
+        if (state.groups.length > 0) {
+          const groupSelect = element('select', 'select-input');
+          groupSelect.setAttribute('aria-label', '选择协作组');
+          for (const group of state.groups) {
+            const opt = element('option', undefined, group.name);
+            opt.value = group.id;
+            if (group.id === state.activeGroupId) opt.selected = true;
+            groupSelect.append(opt);
+          }
+          groupSelect.addEventListener('change', () => {
+            const nextGroupId = groupSelect.value;
+            if (!nextGroupId || nextGroupId === state.activeGroupId) return;
+            requestContextChange(async () => {
+              state.activeGroupId = nextGroupId;
+              state.revisions = [];
+              state.revisionsCursor = undefined;
+              await refreshCollaboration({ groupId: nextGroupId });
+            });
+          });
+          row.append(groupSelect);
+        }
+        const addGroupBtn = element('button', 'secondary-button', '+ 组');
+        addGroupBtn.id = 'btn-new-group-top';
+        addGroupBtn.type = 'button';
+        addGroupBtn.title = '新建协作组';
+        addGroupBtn.addEventListener('click', () => pushPage({ kind: 'createGroup' }, addGroupBtn));
+        row.append(addGroupBtn);
+      }
+
+      if (row.childNodes.length > 0) contextBar.append(row);
+
+      if (state.pendingSwitch) {
+        const confirmBox = element('div', 'banner warn');
+        confirmBox.append(
+          element('div', 'banner-title', '当前表单有未保存草稿'),
+          element('div', undefined, '切换项目或协作组会丢弃未提交草稿，并清空旧预览。')
+        );
+        const actions = element('div', 'btn-row');
+        const discard = element('button', 'secondary-button danger', '放弃草稿并切换');
+        discard.type = 'button';
+        discard.addEventListener('click', () => {
+          const run = state.pendingSwitch;
+          state.pendingSwitch = null;
+          state.draftDirty = false;
+          state.stack = [];
+          if (run) run();
+        });
+        const keep = element('button', 'secondary-button', '留在当前编辑');
+        keep.type = 'button';
+        keep.addEventListener('click', () => {
+          state.pendingSwitch = null;
+          renderContextBar();
+        });
+        actions.append(discard, keep);
+        confirmBox.append(actions);
+        contextBar.append(confirmBox);
+      }
+    }
+
+    function renderBlockedContext(ctx) {
+      const card = element('section', 'section');
+      const empty = element('div', 'empty');
+      if (ctx.status === 'untrusted') {
+        empty.append(
+          element('h2', 'empty-title', '工作区未受信任，协作已暂停'),
+          element('p', 'empty-copy', '受限模式下 Extensor 不会打开项目协作库或读取外部工具数据。原本地用量入口仍可在「统计」页签查看。')
+        );
+      } else if (ctx.status === 'no_project') {
+        empty.append(
+          element('h2', 'empty-title', '打开项目后可建立协作组'),
+          element('p', 'empty-copy', '当前没有已打开的本地工作区根目录。协作功能需要绑定明确的项目根；本地用量仍可在「统计」页签查看。')
+        );
+      } else if (ctx.status === 'select_root') {
+        empty.append(
+          element('h2', 'empty-title', '请先选择项目根目录'),
+          element('p', 'empty-copy', '多根工作区需要明确选定一个本地目录作为协作项目边界。')
+        );
+        const list = element('div', 'btn-row');
+        for (const root of ctx.roots) {
+          const btn = element('button', 'primary-button', root.label);
+          btn.type = 'button';
+          btn.addEventListener('click', async () => {
+            const res = await sendCollab('collab.selectRoot', { rootId: root.id });
+            if (!res.ok) {
+              setNotice('error', '无法打开所选项目', res.error?.message || '');
+              return;
+            }
+            state.stateRevision = res.stateRevision;
+            applySnapshotData(res.data);
+            renderWorkspace();
+          });
+          list.append(btn);
+        }
+        empty.append(list);
+      } else {
+        empty.append(
+          element('h2', 'empty-title', '本地协作存储暂不可用'),
+          element('p', 'empty-copy', ctx.error?.message || '无法打开项目协作数据库，原库文件已保留。本地用量统计仍可使用。')
+        );
+      }
+      const actions = element('div', 'empty-actions');
+      const toStats = element('button', 'secondary-button', '查看本地用量');
+      toStats.type = 'button';
+      toStats.addEventListener('click', () => switchTab('stats'));
+      actions.append(toStats);
+      if (ctx.status === 'unavailable') {
+        const retryBtn = element('button', 'primary-button', '重试打开');
+        retryBtn.type = 'button';
+        retryBtn.addEventListener('click', () => void refreshCollaboration());
+        actions.append(retryBtn);
+      }
+      empty.append(actions);
+      card.append(empty);
+      collabMain.append(card);
+    }
+
+    function renderCollabStats() {
+      collabStatsSlot.replaceChildren();
+      if (state.context.status !== 'ready' || !state.activeGroup) return;
+      const counts = state.activeGroup.counts;
+      const sec = section('协作同步进度 · ' + state.activeGroup.group.name, '当前订阅分母');
+      const body = element('div', 'card-body');
+      if (counts.total === 0) {
+        body.append(element('div', 'field-hint', '暂无可分发项（不随用量日期变化）。'));
+      } else {
+        body.append(
+          element('div', 'row-title', counts.received + ' / ' + counts.total + ' 已手工核实接收'),
+          element('div', 'field-hint',
+            '待确认 ' + counts.approval + ' · 可手工领取 ' + counts.ready + ' · 暂停接收 ' + counts.paused + '（不随下方用量范围变化）')
+        );
+      }
+      sec.append(body);
+      collabStatsSlot.append(sec);
+    }
+
+    function renderWorkspace(focusHeading) {
+      renderContextBar();
+      renderNotice();
+      renderCollabStats();
+
+      if (state.tab === 'stats' && state.stack.length === 0) {
+        collabMain.classList.add('hidden');
+        statsMain.classList.remove('hidden');
+        return;
+      }
+
+      statsMain.classList.add('hidden');
+      collabMain.classList.remove('hidden');
+      collabMain.replaceChildren();
+
+      if (state.stack.length > 0) {
+        renderSubPage(state.stack[state.stack.length - 1].page, focusHeading);
+        return;
+      }
+      if (state.context.status !== 'ready') {
+        renderBlockedContext(state.context);
+        return;
+      }
+      if (state.tab === 'sessions') renderSessionsHome();
+      else if (state.tab === 'memory') renderMemoryHome();
+    }
+
+    function renderSubPage(page, focusHeading) {
+      if (page.kind === 'createGroup') return renderCreateGroupPage(focusHeading);
+      if (page.kind === 'createSession') return renderCreateSessionPage(page, focusHeading);
+      if (page.kind === 'sessionDetail') return renderSessionDetailPage(page, focusHeading);
+      if (page.kind === 'publish') return renderPublishPage(page, focusHeading);
+      if (page.kind === 'syncChecklist') return renderSyncChecklistPage(page, focusHeading);
+      if (page.kind === 'revisionDetail') return renderRevisionDetailPage(page, focusHeading);
+    }
+`;

@@ -1,0 +1,460 @@
+export const COLLAB_HANDOFF_PAGES_SCRIPT = `
+    function renderPublishPage(page, focusHeading) {
+      const replacing = page.baseSeq !== undefined;
+      collabMain.append(pageHeader(replacing ? '替代修订 v' + page.baseSeq : '发布共享更新', focusHeading));
+
+      const card = element('section', 'card');
+      const form = element('form', 'card-body');
+
+      if (!page.draft) {
+        page.draft = {
+          sourceMemberId: '',
+          topic: page.topic || 'api',
+          subject: page.subject || 'note.' + Date.now().toString(36),
+          title: page.title || '',
+          body: page.body || '',
+          risk: page.risk || 'normal'
+        };
+      }
+
+      if (page.conflictMessage) {
+        const conflict = element('div', 'banner error');
+        conflict.append(
+          element('div', 'banner-title', '检测到版本或基线冲突（草稿已保留）'),
+          element('div', undefined, page.conflictMessage)
+        );
+        const refreshBtn = element('button', 'secondary-button', '刷新最新状态');
+        refreshBtn.type = 'button';
+        refreshBtn.addEventListener('click', async () => {
+          await refreshCollaboration({ groupId: page.groupId });
+        });
+        conflict.append(refreshBtn);
+        form.append(conflict);
+      }
+
+      const sourceField = element('label', 'field');
+      sourceField.append(element('span', 'field-label', '内容来源'));
+      const sourceSel = element('select', 'select-input');
+      const mgrOpt = element('option', undefined, '项目管理者直接发布');
+      mgrOpt.value = '';
+      sourceSel.append(mgrOpt);
+      for (const m of (state.activeGroup?.members || [])) {
+        const opt = element('option', undefined, '代表会话：' + m.name + ' (' + m.role + ')');
+        opt.value = m.membershipId;
+        if (page.draft.sourceMemberId === m.membershipId) opt.selected = true;
+        sourceSel.append(opt);
+      }
+      sourceSel.addEventListener('change', () => { page.draft.sourceMemberId = sourceSel.value; state.draftDirty = true; });
+      sourceField.append(sourceSel, element('span', 'field-hint', '发起会话不会收到自己发布的待收项。'));
+
+      const topicField = element('label', 'field');
+      topicField.append(element('span', 'field-label', '主题'));
+      const topicSel = element('select', 'select-input');
+      for (const topic of TOPICS) {
+        const opt = element('option', undefined, topic.label);
+        opt.value = topic.id;
+        if (page.draft.topic === topic.id) opt.selected = true;
+        topicSel.append(opt);
+      }
+      topicSel.addEventListener('change', () => { page.draft.topic = topicSel.value; state.draftDirty = true; });
+      topicField.append(topicSel);
+
+      const subjectField = element('label', 'field');
+      subjectField.append(element('span', 'field-label', '业务键（稳定标识）'));
+      const subjectInput = element('input', 'text-input');
+      subjectInput.maxLength = 128;
+      subjectInput.required = true;
+      subjectInput.value = page.draft.subject;
+      if (replacing) subjectInput.readOnly = true;
+      subjectInput.addEventListener('input', () => { page.draft.subject = subjectInput.value; state.draftDirty = true; });
+      subjectField.append(subjectInput, element('span', 'field-hint', replacing ? '替代修订保持相同业务键，基于 v' + page.baseSeq + ' 提交。' : '例如 model.output 或 api.threshold；不同键可并存。'));
+
+      const riskField = element('label', 'field');
+      riskField.append(element('span', 'field-label', '变更风险'));
+      const riskSel = element('select', 'select-input');
+      for (const opt of [{ v: 'normal', l: '普通更新' }, { v: 'critical', l: '关键变更（始终逐项确认）' }]) {
+        const node = element('option', undefined, opt.l);
+        node.value = opt.v;
+        if (page.draft.risk === opt.v) node.selected = true;
+        riskSel.append(node);
+      }
+      riskSel.addEventListener('change', () => { page.draft.risk = riskSel.value; state.draftDirty = true; });
+      riskField.append(riskSel);
+
+      const titleField = element('label', 'field');
+      titleField.append(element('span', 'field-label', '标题'));
+      const titleInput = element('input', 'text-input');
+      titleInput.maxLength = 64;
+      titleInput.required = true;
+      titleInput.placeholder = '例如：模型输出改为多标签 [B,8]';
+      titleInput.value = page.draft.title;
+      titleInput.addEventListener('input', () => { page.draft.title = titleInput.value; state.draftDirty = true; });
+      titleField.append(titleInput);
+
+      const bodyField = element('label', 'field');
+      bodyField.append(element('span', 'field-label', '变更正文与依据'));
+      const bodyInput = element('textarea', 'textarea-input');
+      bodyInput.maxLength = 800;
+      bodyInput.required = true;
+      bodyInput.placeholder = '写清已确认事实、变更内容及待确认项（最多 800 字符）';
+      bodyInput.value = page.draft.body;
+      bodyInput.addEventListener('input', () => { page.draft.body = bodyInput.value; state.draftDirty = true; });
+      bodyField.append(bodyInput);
+
+      const submit = element('button', 'primary-button full', replacing ? '确认发布替代版本' : '发布到协作组');
+      submit.type = 'submit';
+      let publishReqId = nextRequestId('pub');
+
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        submit.disabled = true;
+        const res = await sendCollab('collab.publish', {
+          groupId: page.groupId,
+          ...(sourceSel.value ? { sourceMemberId: sourceSel.value } : {}),
+          subject: subjectInput.value,
+          ...(replacing ? { baseSeq: page.baseSeq } : {}),
+          topic: topicSel.value,
+          title: titleInput.value,
+          body: bodyInput.value,
+          risk: riskSel.value
+        }, { requestId: publishReqId, expectedStateRevision: state.stateRevision });
+        submit.disabled = false;
+        if (!res.ok) {
+          if (res.error?.outcome !== 'unknown') publishReqId = nextRequestId('pub');
+          if (res.error?.code === 'REVISION_CONFLICT' || res.error?.code === 'CONFLICT') {
+            page.conflictMessage = res.error.message;
+            renderWorkspace();
+          } else {
+            setNotice('error', '发布失败', res.error?.message || '');
+          }
+          return;
+        }
+        state.draftDirty = false;
+        state.stack = [];
+        state.revisions = [];
+        state.revisionsCursor = undefined;
+        setNotice('ok', '已发布 v' + res.data.seq, titleInput.value.trim());
+        await refreshCollaboration({ groupId: page.groupId });
+      });
+
+      form.append(sourceField, topicField, subjectField, riskField, titleField, bodyField, submit);
+      card.append(form);
+      collabMain.append(card);
+    }
+
+    async function loadMemberInboxForChecklist(page) {
+      if (!page.selectedMemberId) return;
+      const member = (state.activeGroup?.members || []).find(m => m.membershipId === page.selectedMemberId);
+      if (!member) return;
+      const res = await sendCollab('collab.getSession', { sessionId: member.sessionId });
+      if (!res.ok) {
+        setNotice('error', '读取接收清单失败', res.error?.message || '');
+        return;
+      }
+      state.stateRevision = res.stateRevision;
+      page.memberInbox = res.data.inbox;
+      page.selectedSeqs = new Set();
+      page.preview = null;
+      page.copied = false;
+      renderWorkspace();
+    }
+
+    function renderSyncChecklistPage(page, focusHeading) {
+      collabMain.append(pageHeader('同步清单与手工交接', focusHeading));
+      const members = state.activeGroup?.members || [];
+      if (members.length === 0) {
+        collabMain.append(element('div', 'banner', '当前组内没有活跃成员。'));
+        return;
+      }
+
+      const activeReceivers = members.filter(m => m.mode !== 'paused');
+      const pausedReceivers = members.filter(m => m.mode === 'paused');
+
+      if (!page.selectedMemberId) {
+        const preferred = members.find(m => m.membershipId === page.initialMemberId) ||
+          activeReceivers.find(m => (m.counts.approval + m.counts.ready) > 0) ||
+          activeReceivers[0] || members[0];
+        page.selectedMemberId = preferred.membershipId;
+        void loadMemberInboxForChecklist(page);
+        collabMain.append(element('div', 'loading', '正在加载待发清单...'));
+        return;
+      }
+
+      const selCard = element('section', 'card');
+      const selBody = element('div', 'card-body');
+      const label = element('label', 'field');
+      label.append(element('span', 'field-label', '选择接收会话（单目标交接）'));
+      const select = element('select', 'select-input');
+      for (const m of members) {
+        const pending = m.counts.approval + m.counts.ready;
+        const suffix = m.mode === 'paused' ? ' [暂停接收]' : ' (' + pending + ' 项待处理)';
+        const opt = element('option', undefined, m.name + ' · ' + m.agent + suffix);
+        opt.value = m.membershipId;
+        if (m.membershipId === page.selectedMemberId) opt.selected = true;
+        select.append(opt);
+      }
+      select.addEventListener('change', () => {
+        page.selectedMemberId = select.value;
+        page.preview = null;
+        page.copied = false;
+        void loadMemberInboxForChecklist(page);
+      });
+      label.append(select);
+      selBody.append(label);
+      if (pausedReceivers.length > 0) {
+        selBody.append(element('div', 'field-hint', '已暂停接收：' + pausedReceivers.map(m => m.name).join('、') + '（暂停期间不生成自动传递）。'));
+      }
+      selCard.append(selBody);
+      collabMain.append(selCard);
+
+      const currentMember = members.find(m => m.membershipId === page.selectedMemberId);
+      if (!page.memberInbox) {
+        collabMain.append(element('div', 'loading', '正在加载接收清单...'));
+        return;
+      }
+
+      const pendingItems = page.memberInbox.items.filter(item => item.state !== 'received');
+      const selectedSeqs = page.selectedSeqs || new Set();
+      page.selectedSeqs = selectedSeqs;
+
+      const listSec = section('待交接修订', pendingItems.length + ' 项未接收');
+      if (currentMember?.mode === 'paused') {
+        const note = element('div', 'card-body');
+        note.append(element('div', 'field-hint', '该会话当前处于「暂停接收」，请先在会话详情恢复接收后再生成交接。'));
+        listSec.append(note);
+        collabMain.append(listSec);
+        return;
+      }
+
+      if (pendingItems.length === 0) {
+        const note = element('div', 'card-body');
+        note.append(element('div', 'field-hint', '该会话当前无待接收修订。'));
+        listSec.append(note);
+        collabMain.append(listSec);
+        return;
+      }
+
+      const normalPending = pendingItems.filter(item => item.risk === 'normal');
+      if (normalPending.length > 0) {
+        const selectNormalBtn = element('button', 'link-button', '勾选全部普通项');
+        selectNormalBtn.type = 'button';
+        selectNormalBtn.addEventListener('click', () => {
+          for (const item of normalPending) selectedSeqs.add(item.seq);
+          page.preview = null;
+          page.copied = false;
+          renderWorkspace();
+        });
+        listSec.firstChild.append(selectNormalBtn);
+      }
+
+      const listWrap = element('div', 'row-list');
+      for (const item of pendingItems) {
+        const row = element('label', 'check-row');
+        const box = element('input');
+        box.type = 'checkbox';
+        box.checked = selectedSeqs.has(item.seq);
+        box.addEventListener('change', () => {
+          if (box.checked) selectedSeqs.add(item.seq);
+          else selectedSeqs.delete(item.seq);
+          page.preview = null;
+          page.copied = false;
+          renderWorkspace();
+        });
+        const info = element('div');
+        const head = element('div', 'row-head');
+        head.append(
+          element('span', 'row-title', 'v' + item.seq + ' · ' + item.title),
+          element('span', 'tag' + (item.risk === 'critical' ? ' critical' : ''), item.risk === 'critical' ? '关键变更 · 逐条勾选' : '普通更新')
+        );
+        info.append(head, element('div', 'row-sub', topicLabel(item.topic) + ' · ' + inboxStateLabel(item.state)));
+        row.append(box, info);
+        listWrap.append(row);
+      }
+      listSec.append(listWrap);
+
+      const actionWrap = element('div', 'card-body');
+      const genBtn = element('button', 'primary-button full', '生成交接预览（已选 ' + selectedSeqs.size + ' 项）');
+      genBtn.type = 'button';
+      genBtn.disabled = selectedSeqs.size === 0;
+      genBtn.addEventListener('click', async () => {
+        genBtn.disabled = true;
+        const res = await sendCollab('collab.preview', {
+          groupId: page.groupId,
+          membershipId: page.selectedMemberId,
+          seqs: Array.from(selectedSeqs).sort((a, b) => a - b)
+        });
+        genBtn.disabled = false;
+        if (!res.ok) {
+          setNotice('error', '生成预览失败', res.error?.message || '');
+          return;
+        }
+        state.stateRevision = res.stateRevision;
+        page.preview = res.data;
+        page.copied = false;
+        renderWorkspace();
+      });
+      actionWrap.append(genBtn);
+      listSec.append(actionWrap);
+      collabMain.append(listSec);
+
+      if (page.preview) renderPreviewCard(page);
+    }
+
+    function renderPreviewCard(page) {
+      const preview = page.preview;
+      const pSec = section('受控交接预览', preview.redactions > 0 ? '已脱敏 ' + preview.redactions + ' 处凭证' : '不可信参考帧已包裹');
+      const pBody = element('div', 'card-body');
+      pBody.append(
+        element('div', 'field-hint', '目标：' + preview.targetName + ' (' + preview.targetRole + ') · 版本 r' + preview.stateRevision + ' · ' + preview.byteLength + ' B'),
+        element('pre', 'pre-box', preview.text)
+      );
+      const btnRow = element('div', 'btn-row');
+      const copyBtn = element('button', 'primary-button', '复制交接内容（' + preview.seqs.length + ' 项）');
+      copyBtn.type = 'button';
+      copyBtn.addEventListener('click', async () => {
+        copyBtn.disabled = true;
+        const res = await sendCollab('collab.copy', { previewId: preview.previewId });
+        copyBtn.disabled = false;
+        if (!res.ok) {
+          if (res.error?.code === 'PREVIEW_STALE') {
+            page.preview = null;
+            page.copied = false;
+            setNotice('warn', '预览已过期', res.error.message);
+            renderWorkspace();
+          } else {
+            setNotice('error', '复制失败', res.error?.message || '');
+          }
+          return;
+        }
+        page.copied = true;
+        setNotice('ok', '已复制，接收待确认', '复制不会自动记为已接收；将内容交给目标会话后，请独立点击「核实已收到」。');
+        renderWorkspace();
+      });
+
+      const confirmBtn = element('button', 'secondary-button', '核实已收到（' + preview.seqs.length + ' 项）');
+      confirmBtn.type = 'button';
+      let confirmReqId = nextRequestId('rcpt');
+      confirmBtn.addEventListener('click', async () => {
+        confirmBtn.disabled = true;
+        const res = await sendCollab('collab.confirmReceipt', {
+          groupId: preview.groupId,
+          membershipId: preview.membershipId,
+          seqs: preview.seqs
+        }, { requestId: confirmReqId, expectedStateRevision: state.stateRevision });
+        confirmBtn.disabled = false;
+        if (!res.ok) {
+          if (res.error?.outcome !== 'unknown') confirmReqId = nextRequestId('rcpt');
+          setNotice('error', '核实接收失败', res.error?.message || '');
+          return;
+        }
+        state.stateRevision = res.stateRevision;
+        page.preview = null;
+        page.copied = false;
+        setNotice('ok', '已记录手工接收回执', '已确认 ' + preview.seqs.map(s => 'v' + s).join(', ') + '（不代表已完成适配或测试通过）。');
+        await refreshCollaboration({ groupId: page.groupId, skipRevisions: true });
+        await loadMemberInboxForChecklist(page);
+      });
+      btnRow.append(copyBtn, confirmBtn);
+      pBody.append(btnRow);
+      if (page.copied) {
+        pBody.append(element('div', 'field-hint', '状态：已复制到剪贴板，等待用户独立核实接收。'));
+      }
+      pSec.append(pBody);
+      collabMain.append(pSec);
+    }
+
+    async function openRevisionDetail(groupId, seq, triggerEl) {
+      const res = await sendCollab('collab.getRevision', { groupId, seq });
+      if (!res.ok) {
+        setNotice('error', '读取修订详情失败', res.error?.message || '');
+        return;
+      }
+      state.stateRevision = res.stateRevision;
+      pushPage({ kind: 'revisionDetail', revision: res.data.revision, confirmAction: null }, triggerEl);
+    }
+
+    function renderRevisionDetailPage(page, focusHeading) {
+      const rev = page.revision;
+      collabMain.append(pageHeader('v' + rev.seq + ' · ' + rev.title, focusHeading));
+
+      const card = element('section', 'card');
+      const body = element('div', 'card-body');
+      const tags = element('div', 'btn-row');
+      tags.append(
+        element('span', 'tag', revisionStatusLabel(rev.status)),
+        element('span', 'tag' + (rev.risk === 'critical' ? ' critical' : ''), rev.risk === 'critical' ? '关键变更' : '普通更新'),
+        element('span', 'tag', topicLabel(rev.topic))
+      );
+      body.append(
+        tags,
+        element('div', 'field-hint', '业务键：' + rev.subject + (rev.baseSeq ? ' · 替代 v' + rev.baseSeq : '') + ' · 发布于 ' + formatTime(rev.publishedAtMs)),
+        element('pre', 'pre-box', rev.body || '（正文已清除）')
+      );
+
+      const actions = element('div', 'btn-row');
+      if (rev.status === 'active') {
+        const replaceBtn = element('button', 'primary-button', '替代为新版本');
+        replaceBtn.type = 'button';
+        replaceBtn.addEventListener('click', () => pushPage({
+          kind: 'publish',
+          groupId: rev.groupId,
+          baseSeq: rev.seq,
+          subject: rev.subject,
+          topic: rev.topic,
+          title: rev.title,
+          body: rev.body,
+          risk: rev.risk
+        }, replaceBtn));
+        actions.append(replaceBtn);
+
+        const withdrawBtn = element('button', 'secondary-button', '撤回修订');
+        withdrawBtn.type = 'button';
+        withdrawBtn.addEventListener('click', () => { page.confirmAction = 'withdraw'; renderWorkspace(); });
+        actions.append(withdrawBtn);
+      }
+
+      const deleteBtn = element('button', 'secondary-button danger', '清除正文');
+      deleteBtn.type = 'button';
+      deleteBtn.addEventListener('click', () => { page.confirmAction = 'delete'; renderWorkspace(); });
+      actions.append(deleteBtn);
+      body.append(actions);
+
+      if (page.confirmAction) {
+        const isDelete = page.confirmAction === 'delete';
+        const warn = element('div', 'banner warn');
+        warn.append(
+          element('div', 'banner-title', isDelete ? '确认清除此版本正文？' : '确认撤回此修订？'),
+          element('div', undefined, isDelete
+            ? '清除后标题、业务键和正文会替换为墓碑且不可恢复；Extensor 无法抹除用户已经复制或外部工具已接收的内容。'
+            : '撤回后该修订停止分发且不会自动复活旧版本；Extensor 无法抹除用户已经复制或外部工具已接收的内容。')
+        );
+        const row = element('div', 'btn-row');
+        const okBtn = element('button', 'secondary-button danger', isDelete ? '确认清除' : '确认撤回');
+        okBtn.type = 'button';
+        okBtn.addEventListener('click', async () => {
+          const res = await sendCollab(isDelete ? 'collab.deleteContent' : 'collab.withdraw', {
+            groupId: rev.groupId,
+            seq: rev.seq
+          }, { expectedStateRevision: state.stateRevision });
+          if (!res.ok) {
+            setNotice('error', '操作失败', res.error?.message || '');
+            return;
+          }
+          state.stack = [];
+          state.revisions = [];
+          state.revisionsCursor = undefined;
+          setNotice('ok', isDelete ? '已清除正文' : '已撤回修订', 'v' + rev.seq + ' 已停止分发。');
+          await refreshCollaboration({ groupId: rev.groupId });
+        });
+        const cancelBtn = element('button', 'secondary-button', '取消');
+        cancelBtn.type = 'button';
+        cancelBtn.addEventListener('click', () => { page.confirmAction = null; renderWorkspace(); });
+        row.append(okBtn, cancelBtn);
+        warn.append(row);
+        body.append(warn);
+      }
+
+      card.append(body);
+      collabMain.append(card);
+    }
+`;

@@ -1,0 +1,527 @@
+import { validateRevisionIntent } from '../domain/revisions';
+import type { Risk } from '../domain/types';
+import { resultRef } from './command';
+import {
+  changed,
+  inboxState,
+  integer,
+  invalidInput,
+  mode,
+  notAuthorized,
+  notFound,
+  revisionConflict,
+  revisionStatus,
+  revisionSummary,
+  storeFailure,
+  text,
+  unchanged,
+  type CommandInput,
+  type StoreContext
+} from './store-helpers';
+import type { MembershipCommandInput } from './store-members';
+import type {
+  DeliverableBatch,
+  GroupOverviewPage,
+  InboxCounts,
+  InboxPage,
+  RevisionDetail,
+  RevisionSummary,
+  StorageResult
+} from './types';
+import {
+  isNameCursor,
+  isOpaqueId,
+  isPageSize,
+  isRisk,
+  isSequence,
+  isText,
+  isTimestamp,
+  isTopic,
+  limits,
+  normalizeLabel,
+  normalizeSequences,
+  validPage,
+  type NameCursor
+} from './validation';
+
+export interface PublishRevisionInput extends CommandInput {
+  groupId: string;
+  sourceMemberId?: string;
+  subject: string;
+  baseSeq?: number;
+  topic: string;
+  title: string;
+  body: string;
+  risk: Risk;
+  status: 'active' | 'review';
+  publishedAtMs: number;
+}
+
+export interface RevisionCommandInput extends CommandInput {
+  groupId: string;
+  seq: number;
+}
+
+export interface ConfirmReceiptsInput extends MembershipCommandInput {
+  seqs: readonly number[];
+  receivedAtMs: number;
+}
+
+export function publishRevision(
+  ctx: StoreContext,
+  input: PublishRevisionInput
+): StorageResult<string> {
+  const subject = normalizeLabel(input.subject, limits.subject);
+  const title = normalizeLabel(input.title, limits.title);
+  const { topic, body } = input;
+  if (!subject || !title || !isTopic(topic) || !isText(body, limits.body) || !body.trim() ||
+    !isTimestamp(input.publishedAtMs) || !isRisk(input.risk) ||
+    (input.sourceMemberId !== undefined && !isOpaqueId(input.sourceMemberId)) ||
+    (input.baseSeq !== undefined && !isSequence(input.baseSeq)) ||
+    (input.status !== 'active' && input.status !== 'review')) {
+    return invalidInput('Invalid revision data.');
+  }
+  return ctx.executeCommand(
+    input,
+    'publishRevision',
+    {
+      groupId: input.groupId,
+      sourceMemberId: input.sourceMemberId ?? null,
+      subject,
+      baseSeq: input.baseSeq ?? null,
+      topic,
+      title,
+      body,
+      risk: input.risk,
+      status: input.status,
+      publishedAtMs: input.publishedAtMs
+    },
+    staleView => {
+      if (!ctx.exists('groups', input.groupId)) return notFound('Group not found.');
+      if (input.sourceMemberId && !ctx.activeMembership(input.groupId, input.sourceMemberId)) {
+        return notAuthorized('Source membership is not active in this group.');
+      }
+
+      const current = ctx.database.prepare(`
+        SELECT seq, subject, status FROM revisions
+        WHERE group_id = ? AND subject = ? AND status IN ('active', 'review')
+      `).get(input.groupId, subject);
+      const max = ctx.database.prepare(
+        'SELECT COALESCE(MAX(seq), 0) AS seq FROM revisions WHERE group_id = ?'
+      ).get(input.groupId);
+      const nextSeq = integer(max?.seq) + 1;
+      const validation = validateRevisionIntent({
+        seq: nextSeq,
+        subject,
+        ...(input.baseSeq === undefined ? {} : { baseSeq: input.baseSeq }),
+        status: input.status
+      }, current ? {
+        seq: integer(current.seq),
+        subject: text(current.subject),
+        status: revisionStatus(current.status)
+      } : undefined);
+      if (!validation.ok) {
+        return validation.code.includes('BASE') ||
+          validation.code === 'SUBJECT_MISMATCH' ||
+          validation.code === 'SEQUENCE_NOT_ADVANCING'
+          ? revisionConflict(validation.code)
+          : invalidInput(validation.code);
+      }
+
+      if (staleView) return staleView;
+
+      if (current) {
+        const replaced = ctx.database.prepare(`
+          UPDATE revisions SET status = 'replaced'
+          WHERE group_id = ? AND seq = ? AND status IN ('active', 'review')
+        `).run(input.groupId, integer(current.seq));
+        if (Number(replaced.changes) !== 1) return revisionConflict('Current revision changed.');
+      }
+
+      ctx.database.prepare(`
+        INSERT INTO revisions
+          (group_id, seq, subject, base_seq, author_member, topic,
+           title, body, critical, status, published_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        input.groupId, nextSeq, subject, input.baseSeq ?? null, input.sourceMemberId ?? null,
+        topic, title, body, input.risk === 'critical' ? 1 : 0, input.status, input.publishedAtMs
+      );
+      return changed(resultRef([input.groupId, nextSeq]));
+    }
+  );
+}
+
+export function withdrawRevision(
+  ctx: StoreContext,
+  input: RevisionCommandInput
+): StorageResult<string> {
+  return ctx.executeCommand(
+    input,
+    'withdrawRevision',
+    { groupId: input.groupId, seq: input.seq },
+    () => {
+      if (!isSequence(input.seq)) return invalidInput('Invalid revision sequence.');
+      const update = ctx.database.prepare(`
+        UPDATE revisions SET status = 'withdrawn'
+        WHERE group_id = ? AND seq = ? AND status IN ('active', 'review')
+      `).run(input.groupId, input.seq);
+      if (Number(update.changes) !== 1) return notFound('Current revision not found.');
+      return changed(resultRef([input.groupId, input.seq, 'withdrawn']));
+    }
+  );
+}
+
+export function deleteRevisionContent(
+  ctx: StoreContext,
+  input: RevisionCommandInput
+): StorageResult<string> {
+  return ctx.executeCommand(
+    input,
+    'deleteRevisionContent',
+    { groupId: input.groupId, seq: input.seq },
+    () => {
+      if (!isSequence(input.seq)) return invalidInput('Invalid revision sequence.');
+      const tombstone = `deleted:${input.groupId}:${input.seq}`;
+      const update = ctx.database.prepare(`
+        UPDATE revisions
+        SET subject = ?, title = '[deleted]', body = '', status = 'withdrawn'
+        WHERE group_id = ? AND seq = ?
+      `).run(tombstone, input.groupId, input.seq);
+      if (Number(update.changes) !== 1) return notFound('Revision not found.');
+      return changed(resultRef([input.groupId, input.seq, 'deleted']));
+    }
+  );
+}
+
+export function confirmReceipts(
+  ctx: StoreContext,
+  input: ConfirmReceiptsInput
+): StorageResult<string> {
+  const seqs = normalizeSequences(input.seqs);
+  if (!seqs || !isTimestamp(input.receivedAtMs)) return invalidInput('Invalid receipt batch.');
+  return ctx.executeCommand(
+    input,
+    'confirmReceipts',
+    { groupId: input.groupId, membershipId: input.membershipId, seqs, receivedAtMs: input.receivedAtMs },
+    () => {
+      if (!ctx.activeMembership(input.groupId, input.membershipId)) {
+        return notAuthorized('Active membership not found.');
+      }
+      const slots = seqs.map(() => '?').join(',');
+      const eligible = ctx.database.prepare(`
+        SELECT COUNT(*) AS n
+        FROM revisions r
+        JOIN subscriptions t ON t.group_id = r.group_id AND t.topic = r.topic
+        WHERE r.group_id = ? AND t.member_id = ? AND r.seq IN (${slots})
+          AND r.status = 'active'
+          AND (r.author_member IS NULL OR r.author_member <> t.member_id)
+      `).get(input.groupId, input.membershipId, ...seqs);
+      if (eligible?.n !== seqs.length) {
+        return notAuthorized('One or more revisions are not currently deliverable to this member.');
+      }
+
+      const insert = ctx.database.prepare(`
+        INSERT INTO receipts (group_id, member_id, seq, received_ms)
+        SELECT group_id, ?, seq, ? FROM revisions
+        WHERE group_id = ? AND seq IN (${slots})
+        ON CONFLICT(group_id, member_id, seq) DO NOTHING
+      `).run(input.membershipId, input.receivedAtMs, input.groupId, ...seqs);
+      const ref = resultRef([input.groupId, input.membershipId, seqs]);
+      return Number(insert.changes) > 0 ? changed(ref) : unchanged(ref);
+    }
+  );
+}
+
+export function projectInbox(
+  ctx: StoreContext,
+  groupId: string,
+  membershipId: string,
+  beforeSeq?: number,
+  limit = 30
+): StorageResult<InboxPage> {
+  if (!isOpaqueId(membershipId) || !validPage(groupId, beforeSeq, limit)) {
+    return invalidInput('Invalid inbox page.');
+  }
+  return ctx.read(() => {
+    if (!ctx.activeMembership(groupId, membershipId)) {
+      throw storeFailure('NOT_FOUND', 'Active membership not found.');
+    }
+    const visible = `
+      FROM memberships m
+      JOIN sessions s ON s.id = m.session_id
+      JOIN revisions r ON r.group_id = m.group_id
+      JOIN subscriptions t ON t.group_id = m.group_id
+        AND t.member_id = m.id AND t.topic = r.topic
+      LEFT JOIN receipts rc ON rc.group_id = m.group_id
+        AND rc.member_id = m.id AND rc.seq = r.seq
+      WHERE m.group_id = ? AND m.id = ? AND m.left_ms IS NULL
+        AND r.status = 'active'
+        AND (r.author_member IS NULL OR r.author_member <> m.id)
+    `;
+    const counts = ctx.database.prepare(`
+      SELECT
+        COUNT(*) AS total,
+        SUM(CASE WHEN rc.received_ms IS NOT NULL THEN 1 ELSE 0 END) AS received,
+        SUM(CASE WHEN rc.received_ms IS NULL AND s.mode = 'paused' THEN 1 ELSE 0 END) AS paused,
+        SUM(CASE WHEN rc.received_ms IS NULL AND s.mode <> 'paused'
+          AND (r.critical = 1 OR s.mode = 'confirm') THEN 1 ELSE 0 END) AS approval,
+        SUM(CASE WHEN rc.received_ms IS NULL AND s.mode = 'auto'
+          AND r.critical = 0 THEN 1 ELSE 0 END) AS ready
+      ${visible}
+    `).get(groupId, membershipId);
+
+    const rows = ctx.database.prepare(`
+      SELECT r.seq, r.title, r.topic, r.critical, s.mode, rc.received_ms
+      ${visible} ${beforeSeq === undefined ? '' : 'AND r.seq < ?'}
+      ORDER BY r.seq DESC
+      LIMIT ?
+    `).all(groupId, membershipId, ...(beforeSeq === undefined ? [] : [beforeSeq]), limit + 1);
+
+    const hasMore = rows.length > limit;
+    if (hasMore) rows.pop();
+    const items = rows.map(row => ({
+      seq: integer(row.seq),
+      title: text(row.title),
+      topic: text(row.topic),
+      risk: integer(row.critical) === 1 ? 'critical' as const : 'normal' as const,
+      state: inboxState(row)
+    }));
+    return {
+      membershipId,
+      items,
+      counts: {
+        total: integer(counts?.total),
+        received: integer(counts?.received),
+        paused: integer(counts?.paused),
+        approval: integer(counts?.approval),
+        ready: integer(counts?.ready)
+      },
+      ...(hasMore ? { nextCursor: items.at(-1)?.seq } : {})
+    };
+  });
+}
+
+export function projectGroupOverview(
+  ctx: StoreContext,
+  groupId: string,
+  after?: NameCursor,
+  limit = 30
+): StorageResult<GroupOverviewPage> {
+  if (!isOpaqueId(groupId) || !isPageSize(limit) ||
+    (after !== undefined && !isNameCursor(after))) {
+    return invalidInput('Invalid group overview page.');
+  }
+  return ctx.read(() => {
+    const groupRow = ctx.database.prepare('SELECT id, name FROM groups WHERE id = ?').get(groupId);
+    if (!groupRow) throw storeFailure('NOT_FOUND', 'Group not found.');
+
+    const memberRows = ctx.database.prepare(`
+      SELECT m.group_id, m.id, m.session_id, m.joined_ms,
+        s.agent, s.name, s.role, s.mode
+      FROM memberships m
+      JOIN sessions s ON s.id = m.session_id
+      WHERE m.group_id = ? AND m.left_ms IS NULL
+        ${after ? 'AND (s.name, m.id) > (?, ?)' : ''}
+      ORDER BY s.name, m.id LIMIT ?
+    `).all(groupId, ...(after ? [after.name, after.id] : []), limit + 1);
+    const hasMoreMembers = memberRows.length > limit;
+    if (hasMoreMembers) memberRows.pop();
+
+    const aggRows = ctx.database.prepare(`
+      SELECT
+        m.id AS member_id,
+        COUNT(*) AS total,
+        SUM(CASE WHEN rc.received_ms IS NOT NULL THEN 1 ELSE 0 END) AS received,
+        SUM(CASE WHEN rc.received_ms IS NULL AND s.mode = 'paused' THEN 1 ELSE 0 END) AS paused,
+        SUM(CASE WHEN rc.received_ms IS NULL AND s.mode <> 'paused'
+          AND (r.critical = 1 OR s.mode = 'confirm') THEN 1 ELSE 0 END) AS approval,
+        SUM(CASE WHEN rc.received_ms IS NULL AND s.mode = 'auto'
+          AND r.critical = 0 THEN 1 ELSE 0 END) AS ready,
+        MAX(CASE WHEN rc.received_ms IS NOT NULL THEN r.seq ELSE NULL END) AS max_received,
+        MIN(CASE WHEN rc.received_ms IS NULL THEN r.seq ELSE NULL END) AS min_unreceived
+      FROM memberships m
+      JOIN sessions s ON s.id = m.session_id
+      JOIN revisions r ON r.group_id = m.group_id
+      JOIN subscriptions t ON t.group_id = m.group_id
+        AND t.member_id = m.id AND t.topic = r.topic
+      LEFT JOIN receipts rc ON rc.group_id = m.group_id
+        AND rc.member_id = m.id AND rc.seq = r.seq
+      WHERE m.group_id = ? AND m.left_ms IS NULL
+        AND r.status = 'active'
+        AND (r.author_member IS NULL OR r.author_member <> m.id)
+      GROUP BY m.id
+    `).all(groupId);
+
+    const groupCounts: InboxCounts = { total: 0, received: 0, paused: 0, approval: 0, ready: 0 };
+    const byMember = new Map<string, { counts: InboxCounts; hasGap: boolean; highestReceivedSeq?: number }>();
+    for (const row of aggRows) {
+      const counts: InboxCounts = {
+        total: integer(row.total),
+        received: integer(row.received),
+        paused: integer(row.paused),
+        approval: integer(row.approval),
+        ready: integer(row.ready)
+      };
+      groupCounts.total += counts.total;
+      groupCounts.received += counts.received;
+      groupCounts.paused += counts.paused;
+      groupCounts.approval += counts.approval;
+      groupCounts.ready += counts.ready;
+      const maxReceived = row.max_received === null ? undefined : integer(row.max_received);
+      const minUnreceived = row.min_unreceived === null ? undefined : integer(row.min_unreceived);
+      byMember.set(text(row.member_id), {
+        counts,
+        hasGap: maxReceived !== undefined && minUnreceived !== undefined && minUnreceived < maxReceived,
+        ...(maxReceived === undefined ? {} : { highestReceivedSeq: maxReceived })
+      });
+    }
+
+    const activeRow = ctx.database.prepare(
+      "SELECT COUNT(*) AS count FROM revisions WHERE group_id = ? AND status = 'active'"
+    ).get(groupId);
+    const recentRows = ctx.database.prepare(`
+      SELECT group_id, seq, subject, topic, title, critical, status, published_ms
+      FROM revisions WHERE group_id = ?
+      ORDER BY seq DESC LIMIT 5
+    `).all(groupId);
+
+    const emptyCounts: InboxCounts = { total: 0, received: 0, paused: 0, approval: 0, ready: 0 };
+    const members = memberRows.map(row => {
+      const membershipId = text(row.id);
+      const stats = byMember.get(membershipId);
+      return {
+        groupId: text(row.group_id),
+        membershipId,
+        sessionId: text(row.session_id),
+        agent: text(row.agent),
+        name: text(row.name),
+        role: text(row.role),
+        mode: mode(row.mode),
+        joinedAtMs: integer(row.joined_ms),
+        counts: stats?.counts ?? { ...emptyCounts },
+        hasGap: stats?.hasGap ?? false,
+        ...(stats?.highestReceivedSeq === undefined ? {} : { highestReceivedSeq: stats.highestReceivedSeq })
+      };
+    });
+    const lastMember = members.at(-1);
+    return {
+      group: { id: text(groupRow.id), name: text(groupRow.name) },
+      counts: groupCounts,
+      activeRevisionCount: integer(activeRow?.count),
+      members,
+      ...(hasMoreMembers && lastMember
+        ? { nextMemberCursor: { name: lastMember.name, id: lastMember.membershipId } }
+        : {}),
+      recentRevisions: recentRows.map(revisionSummary)
+    };
+  });
+}
+
+export function listRevisions(
+  ctx: StoreContext,
+  groupId: string,
+  beforeSeq?: number,
+  limit = 30
+): StorageResult<RevisionSummary[]> {
+  if (!validPage(groupId, beforeSeq, limit)) return invalidInput('Invalid revision page.');
+  return ctx.read(() => {
+    const rows = beforeSeq !== undefined
+      ? ctx.database.prepare(`
+        SELECT group_id, seq, subject, topic, title, critical, status, published_ms
+        FROM revisions WHERE group_id = ? AND seq < ?
+        ORDER BY seq DESC LIMIT ?
+      `).all(groupId, beforeSeq, limit)
+      : ctx.database.prepare(`
+        SELECT group_id, seq, subject, topic, title, critical, status, published_ms
+        FROM revisions WHERE group_id = ?
+        ORDER BY seq DESC LIMIT ?
+      `).all(groupId, limit);
+    return rows.map(revisionSummary);
+  });
+}
+
+export function getRevision(
+  ctx: StoreContext,
+  groupId: string,
+  seq: number
+): StorageResult<RevisionDetail> {
+  if (!isOpaqueId(groupId) || !isSequence(seq)) return invalidInput('Invalid revision reference.');
+  return ctx.read(() => {
+    const row = ctx.database.prepare(`
+      SELECT group_id, seq, subject, base_seq, author_member, topic,
+        title, body, critical, status, published_ms
+      FROM revisions WHERE group_id = ? AND seq = ?
+    `).get(groupId, seq);
+    if (!row) throw storeFailure('NOT_FOUND', 'Revision not found.');
+    return {
+      ...revisionSummary(row),
+      ...(row.base_seq === null ? {} : { baseSeq: integer(row.base_seq) }),
+      ...(row.author_member === null ? {} : { authorMembershipId: text(row.author_member) }),
+      body: text(row.body)
+    };
+  });
+}
+
+export function getDeliverableRevisions(
+  ctx: StoreContext,
+  groupId: string,
+  membershipId: string,
+  seqs: readonly number[]
+): StorageResult<DeliverableBatch> {
+  const normalized = normalizeSequences(seqs);
+  if (!isOpaqueId(groupId) || !isOpaqueId(membershipId) || !normalized) {
+    return invalidInput('Invalid deliverable revision request.');
+  }
+  return ctx.read(() => {
+    const target = ctx.database.prepare(`
+      SELECT g.name AS group_name, m.session_id, s.name, s.role, s.agent, s.mode
+      FROM memberships m
+      JOIN groups g ON g.id = m.group_id
+      JOIN sessions s ON s.id = m.session_id
+      WHERE m.group_id = ? AND m.id = ? AND m.left_ms IS NULL
+    `).get(groupId, membershipId);
+    if (!target) throw storeFailure('NOT_AUTHORIZED', 'Active membership not found.');
+
+    const slots = normalized.map(() => '?').join(',');
+    const rows = ctx.database.prepare(`
+      SELECT r.seq, r.subject, r.topic, r.title, r.body, r.critical, r.published_ms,
+        rc.received_ms, author_s.name AS author_name
+      FROM revisions r
+      JOIN subscriptions t ON t.group_id = r.group_id
+        AND t.member_id = ? AND t.topic = r.topic
+      LEFT JOIN receipts rc ON rc.group_id = r.group_id
+        AND rc.member_id = ? AND rc.seq = r.seq
+      LEFT JOIN memberships am ON am.group_id = r.group_id AND am.id = r.author_member
+      LEFT JOIN sessions author_s ON author_s.id = am.session_id
+      WHERE r.group_id = ? AND r.seq IN (${slots})
+        AND r.status = 'active'
+        AND (r.author_member IS NULL OR r.author_member <> ?)
+      ORDER BY r.seq ASC
+    `).all(membershipId, membershipId, groupId, ...normalized, membershipId);
+    if (rows.length !== normalized.length) {
+      throw storeFailure('NOT_AUTHORIZED', 'One or more revisions are not deliverable to this member.');
+    }
+    return {
+      groupId,
+      groupName: text(target.group_name),
+      membershipId,
+      sessionId: text(target.session_id),
+      targetName: text(target.name),
+      targetRole: text(target.role),
+      targetAgent: text(target.agent),
+      mode: mode(target.mode),
+      revisions: rows.map(row => ({
+        seq: integer(row.seq),
+        subject: text(row.subject),
+        topic: text(row.topic),
+        title: text(row.title),
+        body: text(row.body),
+        risk: integer(row.critical) === 1 ? 'critical' as const : 'normal' as const,
+        publishedAtMs: integer(row.published_ms),
+        ...(row.author_name === null ? {} : { authorName: text(row.author_name) }),
+        ...(row.received_ms === null ? {} : { receivedAtMs: integer(row.received_ms) })
+      }))
+    };
+  });
+}

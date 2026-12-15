@@ -1,0 +1,252 @@
+import type { ReceiveMode, Risk } from '../domain/types';
+import type { NameCursor } from '../storage/validation';
+import type {
+  GroupOverviewPage,
+  GroupRecord,
+  InboxPage,
+  MemberSummary,
+  RevisionDetail,
+  RevisionSummary,
+  SessionDetail,
+  SessionSummary
+} from '../storage/types';
+
+export const COLLAB_PROTOCOL_VERSION = 1;
+
+export interface WorkspaceRootOption {
+  id: string;
+  label: string;
+}
+
+export type CollabErrorCode =
+  | 'UNTRUSTED'
+  | 'NO_PROJECT'
+  | 'ROOT_SELECTION_REQUIRED'
+  | 'INVALID_PROJECT_ROOT'
+  | 'STORAGE_UNAVAILABLE'
+  | 'STORAGE_BUSY'
+  | 'STORAGE_IO'
+  | 'SCHEMA_UNKNOWN'
+  | 'SCHEMA_UNSUPPORTED'
+  | 'PROJECT_MISMATCH'
+  | 'INVALID_INPUT'
+  | 'INVALID_VIEW'
+  | 'NOT_FOUND'
+  | 'NOT_AUTHORIZED'
+  | 'CONFLICT'
+  | 'REVISION_CONFLICT'
+  | 'IDEMPOTENCY_MISMATCH'
+  | 'INVALID_STATE'
+  | 'PREVIEW_STALE'
+  | 'COPY_FAILED'
+  | 'WORKER_TIMEOUT'
+  | 'WORKER_FAILED'
+  | 'OUTCOME_UNKNOWN';
+
+export interface CollabError {
+  code: CollabErrorCode;
+  message: string;
+  outcome?: 'unknown';
+  requestId?: string;
+}
+
+export interface CollabProjectContext {
+  status: 'ready' | 'untrusted' | 'no_project' | 'select_root' | 'unavailable';
+  roots: WorkspaceRootOption[];
+  selectedRootId?: string;
+  projectLabel?: string;
+  error?: CollabError;
+}
+
+export interface CollabSnapshotData {
+  context: CollabProjectContext;
+  groups: GroupRecord[];
+  nextGroupCursor?: NameCursor;
+  independentSessions: SessionSummary[];
+  nextIndependentCursor?: NameCursor;
+  activeGroup?: GroupOverviewPage;
+}
+
+export interface CollabPreviewData {
+  previewId: string;
+  groupId: string;
+  membershipId: string;
+  targetName: string;
+  targetRole: string;
+  targetAgent: string;
+  seqs: number[];
+  digest: string;
+  text: string;
+  redactions: number;
+  byteLength: number;
+  expiresAtMs: number;
+  stateRevision: number;
+}
+
+export interface CollabCopyData {
+  copied: true;
+  previewId: string;
+  membershipId: string;
+  seqs: number[];
+}
+
+export interface CollabConfirmReceiptData {
+  groupId: string;
+  membershipId: string;
+  seqs: number[];
+  replayed: boolean;
+}
+
+export interface CollabSessionDetailData {
+  detail: SessionDetail;
+  inbox?: InboxPage;
+}
+
+export interface CollabEnvelopeBase {
+  protocol: 1;
+  requestId: string;
+  viewId: string;
+  expectedStateRevision?: number;
+}
+
+export type CollabRequest =
+  | (CollabEnvelopeBase & {
+    type: 'collab.snapshot';
+    payload: {
+      groupId?: string;
+      groupAfter?: NameCursor;
+      memberAfter?: NameCursor;
+      independentAfter?: NameCursor;
+      limit?: number;
+    };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.selectRoot';
+    payload: { rootId: string };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.listRevisions';
+    payload: { groupId: string; beforeSeq?: number; limit?: number };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.getRevision';
+    payload: { groupId: string; seq: number };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.getSession';
+    payload: { sessionId: string; beforeSeq?: number; limit?: number };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.createGroup';
+    payload: { name: string };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.createSession';
+    payload: { agent: string; name: string; role: string; mode?: ReceiveMode };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.join';
+    payload: { sessionId: string; groupId: string; topics: string[] };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.switchGroup';
+    payload: { groupId: string; membershipId: string; targetGroupId: string; topics: string[] };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.leave';
+    payload: { groupId: string; membershipId: string };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.saveProfile';
+    payload: {
+      sessionId: string;
+      groupId?: string;
+      membershipId?: string;
+      name?: string;
+      role?: string;
+      rules?: string;
+      workNote?: string;
+      fileLabel?: string | null;
+      mode?: ReceiveMode;
+      topics?: string[];
+    };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.publish';
+    payload: {
+      groupId: string;
+      sourceMemberId?: string;
+      subject: string;
+      baseSeq?: number;
+      topic: string;
+      title: string;
+      body: string;
+      risk: Risk;
+    };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.withdraw';
+    payload: { groupId: string; seq: number };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.deleteContent';
+    payload: { groupId: string; seq: number };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.preview';
+    payload: { groupId: string; membershipId: string; seqs: number[] };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.copy';
+    payload: { previewId: string };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.confirmReceipt';
+    payload: { groupId: string; membershipId: string; seqs: number[] };
+  });
+
+export type CollabResponseData =
+  | CollabSnapshotData
+  | CollabSessionDetailData
+  | CollabPreviewData
+  | CollabCopyData
+  | CollabConfirmReceiptData
+  | { revisions: RevisionSummary[]; nextCursor?: number }
+  | { revision: RevisionDetail }
+  | { groupId: string }
+  | { sessionId: string }
+  | { groupId: string; membershipId: string }
+  | { groupId: string; seq: number }
+  | { members: MemberSummary[] }
+  | null;
+
+export type CollabResponseMessage =
+  | {
+    protocol: 1;
+    type: 'collab.response';
+    requestId: string;
+    viewId: string;
+    stateRevision: number;
+    ok: true;
+    data: CollabResponseData;
+  }
+  | {
+    protocol: 1;
+    type: 'collab.response';
+    requestId: string;
+    viewId: string;
+    stateRevision: number;
+    ok: false;
+    error: CollabError;
+  };
+
+export interface CollabInitMessage {
+  protocol: 1;
+  type: 'collab.init';
+  viewId: string;
+  context: CollabProjectContext;
+}
+
+export type DecodeCollabResult =
+  | { ok: true; request: CollabRequest }
+  | { ok: false; requestId: string; viewId: string; error: CollabError };

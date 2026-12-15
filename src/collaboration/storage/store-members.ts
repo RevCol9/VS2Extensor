@@ -1,0 +1,411 @@
+import { validateGroupSwitch } from '../domain/membership';
+import type { ReceiveMode } from '../domain/types';
+import { resultRef } from './command';
+import {
+  changed,
+  integer,
+  invalidInput,
+  invalidState,
+  mode,
+  notFound,
+  nullableText,
+  sameStrings,
+  sessionRecord,
+  storeFailure,
+  text,
+  unchanged,
+  type CommandInput,
+  type StoreContext
+} from './store-helpers';
+import type {
+  GroupRecord,
+  MemberSummary,
+  SessionDetail,
+  SessionRecord,
+  SessionSummary,
+  StorageResult
+} from './types';
+import {
+  isNameCursor,
+  isOpaqueId,
+  isPageSize,
+  isTimestamp,
+  limits,
+  normalizeLabel,
+  normalizeProfileInput,
+  normalizeSessionInput,
+  normalizeTopics,
+  type NameCursor
+} from './validation';
+
+export interface CreateGroupInput extends CommandInput {
+  id: string;
+  name: string;
+}
+
+export interface CreateSessionInput extends CommandInput {
+  id: string;
+  agent: string;
+  name: string;
+  role: string;
+  mode?: ReceiveMode;
+}
+
+export interface SaveProfileInput extends CommandInput {
+  id: string;
+  name?: string;
+  role?: string;
+  rules?: string;
+  fileLabel?: string | null;
+  workNote?: string;
+  mode?: ReceiveMode;
+}
+
+export interface MembershipCommandInput extends CommandInput {
+  groupId: string;
+  membershipId: string;
+}
+
+export interface JoinGroupInput extends MembershipCommandInput {
+  sessionId: string;
+  topics: readonly string[];
+  joinedAtMs: number;
+}
+
+export interface SwitchGroupInput extends MembershipCommandInput {
+  targetGroupId: string;
+  newMembershipId: string;
+  topics: readonly string[];
+  leftAtMs: number;
+  joinedAtMs: number;
+}
+
+export interface SetSubscriptionsInput extends MembershipCommandInput {
+  topics: readonly string[];
+}
+
+export function listGroups(
+  ctx: StoreContext,
+  after?: NameCursor,
+  limit = 30
+): StorageResult<GroupRecord[]> {
+  if (!isPageSize(limit) || (after !== undefined && !isNameCursor(after))) {
+    return invalidInput('Invalid group page.');
+  }
+  return ctx.read(() => ctx.database.prepare(`
+    SELECT id, name FROM groups
+    ${after ? 'WHERE (name, id) > (?, ?)' : ''}
+    ORDER BY name, id LIMIT ?
+  `).all(...(after ? [after.name, after.id] : []), limit).map(row => ({
+    id: text(row.id),
+    name: text(row.name)
+  })));
+}
+
+export function listMembers(
+  ctx: StoreContext,
+  groupId: string,
+  after?: NameCursor,
+  limit = 30
+): StorageResult<MemberSummary[]> {
+  if (!isOpaqueId(groupId) || !isPageSize(limit) ||
+    (after !== undefined && !isNameCursor(after))) {
+    return invalidInput('Invalid member page.');
+  }
+  return ctx.read(() => ctx.database.prepare(`
+    SELECT m.group_id, m.id, m.session_id, m.joined_ms,
+      s.agent, s.name, s.role, s.mode
+    FROM memberships m
+    JOIN sessions s ON s.id = m.session_id
+    WHERE m.group_id = ? AND m.left_ms IS NULL
+      ${after ? 'AND (s.name, m.id) > (?, ?)' : ''}
+    ORDER BY s.name, m.id LIMIT ?
+  `).all(groupId, ...(after ? [after.name, after.id] : []), limit).map(row => ({
+    groupId: text(row.group_id),
+    membershipId: text(row.id),
+    sessionId: text(row.session_id),
+    agent: text(row.agent),
+    name: text(row.name),
+    role: text(row.role),
+    mode: mode(row.mode),
+    joinedAtMs: integer(row.joined_ms)
+  })));
+}
+
+export function listIndependentSessions(
+  ctx: StoreContext,
+  after?: NameCursor,
+  limit = 30
+): StorageResult<SessionSummary[]> {
+  if (!isPageSize(limit) || (after !== undefined && !isNameCursor(after))) {
+    return invalidInput('Invalid session page.');
+  }
+  return ctx.read(() => ctx.database.prepare(`
+    SELECT s.id, s.agent, s.name, s.role, s.mode
+    FROM sessions s
+    WHERE NOT EXISTS (
+      SELECT 1 FROM memberships m WHERE m.session_id = s.id AND m.left_ms IS NULL
+    )
+      ${after ? 'AND (s.name, s.id) > (?, ?)' : ''}
+    ORDER BY s.name, s.id LIMIT ?
+  `).all(...(after ? [after.name, after.id] : []), limit).map(row => ({
+    id: text(row.id),
+    agent: text(row.agent),
+    name: text(row.name),
+    role: text(row.role),
+    mode: mode(row.mode)
+  })));
+}
+
+export function getSession(ctx: StoreContext, sessionId: string): StorageResult<SessionRecord> {
+  if (!isOpaqueId(sessionId)) return invalidInput('Invalid session id.');
+  return ctx.read(() => {
+    const row = ctx.database.prepare(`
+      SELECT id, agent, name, role, rules, file_label, work_note, mode
+      FROM sessions WHERE id = ?
+    `).get(sessionId);
+    if (!row) throw storeFailure('NOT_FOUND', 'Session not found.');
+    return sessionRecord(row);
+  });
+}
+
+export function getSessionDetail(
+  ctx: StoreContext,
+  sessionId: string
+): StorageResult<SessionDetail> {
+  if (!isOpaqueId(sessionId)) return invalidInput('Invalid session id.');
+  return ctx.read(() => {
+    const row = ctx.database.prepare(`
+      SELECT id, agent, name, role, rules, file_label, work_note, mode
+      FROM sessions WHERE id = ?
+    `).get(sessionId);
+    if (!row) throw storeFailure('NOT_FOUND', 'Session not found.');
+    const active = ctx.database.prepare(`
+      SELECT m.group_id, g.name AS group_name, m.id AS membership_id, m.joined_ms
+      FROM memberships m
+      JOIN groups g ON g.id = m.group_id
+      WHERE m.session_id = ? AND m.left_ms IS NULL
+    `).get(sessionId);
+    if (!active) return { session: sessionRecord(row) };
+    const groupId = text(active.group_id);
+    const membershipId = text(active.membership_id);
+    const topics = ctx.database.prepare(`
+      SELECT topic FROM subscriptions
+      WHERE group_id = ? AND member_id = ? ORDER BY topic
+    `).all(groupId, membershipId).map(entry => text(entry.topic));
+    return {
+      session: sessionRecord(row),
+      membership: {
+        groupId,
+        groupName: text(active.group_name),
+        membershipId,
+        joinedAtMs: integer(active.joined_ms),
+        topics
+      }
+    };
+  });
+}
+
+export function createGroup(ctx: StoreContext, input: CreateGroupInput): StorageResult<string> {
+  const name = normalizeLabel(input.name, limits.group);
+  if (!name || !isOpaqueId(input.id)) return invalidInput('Invalid group id or name.');
+  return ctx.executeCommand(input, 'createGroup', { id: input.id, name }, () => {
+    ctx.database.prepare('INSERT INTO groups (id, name) VALUES (?, ?)').run(input.id, name);
+    return changed(resultRef([input.id]));
+  });
+}
+
+export function createSession(ctx: StoreContext, input: CreateSessionInput): StorageResult<string> {
+  const values = normalizeSessionInput(input);
+  if (!values || !isOpaqueId(input.id)) return invalidInput('Invalid session data.');
+  return ctx.executeCommand(input, 'createSession', { id: input.id, ...values }, () => {
+    ctx.database.prepare(`
+      INSERT INTO sessions (id, agent, name, role, rules, work_note, mode)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(input.id, values.agent, values.name, values.role, values.rules, values.workNote, values.mode);
+    return changed(resultRef([input.id]));
+  });
+}
+
+export function saveProfile(ctx: StoreContext, input: SaveProfileInput): StorageResult<string> {
+  const normalized = normalizeProfileInput(input);
+  if (!normalized || !isOpaqueId(input.id)) return invalidInput('Invalid session profile.');
+  return ctx.executeCommand(input, 'saveProfile', { id: input.id, ...normalized }, () => {
+    const current = ctx.database.prepare(`
+      SELECT id, agent, name, role, rules, file_label, work_note, mode
+      FROM sessions WHERE id = ?
+    `).get(input.id);
+    if (!current) return notFound('Session not found.');
+
+    const next = {
+      name: normalized.name ?? text(current.name),
+      role: normalized.role ?? text(current.role),
+      rules: normalized.rules ?? text(current.rules),
+      fileLabel: normalized.fileLabel === undefined
+        ? nullableText(current.file_label)
+        : normalized.fileLabel,
+      workNote: normalized.workNote ?? text(current.work_note),
+      mode: normalized.mode ?? mode(current.mode)
+    };
+    ctx.database.prepare(`
+      UPDATE sessions
+      SET name = ?, role = ?, rules = ?, file_label = ?, work_note = ?, mode = ?
+      WHERE id = ?
+    `).run(next.name, next.role, next.rules, next.fileLabel ?? null, next.workNote, next.mode, input.id);
+    return changed(resultRef([input.id]));
+  });
+}
+
+export function joinGroup(ctx: StoreContext, input: JoinGroupInput): StorageResult<string> {
+  const topics = normalizeTopics(input.topics);
+  if (!topics) return invalidInput('Invalid or duplicate subscription topic.');
+  return ctx.executeCommand(
+    input,
+    'joinGroup',
+    {
+      groupId: input.groupId,
+      sessionId: input.sessionId,
+      membershipId: input.membershipId,
+      topics,
+      joinedAtMs: input.joinedAtMs
+    },
+    () => {
+      if (!isOpaqueId(input.sessionId) || !isTimestamp(input.joinedAtMs)) {
+        return invalidInput('Invalid membership data.');
+      }
+      if (!ctx.exists('groups', input.groupId)) return notFound('Group not found.');
+      if (!ctx.exists('sessions', input.sessionId)) return notFound('Session not found.');
+      if (ctx.database.prepare(
+        'SELECT 1 AS found FROM memberships WHERE session_id = ? AND left_ms IS NULL'
+      ).get(input.sessionId)) {
+        return invalidState('Session already belongs to a group.');
+      }
+      if (ctx.database.prepare(
+        'SELECT 1 AS found FROM memberships WHERE id = ?'
+      ).get(input.membershipId)) {
+        return invalidState('Membership id is already in use.');
+      }
+
+      ctx.database.prepare(`
+        INSERT INTO memberships (group_id, id, session_id, joined_ms)
+        VALUES (?, ?, ?, ?)
+      `).run(input.groupId, input.membershipId, input.sessionId, input.joinedAtMs);
+      ctx.insertSubscriptions(input.groupId, input.membershipId, topics);
+      return changed(resultRef([input.groupId, input.membershipId]));
+    }
+  );
+}
+
+export function switchGroup(ctx: StoreContext, input: SwitchGroupInput): StorageResult<string> {
+  const topics = normalizeTopics(input.topics);
+  if (!topics) return invalidInput('Invalid or duplicate subscription topic.');
+  return ctx.executeCommand(
+    input,
+    'switchGroup',
+    {
+      groupId: input.groupId,
+      membershipId: input.membershipId,
+      targetGroupId: input.targetGroupId,
+      newMembershipId: input.newMembershipId,
+      topics,
+      leftAtMs: input.leftAtMs,
+      joinedAtMs: input.joinedAtMs
+    },
+    () => {
+      if (!isOpaqueId(input.targetGroupId) || !isOpaqueId(input.newMembershipId)) {
+        return invalidInput('Invalid group switch data.');
+      }
+      if (!ctx.exists('groups', input.targetGroupId)) return notFound('Target group not found.');
+      const current = ctx.database.prepare(`
+        SELECT session_id, joined_ms FROM memberships
+        WHERE group_id = ? AND id = ? AND left_ms IS NULL
+      `).get(input.groupId, input.membershipId);
+      if (!current) return notFound('Active membership not found.');
+      const error = validateGroupSwitch({
+        groupId: input.groupId,
+        joinedAtMs: integer(current.joined_ms)
+      }, input);
+      if (error === 'SAME_GROUP') return invalidState('Session is already in this group.');
+      if (error === 'INVALID_TIME') return invalidInput('Invalid group switch times.');
+      if (ctx.database.prepare(
+        'SELECT 1 AS found FROM memberships WHERE id = ?'
+      ).get(input.newMembershipId)) {
+        return invalidState('New membership id is already in use.');
+      }
+
+      ctx.database.prepare(`
+        UPDATE memberships SET left_ms = ?
+        WHERE group_id = ? AND id = ? AND left_ms IS NULL
+      `).run(input.leftAtMs, input.groupId, input.membershipId);
+      ctx.database.prepare(
+        'DELETE FROM subscriptions WHERE group_id = ? AND member_id = ?'
+      ).run(input.groupId, input.membershipId);
+      ctx.database.prepare(`
+        INSERT INTO memberships (group_id, id, session_id, joined_ms)
+        VALUES (?, ?, ?, ?)
+      `).run(input.targetGroupId, input.newMembershipId, text(current.session_id), input.joinedAtMs);
+      ctx.insertSubscriptions(input.targetGroupId, input.newMembershipId, topics);
+      return changed(resultRef([input.targetGroupId, input.newMembershipId]));
+    }
+  );
+}
+
+export function leaveGroup(
+  ctx: StoreContext,
+  input: MembershipCommandInput & { leftAtMs: number }
+): StorageResult<string> {
+  return ctx.executeCommand(
+    input,
+    'leaveGroup',
+    { groupId: input.groupId, membershipId: input.membershipId, leftAtMs: input.leftAtMs },
+    () => {
+      if (!isTimestamp(input.leftAtMs)) return invalidInput('Invalid leave time.');
+      const current = ctx.database.prepare(`
+        SELECT joined_ms FROM memberships
+        WHERE group_id = ? AND id = ? AND left_ms IS NULL
+      `).get(input.groupId, input.membershipId);
+      if (!current) return notFound('Active membership not found.');
+      if (input.leftAtMs < integer(current.joined_ms)) {
+        return invalidInput('Leave time precedes join time.');
+      }
+      ctx.database.prepare(`
+        UPDATE memberships SET left_ms = ?
+        WHERE group_id = ? AND id = ? AND left_ms IS NULL
+      `).run(input.leftAtMs, input.groupId, input.membershipId);
+      ctx.database.prepare(
+        'DELETE FROM subscriptions WHERE group_id = ? AND member_id = ?'
+      ).run(input.groupId, input.membershipId);
+      return changed(resultRef([input.groupId, input.membershipId]));
+    }
+  );
+}
+
+export function setSubscriptions(
+  ctx: StoreContext,
+  input: SetSubscriptionsInput
+): StorageResult<string> {
+  const topics = normalizeTopics(input.topics);
+  if (!topics) return invalidInput('Invalid or duplicate subscription topic.');
+  return ctx.executeCommand(
+    input,
+    'setSubscriptions',
+    { groupId: input.groupId, membershipId: input.membershipId, topics },
+    () => {
+      if (!ctx.activeMembership(input.groupId, input.membershipId)) {
+        return notFound('Active membership not found.');
+      }
+      const current = ctx.database.prepare(`
+        SELECT topic FROM subscriptions
+        WHERE group_id = ? AND member_id = ? ORDER BY topic
+      `).all(input.groupId, input.membershipId).map(row => text(row.topic));
+      if (sameStrings(current, topics)) {
+        return unchanged(resultRef([input.groupId, input.membershipId, topics]));
+      }
+      ctx.database.prepare(
+        'DELETE FROM subscriptions WHERE group_id = ? AND member_id = ?'
+      ).run(input.groupId, input.membershipId);
+      ctx.insertSubscriptions(input.groupId, input.membershipId, topics);
+      return changed(resultRef([input.groupId, input.membershipId, topics]));
+    }
+  );
+}
