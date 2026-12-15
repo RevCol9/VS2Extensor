@@ -53,6 +53,14 @@ export function normalizeWorkspacePath(
   return normalized;
 }
 
+function isNormalizedWithinRoot(normalizedRoot: string, normalizedCandidate: string): boolean {
+  if (!normalizedRoot || !normalizedCandidate) return false;
+  if (normalizedCandidate === normalizedRoot) return true;
+  if (normalizedRoot === '/') return normalizedCandidate.startsWith('/');
+  const prefix = normalizedRoot.endsWith('/') ? normalizedRoot : `${normalizedRoot}/`;
+  return normalizedCandidate.startsWith(prefix);
+}
+
 export function isPathWithinWorkspace(
   workspacePath: string,
   candidatePath: string,
@@ -60,11 +68,7 @@ export function isPathWithinWorkspace(
 ): boolean {
   const root = normalizeWorkspacePath(workspacePath, platform);
   const candidate = normalizeWorkspacePath(candidatePath, platform);
-  if (!root || !candidate) return false;
-  if (candidate === root) return true;
-  if (root === '/') return candidate.startsWith('/');
-  const prefix = root.endsWith('/') ? root : `${root}/`;
-  return candidate.startsWith(prefix);
+  return isNormalizedWithinRoot(root, candidate);
 }
 
 export function findWorkspaceForPath(
@@ -72,12 +76,18 @@ export function findWorkspaceForPath(
   workspaceFolders: readonly WorkspaceFolderDescriptor[],
   platform: WorkspacePlatform = detectPlatform()
 ): WorkspaceFolderDescriptor | undefined {
-  return workspaceFolders
-    .filter(folder => isPathWithinWorkspace(folder.path, candidatePath, platform))
-    .sort((a, b) =>
-      normalizeWorkspacePath(b.path, platform).length -
-      normalizeWorkspacePath(a.path, platform).length
-    )[0];
+  const candidate = normalizeWorkspacePath(candidatePath, platform);
+  if (!candidate) return undefined;
+  let best: WorkspaceFolderDescriptor | undefined;
+  let bestLen = -1;
+  for (const folder of workspaceFolders) {
+    const root = normalizeWorkspacePath(folder.path, platform);
+    if (root.length > bestLen && isNormalizedWithinRoot(root, candidate)) {
+      best = folder;
+      bestLen = root.length;
+    }
+  }
+  return best;
 }
 
 export function filterUsageRecordsByScope(
@@ -85,10 +95,12 @@ export function filterUsageRecordsByScope(
   options: UsageScopeOptions
 ): UsageScopeResult {
   const platform = options.platform ?? detectPlatform();
-  const workspaceFolders = options.workspaceFolders.filter(
-    folder => normalizeWorkspacePath(folder.path, platform)
-  );
-  const mode = options.mode === 'current' && workspaceFolders.length > 0
+  const normalizedRoots: string[] = [];
+  for (const folder of options.workspaceFolders) {
+    const root = normalizeWorkspacePath(folder.path, platform);
+    if (root) normalizedRoots.push(root);
+  }
+  const mode = options.mode === 'current' && normalizedRoots.length > 0
     ? 'current'
     : 'all';
   const filtered: UsageRecord[] = [];
@@ -99,8 +111,13 @@ export function filterUsageRecordsByScope(
     const path = record.projectPath ?? '';
     let matched = matches.get(path);
     if (matched === undefined) {
-      matched = Boolean(path && workspaceFolders.some(folder =>
-        isPathWithinWorkspace(folder.path, path, platform)));
+      if (!path || normalizedRoots.length === 0) {
+        matched = false;
+      } else {
+        const candidate = normalizeWorkspacePath(path, platform);
+        matched = Boolean(candidate && normalizedRoots.some(root =>
+          isNormalizedWithinRoot(root, candidate)));
+      }
       matches.set(path, matched);
     }
     if (matched) matchedRecords += 1;
@@ -109,7 +126,7 @@ export function filterUsageRecordsByScope(
 
   return {
     mode,
-    workspaceCount: workspaceFolders.length,
+    workspaceCount: normalizedRoots.length,
     totalRecords: records.length,
     matchedRecords,
     unattributedRecords: records.length - matchedRecords,

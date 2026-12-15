@@ -1,18 +1,17 @@
 # Extensor
 
-Extensor is a VS Code management panel for local AI coding usage. It starts with Antigravity desktop, `agy` CLI, Codex, and Claude Code usage, then presents a compact dashboard inside the VS Code sidebar.
+Extensor is a local VS Code sidebar panel for AI coding usage and offline multi-session manual handoff. It reads local usage records from Antigravity desktop, `agy` CLI, Codex, and Claude Code, and adds per-project local collaboration groups with controlled handoff preview, clipboard copy, and manual receipt confirmation.
 
-The first release focuses on inspecting usage data. It does not inject code into the editor UI, change chat history, switch accounts, or proxy network traffic.
+The current manual edition runs completely offline with zero network requests. It does not inject prompts into third-party chats, modify repository files or Git state, detect context compaction automatically, attribute usage to individual collaboration sessions, or report token-savings claims.
 
 ## Features
 
-- Request, token, cache, and error totals
-- Usage split by Antigravity desktop, `agy` CLI, Codex, and Claude Code
-- Current workspace filtering with per-Agent token distribution
-- Daily activity chart
-- Model, project, and recent-request summaries
-- Manual refresh and configurable auto-refresh
-- Worker Thread scanning keeps the extension host responsive
+- Local collaboration groups, independent session profiles, private per-session rules/notes, topic subscriptions, and revision replacement/withdrawal
+- Controlled manual handoff preview and clipboard copy with untrusted reference framing, forged-tag neutralization, and local credential redaction; copy never auto-confirms receipt
+- Separate manual receipt confirmation, per-member gap detection, and Workspace Trust restricted-mode isolation
+- Request, token, cache, and error totals across Antigravity desktop, `agy` CLI, Codex, and Claude Code
+- Current workspace vs. all-local usage scope, aggregated daily activity buckets (all / last 7 days / today / single day), and stale-snapshot fallback on scan failure
+- Worker Thread scanning and SQLite collaboration storage keep the extension host responsive
 - File-stamp caches avoid reparsing unchanged Codex and Claude sessions
 - Per-provider health and partial-failure visibility
 - Local-only data processing
@@ -80,7 +79,7 @@ Extensor reads local usage records and displays aggregate values in a VS Code we
 
 ## Attribution
 
-The initial Antigravity parser is adapted from [agy-powertools](https://github.com/WhiteBr1ck/agy-powertools), licensed under MIT. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The initial Antigravity parser is adapted from [agy-powertools](https://github.com/WhiteBr1ck/agy-powertools), licensed under MIT. See `THIRD_PARTY_NOTICES.md`.
 
 ## License
 

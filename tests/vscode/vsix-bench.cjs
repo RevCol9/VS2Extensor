@@ -1,0 +1,448 @@
+const assert = require('node:assert/strict');
+const { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+
+function stats(values) {
+  const sorted = values.slice().sort((a, b) => a - b);
+  const at = p => +sorted[Math.max(0, Math.ceil(sorted.length * p) - 1)].toFixed(2);
+  return { n: sorted.length, p50: at(0.5), p95: at(0.95), max: at(1) };
+}
+
+function createHarness(puppeteer, root, child) {
+  let cmdSeq = 0;
+  const errors = [];
+
+  async function wait(label, probe, timeout = 25000) {
+    const end = performance.now() + timeout;
+    while (performance.now() < end) {
+      if (existsSync(join(root, 'error.txt'))) {
+        throw new Error(readFileSync(join(root, 'error.txt'), 'utf8'));
+      }
+      if (child.exitCode !== null) {
+        throw new Error('Host exited while waiting for ' + label);
+      }
+      const value = await probe();
+      if (value) return value;
+      await delay(20);
+    }
+    throw new Error('Timed out waiting for ' + label);
+  }
+
+  async function hostCall(action, extra = {}) {
+    const id = 'cmd-' + (++cmdSeq);
+    const replyPath = join(root, 'reply.json');
+    if (existsSync(replyPath)) unlinkSync(replyPath);
+    writeFileSync(join(root, 'cmd.json'), JSON.stringify({ id, action, ...extra }));
+    const reply = await wait('host reply ' + action, () => {
+      if (!existsSync(replyPath)) return null;
+      const parsed = JSON.parse(readFileSync(replyPath, 'utf8'));
+      if (parsed.id !== id) return null;
+      unlinkSync(replyPath);
+      return parsed;
+    });
+    if (!reply.ok) throw new Error('Host command ' + action + ' failed: ' + reply.error);
+    return reply.data;
+  }
+
+  async function connect() {
+    const portFile = join(root, 'user', 'DevToolsActivePort');
+    await wait('isolated renderer', () => existsSync(portFile), 30000);
+    const [port, uri] = readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
+    const browser = await puppeteer.connect({
+      browserWSEndpoint: 'ws://127.0.0.1:' + port + uri,
+      defaultViewport: null
+    });
+    const page = await wait('VS Code page', async () =>
+      (await browser.pages()).find(p => p.url().startsWith('vscode-file://vscode-app/')));
+    page.on('pageerror', error => errors.push('pageerror: ' + error.message));
+    page.on('console', message => {
+      if (message.type() === 'error' && message.location().url?.startsWith('vscode-webview:')) {
+        errors.push('console: ' + message.text().slice(0, 200));
+      }
+    });
+    await wait('extension activation', () => existsSync(join(root, 'host.json')), 30000);
+    return { browser, page };
+  }
+
+  async function findExtensorFrame(page) {
+    return wait('visible Extensor Webview', async () => {
+      for (const candidate of page.frames()) {
+        if (!candidate.url().startsWith('vscode-webview:')) continue;
+        try {
+          const ok = await candidate.evaluate(() =>
+            document.visibilityState === 'visible' &&
+            !!document.querySelector('#tab-sessions')?.getBoundingClientRect().width
+          );
+          if (ok) return candidate;
+        } catch { /* Previous document may be unloading. */ }
+      }
+    }, 20000);
+  }
+
+  async function openSidebar(page, selector) {
+    const start = performance.now();
+    await page.click(selector);
+    const frame = await findExtensorFrame(page);
+    return { frame, ms: +(performance.now() - start).toFixed(2) };
+  }
+
+  return { wait, hostCall, connect, findExtensorFrame, openSidebar, errors };
+}
+
+async function waitText(wait, frame, expected, label, timeout = 20000) {
+  return wait(label || ('text: ' + expected), async () => {
+    const text = await frame.evaluate(() => document.body.innerText);
+    return text.includes(expected);
+  }, timeout);
+}
+
+async function selectRoot(frame, label) {
+  const ok = await frame.evaluate(target => {
+    const sel = document.querySelector('#context-bar select[aria-label="选择项目工作区"]');
+    if (!sel) return false;
+    const opt = Array.from(sel.options).find(o => o.textContent?.trim() === target);
+    if (!opt) return false;
+    sel.value = opt.value;
+    sel.dispatchEvent(new Event('change'));
+    return true;
+  }, label);
+  assert.ok(ok, 'Could not select root ' + label);
+}
+
+async function hideSidebar(wait, page, frame, label) {
+  const explorer = '.action-label[aria-label^="Explorer ("]';
+  await wait('hide ' + label, async () => {
+    await page.click(explorer);
+    await delay(100);
+    try {
+      return await frame.evaluate(() =>
+        document.visibilityState !== 'visible' || !document.querySelector('#tab-sessions')?.getBoundingClientRect().width
+      );
+    } catch {
+      return true;
+    }
+  });
+}
+
+exports.exerciseVsix = async (puppeteer, root, child, paths) => {
+  const h = createHarness(puppeteer, root, child);
+  const { browser, page } = await h.connect();
+  const statusItem = '[id="revcol.extensor"] .statusbar-item-label';
+  const icon = '.action-label[aria-label="Extensor"]';
+  try {
+    // --- P01: Cold open installed VSIX ---
+    await page.waitForSelector(icon, { visible: true, timeout: 15000 });
+    const coldStart = performance.now();
+    let { frame, ms: coldInteractiveMs } = await h.openSidebar(page, icon);
+
+    // Wait for cold usage scan S (100 files, 10,000 requests, empty cache)
+    const coldScanMeta = await h.wait('sample S cold scan finished', async () => {
+      const m = await h.hostCall('metrics');
+      return m.scanCount >= 1 && m.lastScan?.ok ? m.lastScan : null;
+    }, 30000);
+    const p03ColdScanMs = coldScanMeta.durationMs;
+
+    // Select root-s (Sample S: 2 groups, 10 members, 500 revisions / 200 active) -> P04 cold list
+    await waitText(h.wait, frame, '请先选择项目根目录', 'multi-root prompt');
+    const coldListStart = performance.now();
+    await frame.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'root-s');
+      btn.click();
+    });
+    await waitText(h.wait, frame, '组内会话', 'sample S group list rendered');
+    const p04ColdListMs = +(performance.now() - coldListStart).toFixed(2);
+    const p01TotalColdMs = +(performance.now() - coldStart).toFixed(2);
+
+    // Verify P05 rendered rows <= 30 on Sample S & check Sample L (root-l: 100 members, 10k revisions)
+    const sampleSRows = await frame.$$eval('#collab-main button.list-row', rows => rows.length);
+    await selectRoot(frame, 'root-l');
+    await waitText(h.wait, frame, '加载更多成员', 'sample L paginated at 30 members');
+    const sampleLMemberRows = await frame.$$eval('[id^="member-row-"]', rows => rows.length);
+    assert.equal(sampleLMemberRows, 30, 'Sample L must page first member list to 30 rows');
+    await selectRoot(frame, 'root-s');
+    await waitText(h.wait, frame, '10 个成员', 'back to sample S');
+
+    // --- P03 Warm cache scan on Sample S ---
+    const beforeWarmScan = (await h.hostCall('metrics')).scanCount;
+    await h.hostCall('executeCommand', { command: 'extensor.refresh' });
+    const warmScanMeta = await h.wait('sample S warm scan finished', async () => {
+      const m = await h.hostCall('metrics');
+      return m.scanCount > beforeWarmScan ? m.lastScan : null;
+    }, 20000);
+    const p03WarmScanMs = warmScanMeta.durationMs;
+
+    // --- P02 Click feedback (20 samples + 3 warmup) & M10-04 day bucket zero-scan check ---
+    const tabClickSamples = [];
+    for (let i = 0; i < 23; i++) {
+      const t0 = performance.now();
+      await frame.click('#tab-stats');
+      await h.wait('stats visible', () => frame.evaluate(() => !document.getElementById('stats-main')?.classList.contains('hidden')));
+      const toStatsMs = performance.now() - t0;
+
+      const t1 = performance.now();
+      await frame.click('#tab-sessions');
+      await h.wait('sessions visible', () => frame.evaluate(() => !document.getElementById('collab-main')?.classList.contains('hidden')));
+      const toSessionsMs = performance.now() - t1;
+
+      if (i >= 3) tabClickSamples.push(toStatsMs, toSessionsMs);
+    }
+
+    // M10-04.3: Switching day buckets in Stats must NOT trigger any disk scan
+    await frame.click('#tab-stats');
+    await h.wait('stats tab ready', () => frame.evaluate(() => !!document.querySelector('[data-day-range="7d"]')));
+    const scansBeforeDayBuckets = (await h.hostCall('metrics')).scanCount;
+    await frame.click('[data-day-range="7d"]');
+    await frame.click('[data-day-range="today"]');
+    await frame.click('[data-day-range="all"]');
+    await delay(250);
+    const scansAfterDayBuckets = (await h.hostCall('metrics')).scanCount;
+    assert.equal(scansAfterDayBuckets, scansBeforeDayBuckets, 'Day bucket switch triggered disk scan!');
+    await frame.click('#tab-sessions');
+    await waitText(h.wait, frame, '组内会话', 'back on sessions tab');
+
+    // --- P04 List switch (20 samples + 3 warmup) & Save profile (20 samples + 3 warmup) ---
+    const listSamples = [];
+    const groupOptions = await frame.evaluate(() => {
+      const sel = document.querySelector('#context-bar select[aria-label="选择协作组"]');
+      return Array.from(sel.options).map(o => ({ value: o.value, label: o.textContent.trim() }));
+    });
+    assert.ok(groupOptions.length >= 2, 'Sample S needs at least 2 groups');
+    for (let i = 0; i < 23; i++) {
+      const target = groupOptions[(i + 1) % 2];
+      const t0 = performance.now();
+      await frame.evaluate(val => {
+        const sel = document.querySelector('#context-bar select[aria-label="选择协作组"]');
+        sel.value = val;
+        sel.dispatchEvent(new Event('change'));
+      }, target.value);
+      await h.wait('group switched ' + i, async () => {
+        const text = await frame.evaluate(() => document.querySelector('#collab-main')?.innerText || '');
+        return text.includes('组内会话') && !text.includes('正在加载');
+      });
+      const elapsed = performance.now() - t0;
+      if (i >= 3) listSamples.push(elapsed);
+    }
+    // Ensure we are back on Group 0 (which has 10 members & 200 active revisions)
+    await frame.evaluate(val => {
+      const sel = document.querySelector('#context-bar select[aria-label="选择协作组"]');
+      if (sel.value !== val) {
+        sel.value = val;
+        sel.dispatchEvent(new Event('change'));
+      }
+    }, groupOptions[0].value);
+    await waitText(h.wait, frame, '10 个成员', 'back on group 0');
+
+    // Open member 0 detail and measure 20 real SQLite save commits
+    await frame.click('[id^="member-row-"]');
+    await waitText(h.wait, frame, '私有会话规则', 'member detail opened');
+    const saveSamples = [];
+    for (let i = 0; i < 23; i++) {
+      // Dismiss prior notice if present so we observe fresh commit banner
+      await frame.evaluate(() => {
+        const btn = document.querySelector('#notice-slot button');
+        if (btn) btn.click();
+      });
+      const noteValue = 'M04-11 bench save iteration ' + i;
+      await frame.evaluate(val => {
+        const inputs = document.querySelectorAll('#collab-main form textarea');
+        const rules = inputs[0];
+        rules.value = val;
+        rules.dispatchEvent(new Event('input'));
+      }, noteValue);
+      const t0 = performance.now();
+      await frame.evaluate(() => {
+        const btn = document.querySelector('#collab-main form button[type="submit"]');
+        btn.scrollIntoView({ block: 'center' });
+        btn.click();
+      });
+      await waitText(h.wait, frame, '已保存会话档案', 'save commit ' + i);
+      const elapsed = performance.now() - t0;
+      await h.wait('save form ready ' + i, () => frame.evaluate(() => {
+        const btn = document.querySelector('#collab-main form button[type="submit"]');
+        return Boolean(btn && !btn.disabled);
+      }));
+      if (i >= 3) saveSamples.push(elapsed);
+    }
+    await frame.evaluate(() => {
+      const btn = document.getElementById('btn-page-back');
+      btn.scrollIntoView({ block: 'center' });
+      btn.click();
+    });
+    await waitText(h.wait, frame, '组内会话', 'returned from member detail');
+
+    // --- M04-11.2 / P03 Concurrent stress: Large cold usage scan (1000 files, 100k records) while editing/saving/previewing ---
+    // Point codexDataDir to the 100k-record directory with empty cache so scan genuinely takes seconds without test backdoors
+    const cacheDir = join(paths.desktop, 'plugin_data', 'extensor', 'cache');
+    if (existsSync(cacheDir)) rmSync(cacheDir, { recursive: true, force: true });
+    const scansBeforeHeavy = (await h.hostCall('metrics')).scanCount;
+    await h.hostCall('updateSetting', { key: 'extensor.codexDataDir', value: paths.codexLarge });
+
+    // Immediately interact while the 100k-record scan runs in background worker
+    const concOpenStart = performance.now();
+    await frame.click('[id^="member-row-"]');
+    await waitText(h.wait, frame, '私有会话规则', 'concurrent open detail during heavy scan');
+    const concurrentOpenDetailMs = +(performance.now() - concOpenStart).toFixed(2);
+
+    await frame.evaluate(() => {
+      const btn = document.querySelector('#notice-slot button');
+      if (btn) btn.click();
+      const rules = document.querySelectorAll('#collab-main form textarea')[0];
+      rules.value = 'Edited concurrently during 100k usage scan';
+      rules.dispatchEvent(new Event('input'));
+    });
+    const concSaveStart = performance.now();
+    await frame.evaluate(() => {
+      const btn = document.querySelector('#collab-main form button[type="submit"]');
+      btn.scrollIntoView({ block: 'center' });
+      btn.click();
+    });
+    await waitText(h.wait, frame, '已保存会话档案', 'concurrent save during heavy scan');
+    const concurrentSaveMs = +(performance.now() - concSaveStart).toFixed(2);
+    await frame.evaluate(() => {
+      const btn = document.getElementById('btn-page-back');
+      btn.scrollIntoView({ block: 'center' });
+      btn.click();
+    });
+    await waitText(h.wait, frame, '组内会话', 'back after concurrent save');
+
+    // Open sync checklist and generate controlled preview concurrently
+    const concPreviewStart = performance.now();
+    await frame.evaluate(() => {
+      const btn = document.getElementById('btn-open-sync');
+      btn.scrollIntoView({ block: 'center' });
+      btn.click();
+    });
+    await waitText(h.wait, frame, '待交接修订', 'concurrent checklist opened');
+    await frame.evaluate(() => {
+      const box = document.querySelector('#collab-main input[type="checkbox"]');
+      if (box && !box.checked) box.click();
+    });
+    await frame.evaluate(() => {
+      const btn = document.getElementById('btn-gen-preview');
+      btn.scrollIntoView({ block: 'center' });
+      btn.click();
+    });
+    await waitText(h.wait, frame, '受控交接预览', 'concurrent preview generated');
+    const concurrentPreviewMs = +(performance.now() - concPreviewStart).toFixed(2);
+    await frame.evaluate(() => {
+      const btn = document.getElementById('btn-page-back');
+      btn.scrollIntoView({ block: 'center' });
+      btn.click();
+    });
+    await waitText(h.wait, frame, '组内会话', 'back from concurrent preview');
+
+    // Switch to Stats tab during/after heavy scan (instant UI feedback)
+    const concStatsStart = performance.now();
+    await frame.click('#tab-stats');
+    await h.wait('concurrent stats tab switch', () => frame.evaluate(() => !document.getElementById('stats-main')?.classList.contains('hidden')));
+    const concurrentSwitchStatsMs = +(performance.now() - concStatsStart).toFixed(2);
+
+    // Wait for the 100k-record scan to finish so we record its real total time too
+    const heavyScanMeta = await h.wait('100k scan completion', async () => {
+      const m = await h.hostCall('metrics');
+      return m.scanCount > scansBeforeHeavy && m.lastScan?.totalRecords >= 100000 ? m.lastScan : null;
+    }, 60000);
+    const p03Large100kColdMs = heavyScanMeta.durationMs;
+
+    // Switch back to sample S codex dir before lifecycle cycles
+    await h.hostCall('updateSetting', { key: 'extensor.codexDataDir', value: paths.codexSmall });
+    await frame.click('#tab-sessions');
+    await waitText(h.wait, frame, '组内会话', 'back to sessions for P07');
+
+    // --- P07 Lifecycle: 30 view close/reopen cycles (also measures P02 warm open) + 10 root switches ---
+    // Warmup 3 cycles first
+    for (let i = 0; i < 3; i++) {
+      await hideSidebar(h.wait, page, frame, 'warmup-' + i);
+      ({ frame } = await h.openSidebar(page, statusItem));
+      await waitText(h.wait, frame, '组内会话', 'warmup reopen ' + i);
+    }
+    const memStart = await h.hostCall('metrics');
+    const warmOpenSamples = [];
+    let memMid = null;
+
+    for (let i = 0; i < 30; i++) {
+      await hideSidebar(h.wait, page, frame, 'cycle-' + i);
+      const res = await h.openSidebar(page, statusItem);
+      frame = res.frame;
+      warmOpenSamples.push(res.ms);
+      await waitText(h.wait, frame, '组内会话', 'reopen ' + i);
+      if (i === 14) memMid = await h.hostCall('metrics');
+    }
+
+    // 10 rapid root switches between Sample S and Sample L
+    for (let i = 0; i < 10; i++) {
+      await selectRoot(frame, i % 2 === 0 ? 'root-l' : 'root-s');
+      await delay(50);
+    }
+    await selectRoot(frame, 'root-s');
+    await waitText(h.wait, frame, '10 个成员', 'settled on root-s after 10 switches');
+    const memEnd = await h.hostCall('metrics');
+
+    assert.ok(memEnd.liveWorkers <= 2, 'Live workers leaked: ' + JSON.stringify(memEnd));
+    assert.ok(memEnd.peakLiveWorkers <= 2, 'Peak workers grew: ' + JSON.stringify(memEnd));
+
+    // --- P06 Idle (60s hidden + 100 rapid file writes => 0 background scans) ---
+    await hideSidebar(h.wait, page, frame, 'p06-idle');
+    await delay(500);
+    const scansAtHide = (await h.hostCall('metrics')).scanCount;
+    const targetFile = join(paths.codexSmall, 'sessions', 's0.jsonl');
+    const extraLine = JSON.stringify({
+      type: 'token_usage_record',
+      payload: { model: 'gpt-5-codex', usage: { input_tokens: 1, output_tokens: 1 } }
+    }) + '\n';
+    for (let i = 0; i < 100; i++) {
+      writeFileSync(targetFile, extraLine, { flag: 'a' });
+    }
+    console.log('[VSIX-P06] Waiting 60.5s while sidebar is hidden...');
+    await delay(60_500);
+    const scansAfter60sHidden = (await h.hostCall('metrics')).scanCount;
+    assert.equal(scansAfter60sHidden, scansAtHide, `Background scans fired while hidden: ${scansAtHide} -> ${scansAfter60sHidden}`);
+
+    // Reopen and verify single catch-up scan
+    ({ frame } = await h.openSidebar(page, statusItem));
+    await h.wait('catch-up scan on reveal', async () => (await h.hostCall('metrics')).scanCount > scansAfter60sHidden, 20000);
+    await delay(300);
+    const scansAfterReveal = (await h.hostCall('metrics')).scanCount;
+    assert.equal(scansAfterReveal, scansAfter60sHidden + 1, 'Expected exactly 1 catch-up scan on reveal');
+
+    assert.deepEqual(h.errors, [], 'Webview/page errors in installed VSIX: ' + JSON.stringify(h.errors));
+
+    return {
+      p01: { coldInteractiveMs, totalColdWithListMs: p01TotalColdMs },
+      p02: { warmOpen: stats(warmOpenSamples), tabClick: stats(tabClickSamples) },
+      p03: {
+        sampleSColdScanMs: p03ColdScanMs,
+        sampleSWarmScanMs: p03WarmScanMs,
+        sampleL100kColdScanMs: p03Large100kColdMs,
+        concurrentDuring100kScan: {
+          openDetailMs: concurrentOpenDetailMs,
+          saveCommitMs: concurrentSaveMs,
+          previewMs: concurrentPreviewMs,
+          switchStatsMs: concurrentSwitchStatsMs
+        }
+      },
+      p04: {
+        coldListMs: p04ColdListMs,
+        listSwitch: stats(listSamples),
+        saveCommit: stats(saveSamples)
+      },
+      p05: { sampleSInitialRows: sampleSRows, sampleLMemberRows },
+      p06: {
+        hidden60sAddedScans: scansAfter60sHidden - scansAtHide,
+        revealCatchUpScans: scansAfterReveal - scansAfter60sHidden,
+        dayBucketSwitchAddedScans: scansAfterDayBuckets - scansBeforeDayBuckets
+      },
+      p07: {
+        viewReopenCycles: 30,
+        rootSwitches: 10,
+        memStart: { heapUsedMB: memStart.heapUsedMB, rssMB: memStart.rssMB, liveWorkers: memStart.liveWorkers },
+        memMid: { heapUsedMB: memMid.heapUsedMB, rssMB: memMid.rssMB, liveWorkers: memMid.liveWorkers },
+        memEnd: { heapUsedMB: memEnd.heapUsedMB, rssMB: memEnd.rssMB, liveWorkers: memEnd.liveWorkers, peakLiveWorkers: memEnd.peakLiveWorkers }
+      },
+      errors: h.errors
+    };
+  } finally {
+    browser.disconnect();
+  }
+};

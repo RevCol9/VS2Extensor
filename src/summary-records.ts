@@ -51,14 +51,6 @@ function projectForRecord(record: UsageRecord): string {
   return record.projectName || record.projectPath || 'Unattributed';
 }
 
-function dayKey(timestampMs: number): string {
-  const date = new Date(timestampMs);
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
 export function summarizeRecords(
   records: readonly UsageRecord[],
   options: SummarizeOptions = {}
@@ -77,6 +69,11 @@ export function summarizeRecords(
   let outputTokens = 0;
   let errorCount = 0;
   let latestTimestampMs = 0;
+  const topRecent: UsageRecord[] = [];
+  const cap = Math.max(0, Math.floor(recentLimit));
+  let cachedDayStart = -1;
+  let cachedDayEnd = -1;
+  let cachedDayId = '';
 
   for (const record of records) {
     const tokens = sumTokens(
@@ -90,7 +87,7 @@ export function summarizeRecords(
     inputTokens += record.inputTokens;
     cacheReadTokens += record.cacheReadTokens;
     outputTokens += record.outputTokens;
-    latestTimestampMs = Math.max(latestTimestampMs, timestampMs);
+    if (timestampMs > latestTimestampMs) latestTimestampMs = timestampMs;
     if (record.status === 'error') errorCount += 1;
 
     const modelEntry = models.get(record.model) ?? {
@@ -122,30 +119,50 @@ export function summarizeRecords(
     projects.set(project, projectEntry);
 
     if (timestampMs > 0) {
-      const id = dayKey(timestampMs);
+      let id: string;
+      if (timestampMs >= cachedDayStart && timestampMs < cachedDayEnd) {
+        id = cachedDayId;
+      } else {
+        const date = new Date(timestampMs);
+        const year = date.getFullYear();
+        const month = date.getMonth();
+        const day = date.getDate();
+        cachedDayStart = new Date(year, month, day).getTime();
+        cachedDayEnd = new Date(year, month, day + 1).getTime();
+        cachedDayId = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        id = cachedDayId;
+      }
       const dayEntry = days.get(id) ?? { date: id, requests: 0, tokens: 0 };
       dayEntry.requests += 1;
       dayEntry.tokens += tokens;
       days.set(id, dayEntry);
     }
+
+    if (cap > 0) {
+      const ts = record.timestampMs;
+      if (topRecent.length < cap || ts > topRecent[topRecent.length - 1].timestampMs) {
+        let pos = topRecent.length;
+        while (pos > 0 && ts > topRecent[pos - 1].timestampMs) pos -= 1;
+        if (pos < cap) {
+          topRecent.splice(pos, 0, record);
+          if (topRecent.length > cap) topRecent.pop();
+        }
+      }
+    }
   }
 
-  const recent: RecentRequestSummary[] = records
-    .slice()
-    .sort((a, b) => b.timestampMs - a.timestampMs)
-    .slice(0, recentLimit)
-    .map(record => ({
-      timestampMs: record.timestampMs,
-      model: record.model,
-      source: sourceLabel(sourceIdForAgent(record.agent)),
-      project: projectForRecord(record),
-      tokens: sumTokens(
-        record.inputTokens,
-        record.cacheReadTokens,
-        record.outputTokens
-      ),
-      status: record.status
-    }));
+  const recent: RecentRequestSummary[] = topRecent.map(record => ({
+    timestampMs: record.timestampMs,
+    model: record.model,
+    source: sourceLabel(sourceIdForAgent(record.agent)),
+    project: projectForRecord(record),
+    tokens: sumTokens(
+      record.inputTokens,
+      record.cacheReadTokens,
+      record.outputTokens
+    ),
+    status: record.status
+  }));
 
   return {
     generatedAt: now,

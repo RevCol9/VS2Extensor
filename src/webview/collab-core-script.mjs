@@ -9,6 +9,9 @@ export const COLLAB_CORE_SCRIPT = `
     const AGENTS = ['Antigravity', 'Codex', 'Claude Code', 'Gemini CLI', '其他'];
 
     let lastPayload = null;
+    let lastGoodPayload = null;
+    let usageDateRange = 'all';
+    let selectedUsageDay = '';
     let currentViewId = '';
     let requestCounter = 0;
     const pendingRequests = new Map();
@@ -465,12 +468,12 @@ export const COLLAB_CORE_SCRIPT = `
       const sec = section('协作同步进度 · ' + state.activeGroup.group.name, '当前订阅分母');
       const body = element('div', 'card-body');
       if (counts.total === 0) {
-        body.append(element('div', 'field-hint', '暂无可分发项（不随用量日期变化）。'));
+        body.append(element('div', 'field-hint', '暂无可分发项（当前订阅范围，不随下方用量日期或范围变化）。'));
       } else {
         body.append(
           element('div', 'row-title', counts.received + ' / ' + counts.total + ' 已手工核实接收'),
           element('div', 'field-hint',
-            '待确认 ' + counts.approval + ' · 可手工领取 ' + counts.ready + ' · 暂停接收 ' + counts.paused + '（不随下方用量范围变化）')
+            '待确认 ' + counts.approval + ' · 手工可领取 ' + counts.ready + ' · 暂停接收 ' + counts.paused + '（当前手工通道，不随用量日期或范围变化）')
         );
       }
       sec.append(body);

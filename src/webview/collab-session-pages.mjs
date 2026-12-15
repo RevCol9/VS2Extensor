@@ -27,6 +27,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           return;
         }
         state.draftDirty = false;
+        requestId = nextRequestId('grp');
         state.activeGroupId = res.data.groupId;
         state.stack = [];
         setNotice('ok', '已创建协作组', input.value.trim());
@@ -149,6 +150,8 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           }
         }
         submit.disabled = false;
+        createReqId = nextRequestId('ses');
+        joinReqId = nextRequestId('join');
         state.draftDirty = false;
         state.stack = [];
         setNotice('ok', '已创建会话档案', nameInput.value.trim());
@@ -297,6 +300,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           setNotice('error', '保存失败', res.error?.message || '');
           return;
         }
+        saveReqId = nextRequestId('prof');
         state.draftDirty = false;
         state.stateRevision = res.stateRevision;
         setNotice('ok', '已保存会话档案', '私有角色与订阅已更新。');

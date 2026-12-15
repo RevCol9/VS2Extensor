@@ -105,8 +105,12 @@ export function getWebviewHtml(nonce) {
       if (message.type === 'snapshot') {
         lastPayload = message;
         setLoading(false);
-        if (message.ok) renderData(message);
-        else renderUnavailable(message);
+        if (message.ok) {
+          lastGoodPayload = message;
+          renderData(message);
+        } else {
+          renderUnavailable(message);
+        }
         return;
       }
       if (message.type === 'collab.init' && message.protocol === 1) {

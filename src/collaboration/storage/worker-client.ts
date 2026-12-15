@@ -36,7 +36,7 @@ export class CollaborationWorkerClient {
   private readonly pending = new Map<number, PendingRequest>();
   private activeId?: number;
 
-  constructor(private readonly workerPath: string) {}
+  constructor(private readonly workerPath: string) { }
 
   open(dataRoot: string, projectId: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<OpenResult> {
     if (this.disposing) return Promise.resolve(closed());

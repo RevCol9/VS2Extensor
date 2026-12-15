@@ -98,19 +98,78 @@ export const USAGE_CLIENT_SCRIPT = `
       return root;
     }
 
+    function localDayKey(timestampMs) {
+      const d = new Date(timestampMs);
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+
+    function filterDayBuckets(days) {
+      if (usageDateRange === 'today') {
+        const today = localDayKey(Date.now());
+        return days.filter(day => day.date === today);
+      }
+      if (usageDateRange === '7d') {
+        return days.slice(-7);
+      }
+      return days;
+    }
+
     function renderActivity(days) {
-      const root = section('Daily activity', 'Last ' + days.length + ' days');
+      const visibleDays = filterDayBuckets(days);
+      const rangeLabel = usageDateRange === 'today' ? 'Today' : usageDateRange === '7d' ? 'Last 7 days' : 'Last ' + days.length + ' days';
+      const root = section('Daily activity', rangeLabel);
+      const controls = element('div', 'card-body');
+      const rangeBar = element('div', 'segmented');
+      rangeBar.setAttribute('role', 'group');
+      rangeBar.setAttribute('aria-label', '按日视图范围');
+      for (const opt of [{ id: 'all', label: '全部' }, { id: '7d', label: '近7日' }, { id: 'today', label: '今日' }]) {
+        const btn = element('button', 'scope-button', opt.label);
+        btn.type = 'button';
+        btn.dataset.dayRange = opt.id;
+        btn.setAttribute('aria-pressed', usageDateRange === opt.id ? 'true' : 'false');
+        btn.addEventListener('click', () => {
+          usageDateRange = opt.id;
+          selectedUsageDay = '';
+          if (lastGoodPayload && lastGoodPayload.ok) renderData(lastGoodPayload, lastPayload && !lastPayload.ok ? lastPayload : null);
+        });
+        rangeBar.append(btn);
+      }
+      controls.append(rangeBar);
+      const selectedBucket = selectedUsageDay ? visibleDays.find(day => day.date === selectedUsageDay) : null;
+      const totalDayTokens = visibleDays.reduce((sum, day) => sum + (Number(day.tokens) || 0), 0);
+      const totalDayReqs = visibleDays.reduce((sum, day) => sum + (Number(day.requests) || 0), 0);
+      controls.append(element(
+        'div',
+        'field-hint',
+        selectedBucket
+          ? selectedBucket.date + '：' + compactNumber(selectedBucket.tokens) + ' tokens / ' + selectedBucket.requests + ' requests（单日聚合桶）'
+          : visibleDays.length > 0
+            ? rangeLabel + ' 聚合：' + compactNumber(totalDayTokens) + ' tokens / ' + totalDayReqs + ' requests（点击柱体查看单日）'
+            : '当前日期范围暂无记录（已聚合时间桶，无磁盘重扫）。'
+      ));
+      root.append(controls);
+
       const chart = element('div', 'chart');
-      const max = Math.max(1, ...days.map(day => day.tokens || day.requests));
-      for (const day of days) {
-        const wrap = element('div', 'bar-wrap');
+      const max = Math.max(1, ...visibleDays.map(day => day.tokens || day.requests));
+      for (const day of visibleDays) {
+        const wrap = element('button', 'bar-wrap');
+        wrap.type = 'button';
+        wrap.style.border = '0';
+        wrap.style.background = 'transparent';
+        wrap.style.padding = '0';
+        wrap.style.cursor = 'pointer';
         wrap.title = day.date + ': ' + compactNumber(day.tokens) + ' tokens / ' + day.requests + ' requests';
+        wrap.setAttribute('aria-label', wrap.title);
+        wrap.addEventListener('click', () => {
+          selectedUsageDay = selectedUsageDay === day.date ? '' : day.date;
+          if (lastGoodPayload && lastGoodPayload.ok) renderData(lastGoodPayload, lastPayload && !lastPayload.ok ? lastPayload : null);
+        });
         const bar = element('div', 'bar');
         bar.style.height = Math.max(4, Math.round(((day.tokens || day.requests) / max) * 100)) + '%';
         wrap.append(bar);
         chart.append(wrap);
       }
-      if (!days.length) chart.append(element('span', 'section-note', 'No activity recorded yet'));
+      if (!visibleDays.length) chart.append(element('span', 'section-note', 'No activity recorded in range'));
       root.append(chart);
       return root;
     }
@@ -143,9 +202,13 @@ export const USAGE_CLIENT_SCRIPT = `
       return { node };
     }
 
-    function renderData(payload) {
+    function renderData(payload, staleFailure) {
       const data = payload.data;
       renderScope(payload);
+      if (staleFailure) {
+        scopeMeta.textContent = '';
+        scopeMeta.title = '';
+      }
       const grid = element('div', 'metric-grid');
       grid.append(
         metric('Requests', compactNumber(data.totalRequests), data.totalErrors + ' errors'),
@@ -153,12 +216,29 @@ export const USAGE_CLIENT_SCRIPT = `
         metric('Cache reuse', formatPercent(data.cacheHitRate), compactNumber(data.cacheReadTokens) + ' cached tokens'),
         metric('Error rate', formatPercent(data.errorRate), data.totalErrors + ' failed requests')
       );
-      content.replaceChildren(
+      const nodes = [];
+      if (staleFailure) {
+        const staleBox = element('div', 'banner warn');
+        staleBox.setAttribute('role', 'status');
+        staleBox.append(
+          element('div', 'banner-title', '用量刷新失败 · 以下为最近可信快照（已过期）'),
+          element('div', undefined, staleFailure.message || 'Extensor could not refresh local usage data.')
+        );
+        const actions = element('div', 'empty-actions');
+        const retry = element('button', 'primary-button', 'Retry');
+        retry.type = 'button';
+        retry.addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
+        actions.append(retry);
+        staleBox.append(actions);
+        nodes.push(staleBox);
+      }
+      nodes.push(
         grid,
         renderProviderHealth(payload.providers || []),
         renderAgents(data.sources, data.totalTokens),
         renderActivity(data.days)
       );
+      content.replaceChildren(...nodes);
 
       const modelSection = section('Models', data.models.length + ' detected');
       modelSection.append(table(
@@ -180,13 +260,18 @@ export const USAGE_CLIENT_SCRIPT = `
       ));
       content.append(recentSection);
 
-      footer.textContent = payload.providers.length + ' providers / scanned in ' + payload.durationMs + ' ms';
+      footer.textContent = payload.providers.length + ' providers / scanned in ' + payload.durationMs + ' ms' +
+        ' · Session attribution unavailable (manual edition)';
       footer.title = payload.providers
         .map(provider => provider.label + (provider.path ? ': ' + provider.path : ''))
         .join('\\n');
     }
 
     function renderUnavailable(payload) {
+      if (lastGoodPayload && lastGoodPayload.ok) {
+        renderData(lastGoodPayload, payload);
+        return;
+      }
       scopeMeta.textContent = '';
       scopeMeta.title = '';
       footer.title = '';

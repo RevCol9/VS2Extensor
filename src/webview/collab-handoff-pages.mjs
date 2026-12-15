@@ -130,6 +130,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           }
           return;
         }
+        publishReqId = nextRequestId('pub');
         state.draftDirty = false;
         state.stack = [];
         state.revisions = [];
@@ -351,6 +352,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           setNotice('error', '核实接收失败', res.error?.message || '');
           return;
         }
+        confirmReqId = nextRequestId('rcpt');
         state.stateRevision = res.stateRevision;
         page.preview = null;
         page.copied = false;

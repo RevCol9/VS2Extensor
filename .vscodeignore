@@ -6,6 +6,7 @@ scripts/**
 src/**
 tests/**
 vendor/**
+!vendor/agy-core/LICENSE
 dist/**/*.map
 HANDOFF.md
 CONTRIBUTING.md
