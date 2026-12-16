@@ -64,6 +64,12 @@ export interface CreateSessionInput extends CommandInput {
   mode?: ReceiveMode;
 }
 
+interface SubscriptionUpdate {
+  groupId: string;
+  membershipId: string;
+  topics: readonly string[];
+}
+
 export interface SaveProfileInput extends CommandInput {
   id: string;
   name?: string;
@@ -72,6 +78,7 @@ export interface SaveProfileInput extends CommandInput {
   fileLabel?: string | null;
   workNote?: string;
   mode?: ReceiveMode;
+  subscriptions?: SubscriptionUpdate;
 }
 
 export interface MembershipCommandInput extends CommandInput {
@@ -93,9 +100,7 @@ export interface SwitchGroupInput extends MembershipCommandInput {
   joinedAtMs: number;
 }
 
-export interface SetSubscriptionsInput extends MembershipCommandInput {
-  topics: readonly string[];
-}
+export type SetSubscriptionsInput = CommandInput & SubscriptionUpdate;
 
 export function listGroups(
   ctx: StoreContext,
@@ -308,6 +313,20 @@ export function saveProfile(ctx: StoreContext, input: SaveProfileInput): Storage
   const normalized = normalizeProfileInput(input);
   if (!normalized || !isOpaqueId(input.id)) return invalidInput('Invalid session profile.');
   return ctx.executeCommand(input, 'saveProfile', { id: input.id, ...normalized }, () => {
+    const { subscriptions } = normalized;
+    if (subscriptions) {
+      // Old clients committed separate steps. Never reapply a stale form over later edits.
+      const legacy = ctx.database.prepare(`
+        SELECT 1 FROM commands WHERE (request_id = ? AND operation = 'saveProfile')
+          OR (request_id = ? AND operation = 'setSubscriptions') LIMIT 1
+      `).get(`${input.requestId}:p`, `${input.requestId}:s`);
+      if (legacy) return { ok: false, code: 'CONFLICT', message: 'Refresh before retrying a split save.' };
+      const member = ctx.database.prepare(`
+        SELECT 1 FROM memberships
+        WHERE group_id = ? AND id = ? AND session_id = ? AND left_ms IS NULL
+      `).get(subscriptions.groupId, subscriptions.membershipId, input.id);
+      if (!member) return notFound('Active membership not found for this session.');
+    }
     const current = ctx.database.prepare(`
       SELECT id, agent, name, role, rules, file_label, work_note, mode
       FROM sessions WHERE id = ?
@@ -324,12 +343,19 @@ export function saveProfile(ctx: StoreContext, input: SaveProfileInput): Storage
       workNote: normalized.workNote ?? text(current.work_note),
       mode: normalized.mode ?? mode(current.mode)
     };
-    ctx.database.prepare(`
-      UPDATE sessions
-      SET name = ?, role = ?, rules = ?, file_label = ?, work_note = ?, mode = ?
-      WHERE id = ?
-    `).run(next.name, next.role, next.rules, next.fileLabel ?? null, next.workNote, next.mode, input.id);
-    return changed(resultRef([input.id]));
+    const profileChanged = next.name !== current.name || next.role !== current.role ||
+      next.rules !== current.rules || (next.fileLabel ?? null) !== current.file_label ||
+      next.workNote !== current.work_note || next.mode !== current.mode;
+    if (profileChanged) {
+      ctx.database.prepare(`
+        UPDATE sessions
+        SET name = ?, role = ?, rules = ?, file_label = ?, work_note = ?, mode = ?
+        WHERE id = ?
+      `).run(next.name, next.role, next.rules, next.fileLabel ?? null, next.workNote, next.mode, input.id);
+    }
+    const topicsChanged = subscriptions && replaceSubscriptions(ctx, subscriptions);
+    const ref = resultRef([input.id]);
+    return profileChanged || topicsChanged ? changed(ref) : unchanged(ref);
   });
 }
 
@@ -457,6 +483,22 @@ export function leaveGroup(
   );
 }
 
+function replaceSubscriptions(
+  ctx: StoreContext,
+  { groupId, membershipId, topics }: SubscriptionUpdate
+): boolean {
+  const current = ctx.database.prepare(`
+    SELECT topic FROM subscriptions
+    WHERE group_id = ? AND member_id = ? ORDER BY topic
+  `).all(groupId, membershipId).map(row => text(row.topic));
+  if (sameStrings(current, topics)) return false;
+  ctx.database.prepare(
+    'DELETE FROM subscriptions WHERE group_id = ? AND member_id = ?'
+  ).run(groupId, membershipId);
+  ctx.insertSubscriptions(groupId, membershipId, topics);
+  return true;
+}
+
 export function setSubscriptions(
   ctx: StoreContext,
   input: SetSubscriptionsInput
@@ -471,18 +513,8 @@ export function setSubscriptions(
       if (!ctx.activeMembership(input.groupId, input.membershipId)) {
         return notFound('Active membership not found.');
       }
-      const current = ctx.database.prepare(`
-        SELECT topic FROM subscriptions
-        WHERE group_id = ? AND member_id = ? ORDER BY topic
-      `).all(input.groupId, input.membershipId).map(row => text(row.topic));
-      if (sameStrings(current, topics)) {
-        return unchanged(resultRef([input.groupId, input.membershipId, topics]));
-      }
-      ctx.database.prepare(
-        'DELETE FROM subscriptions WHERE group_id = ? AND member_id = ?'
-      ).run(input.groupId, input.membershipId);
-      ctx.insertSubscriptions(input.groupId, input.membershipId, topics);
-      return changed(resultRef([input.groupId, input.membershipId, topics]));
+      const ref = resultRef([input.groupId, input.membershipId, topics]);
+      return replaceSubscriptions(ctx, { ...input, topics }) ? changed(ref) : unchanged(ref);
     }
   );
 }

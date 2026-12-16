@@ -319,8 +319,18 @@ export async function dispatchCollabCommand(
       });
     }
 
-    case 'collab.saveProfile':
-      return handleSaveProfile(request, runtime);
+    case 'collab.saveProfile': {
+      const { sessionId, groupId, membershipId, topics, ...profile } = request.payload;
+      const result = await connection.mutate('saveProfile', {
+        id: sessionId,
+        ...profile,
+        ...(topics === undefined ? {} : { subscriptions: { groupId, membershipId, topics } }),
+        ...expected
+      }, request.requestId);
+      if (!result.ok) return mapFailure(request, result);
+      clearAllPreviews();
+      return successResponse(request.requestId, request.viewId, result.stateRevision, { sessionId });
+    }
 
     case 'collab.publish': {
       const result = await connection.mutate('publishRevision', {
@@ -452,47 +462,4 @@ export async function dispatchCollabCommand(
     case 'collab.executeHandoff':
       return restorePreviews.executeHandoff(request, active);
   }
-}
-
-async function handleSaveProfile(
-  request: Extract<CollabRequest, { type: 'collab.saveProfile' }>,
-  runtime: CommandRuntime
-): Promise<CollabResponseMessage> {
-  const {
-    sessionId, groupId, membershipId, name, role, rules, workNote, fileLabel, mode, topics
-  } = request.payload;
-  const hasProfile = [name, role, rules, workNote, fileLabel, mode].some(v => v !== undefined);
-  let stateRevision = request.expectedStateRevision ?? 0;
-
-  if (hasProfile) {
-    const profileResult = await runtime.active.connection.mutate('saveProfile', {
-      id: sessionId,
-      ...(name === undefined ? {} : { name }),
-      ...(role === undefined ? {} : { role }),
-      ...(rules === undefined ? {} : { rules }),
-      ...(workNote === undefined ? {} : { workNote }),
-      ...(fileLabel === undefined ? {} : { fileLabel }),
-      ...(mode === undefined ? {} : { mode }),
-      ...(request.expectedStateRevision === undefined ? {} : { expectedStateRevision: request.expectedStateRevision })
-    }, topics === undefined ? request.requestId : `${request.requestId}:p`) as WorkerQueryResult<string>;
-    if (!profileResult.ok) return mapFailure(request, profileResult);
-    stateRevision = profileResult.stateRevision;
-  }
-
-  if (topics !== undefined && groupId && membershipId) {
-    const subResult = await runtime.active.connection.mutate('setSubscriptions', {
-      groupId,
-      membershipId,
-      topics,
-      ...(hasProfile || request.expectedStateRevision === undefined
-        ? {}
-        : { expectedStateRevision: request.expectedStateRevision })
-    }, hasProfile ? `${request.requestId}:s` : request.requestId) as WorkerQueryResult<string>;
-    if (!subResult.ok) return mapFailure(request, subResult);
-    stateRevision = subResult.stateRevision;
-  }
-
-  runtime.previews.clear();
-  runtime.restorePreviews.clear();
-  return successResponse(request.requestId, request.viewId, stateRevision, { sessionId });
 }

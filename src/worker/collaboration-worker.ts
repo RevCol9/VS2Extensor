@@ -193,6 +193,9 @@ const mode = optional((value): value is 'auto' | 'paused' | 'confirm' =>
   value === 'auto' || value === 'paused' || value === 'confirm');
 const base = { requestId: string, expectedStateRevision: optional(integer) };
 const member = { ...base, groupId: string, membershipId: string };
+type SubscriptionUpdate = NonNullable<SaveProfileInput['subscriptions']>;
+const subscriptions: Check<SubscriptionUpdate> = (value): value is SubscriptionUpdate =>
+  isRecord(value) && matches<SubscriptionUpdate>(value, { groupId: string, membershipId: string, topics });
 
 function handleMutation(
   current: CollaborationStore,
@@ -221,7 +224,8 @@ function handleMutation(
       if (!matches<SaveProfileInput>(payload, {
         ...base, id: string, name: optional(string), role: optional(string),
         rules: optional(string), workNote: optional(string), mode,
-        fileLabel: optional((value): value is string | null => value === null || string(value))
+        fileLabel: optional((value): value is string | null => value === null || string(value)),
+        subscriptions: optional(subscriptions)
       })) break;
       return current.saveProfile(payload);
     case 'joinGroup':

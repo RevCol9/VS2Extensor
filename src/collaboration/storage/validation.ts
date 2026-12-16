@@ -80,8 +80,15 @@ export function normalizeProfileInput(input: SaveProfileInput) {
     !/^[^<>:"/\\|?*\x00-\x1f\x7f]+\.md$/i.test(fileLabel) ||
     !fileLabel.slice(0, -3).replace(/[. ]/g, '')
   )) return;
-  if ([name, role, rules, workNote, mode, fileLabel].every(value => value === undefined)) return;
-  return { name, role, rules, workNote, mode, fileLabel };
+  let subscriptions: SaveProfileInput['subscriptions'];
+  if (input.subscriptions !== undefined) {
+    const { groupId, membershipId, topics } = input.subscriptions ?? {};
+    const normalized = normalizeTopics(topics);
+    if (!isOpaqueId(groupId) || !isOpaqueId(membershipId) || !normalized) return;
+    subscriptions = { groupId, membershipId, topics: normalized };
+  }
+  if (!subscriptions && [name, role, rules, workNote, mode, fileLabel].every(value => value === undefined)) return;
+  return { name, role, rules, workNote, mode, fileLabel, subscriptions };
 }
 
 export function isOpaqueId(value: unknown): value is string {

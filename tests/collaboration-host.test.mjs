@@ -136,6 +136,60 @@ test('restore copy distinguishes clipboard failure from a conflicting write duri
   assert.equal(after.stateRevision, preview.stateRevision + 1);
 });
 
+test('profile and subscriptions share one version and must belong to the same session', async t => {
+  const env = await setupHost(t);
+  const view = 'profile-view';
+  env.controller.bindView(view);
+  const group = await env.send(view, 'collab.createGroup', { name: 'Team' });
+  assert.ok(group.ok && group.data && 'groupId' in group.data);
+  const groupId = group.data.groupId;
+  async function join(/** @type {string} */ name) {
+    const session = await env.send(view, 'collab.createSession', { name, agent: 'Codex', role: 'Dev' });
+    assert.ok(session.ok && session.data && 'sessionId' in session.data);
+    const sessionId = session.data.sessionId;
+    const joined = await env.send(view, 'collab.join', { sessionId, groupId, topics: ['api'] });
+    assert.ok(joined.ok && joined.data && 'membershipId' in joined.data);
+    return { sessionId, groupId, membershipId: joined.data.membershipId };
+  }
+  const a = await join('Alice');
+  const b = await join('Bob');
+  const read = async (/** @type {string} */ sessionId) => {
+    const result = await env.send(view, 'collab.getSession', { sessionId });
+    assert.ok(result.ok && result.data && 'detail' in result.data);
+    return { ...result.data.detail, revision: result.stateRevision };
+  };
+  const beforeA = await read(a.sessionId);
+  const beforeB = await read(b.sessionId);
+  const edit = { ...a, name: 'Edited', topics: ['model'] };
+  for (const membershipId of ['missing', b.membershipId]) {
+    const failed = await env.send(view, 'collab.saveProfile', { ...edit, membershipId }, beforeA.revision);
+    assert.ok(!failed.ok && failed.error.code === 'NOT_FOUND');
+    assert.deepEqual(await read(a.sessionId), beforeA);
+    assert.deepEqual(await read(b.sessionId), beforeB);
+  }
+  const forged = await env.send(view, 'collab.saveProfile', { ...b, sessionId: a.sessionId, topics: [] });
+  assert.equal(forged.ok, false);
+  const request = {
+    protocol: 1, type: 'collab.saveProfile', payload: edit, expectedStateRevision: beforeA.revision,
+    viewId: view, requestId: 'profile-edit'
+  };
+  const saved = await env.controller.handleRawMessage(request);
+  assert.ok(saved?.ok);
+  assert.equal(saved.stateRevision, beforeA.revision + 1);
+  assert.deepEqual(await env.controller.handleRawMessage(request), saved);
+  const stale = await env.send(view, 'collab.saveProfile', { ...edit, name: 'Stale', topics: [] }, beforeA.revision);
+  assert.ok(!stale.ok && stale.error.code === 'CONFLICT');
+  const updated = await read(a.sessionId);
+  assert.equal(updated.session.name, edit.name);
+  assert.deepEqual(updated.membership?.topics, edit.topics);
+  const cleared = await env.send(view, 'collab.saveProfile', { ...a, topics: [] }, saved.stateRevision);
+  assert.ok(cleared.ok);
+  const final = await read(a.sessionId);
+  assert.deepEqual(final.membership?.topics, []);
+  assert.deepEqual(final.session, updated.session);
+  assert.deepEqual((await read(b.sessionId)).membership, beforeB.membership);
+});
+
 test('M04-08 outbound safety exit frames content, neutralizes forged tags, strips bidi, and gates redaction', () => {
   const uuid = '550e8400-e29b-41d4-a716-446655440000';
   const sha = 'b9c79c380011b671cd1e1eaba6565b1f550d74160e30919fc778400fcf1110d1';

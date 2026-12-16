@@ -207,6 +207,90 @@ test('R2 rejects partial batches and preserves subscriptions, receipts and comma
   assert.equal(assertResult(store.projectInbox(pair.groupId, pair.membershipId)).data.counts.total, 0);
 });
 
+test('a subscription insert failure rolls back the profile, previous topics and request across reopen', async t => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'extensor-profile-'));
+  const open = async () => requireOpen(await openCollaborationStore({ dataRoot, projectId: PROJECT_ID }));
+  let store = await open();
+  t.after(async () => {
+    store.close();
+    await rm(dataRoot, { recursive: true, force: true });
+  });
+  seedGroupAndMember(store);
+  const before = assertResult(store.getSessionDetail('session-a'));
+  const command = {
+    requestId: 'edit', id: 'session-a', name: 'Editor', expectedStateRevision: before.stateRevision,
+    subscriptions: { groupId: 'group-main', membershipId: 'member-a', topics: ['model', 'data'] }
+  };
+  const db = new DatabaseSync(store.databasePath);
+  try {
+    db.exec(`CREATE TRIGGER fail_topic BEFORE INSERT ON subscriptions
+      WHEN NEW.topic = 'model' BEGIN SELECT RAISE(ABORT, 'simulated insert failure'); END`);
+    const failed = store.saveProfile(command);
+    assert.ok(!failed.ok && failed.code === 'STORAGE_IO');
+    db.exec('DROP TRIGGER fail_topic');
+  } finally {
+    db.close();
+  }
+  store.close();
+  store = await open();
+  assert.deepEqual(store.getSessionDetail(command.id), before);
+  assert.equal(assertResult(store.hasCommand(command.requestId)).data, false);
+
+  const saved = assertResult(store.saveProfile(command));
+  assert.equal(saved.replayed, false);
+  assert.equal(saved.stateRevision, before.stateRevision + 1);
+  store.close();
+  store = await open();
+  const after = assertResult(store.getSessionDetail(command.id));
+  assert.equal(after.data.session.name, 'Editor');
+  assert.deepEqual(after.data.membership?.topics, ['data', 'model']);
+  const replay = assertResult(store.saveProfile({
+    ...command, subscriptions: { ...command.subscriptions, topics: ['data', 'model'] }
+  }));
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.stateRevision, saved.stateRevision);
+  const mismatch = store.saveProfile({ ...command, subscriptions: { ...command.subscriptions, topics: [] } });
+  assert.ok(!mismatch.ok && mismatch.code === 'IDEMPOTENCY_MISMATCH');
+  const stale = store.saveProfile({ ...command, requestId: 'stale', role: 'Other' });
+  assert.ok(!stale.ok && stale.code === 'CONFLICT');
+  assert.deepEqual(store.getSessionDetail(command.id), after);
+});
+
+test('legacy split saves require a fresh request instead of overwriting later edits', t => {
+  const { store } = memoryStore(t);
+  const id = 'session-a';
+  const subscriptions = { groupId: 'group-main', membershipId: 'member-a', topics: ['model'] };
+  assertResult(store.saveProfile({ id, requestId: 'partial:p', name: 'First' }));
+  assertResult(store.saveProfile({ id, requestId: 'complete:p', name: 'Second' }));
+  assertResult(store.setSubscriptions({ ...subscriptions, requestId: 'complete:s' }));
+  assertResult(store.saveProfile({ id, requestId: 'newer', name: 'Latest' }));
+  const before = assertResult(store.getSessionDetail(id));
+  for (const [requestId, name] of [['partial', 'First'], ['complete', 'Second']]) {
+    const retry = store.saveProfile({ id, requestId, name, subscriptions });
+    assert.ok(!retry.ok && retry.code === 'CONFLICT');
+    assert.equal(assertResult(store.hasCommand(requestId)).data, false);
+  }
+  assert.deepEqual(store.getSessionDetail(id), before);
+});
+
+test('profile saves reject invalid subscriptions and never advance the version for unchanged data', t => {
+  const { store } = memoryStore(t);
+  const before = assertResult(store.getSessionDetail('session-a'));
+  const profile = { id: 'session-a', name: ' Author ', fileLabel: null };
+  const subscriptions = { groupId: 'group-main', membershipId: 'member-a', topics: ['api'] };
+  const noChange = assertResult(store.saveProfile({ ...profile, subscriptions, requestId: 'same' }));
+  assert.equal(noChange.stateRevision, before.stateRevision);
+  assert.equal(assertResult(store.saveProfile({ ...profile, requestId: 'same-profile' })).stateRevision,
+    before.stateRevision);
+  for (const invalid of [{ topics: ['api', 'api'] }, { topics: ['bad'] }, { groupId: 'other' }]) {
+    const result = store.saveProfile({
+      ...profile, name: 'Rejected', requestId: 'invalid', subscriptions: { ...subscriptions, ...invalid }
+    });
+    assert.equal(result.ok, false);
+  }
+  assert.deepEqual(store.getSessionDetail(profile.id), before);
+});
+
 test('R2 rejects lossy writes before hashing and preserves exact Markdown whitespace', t => {
   const { store } = memoryStore(t);
   const profile = { requestId: 'profile', id: 'session-a' };
