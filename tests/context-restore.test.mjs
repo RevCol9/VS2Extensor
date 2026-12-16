@@ -255,6 +255,26 @@ test('M05-04.2, M05-06 & M05-07 end-to-end Sample B: restore staleness, manual n
     const okCopy = await send('collab.copyRestore', { previewId: rp2Data.previewId });
     assert.ok(okCopy?.ok);
     assert.equal(clipboard, rp2Data.text);
+    const copied = await send('collab.getSession', { sessionId: sesB });
+    assert.ok(copied?.ok && copied.data && 'contextState' in copied.data);
+    assert.equal(copied.data.contextState?.latestRestore?.status, 'handed_off');
+    assert.equal(copied.data.contextState?.needsRestore, true);
+    assert.equal(okCopy.stateRevision, copied.stateRevision);
+
+    const confirmation = {
+      sessionId: sesB, epoch: rp2Data.epoch, planDigest: rp2Data.digest,
+      byteLength: rp2Data.byteLength, omittedCount: rp2Data.omissions.length
+    };
+    const confirmed = await send('collab.confirmRestore', confirmation, okCopy.stateRevision);
+    assert.ok(confirmed?.ok);
+    assert.equal(confirmed.stateRevision, okCopy.stateRevision + 1);
+    const duplicate = await send('collab.confirmRestore', confirmation, okCopy.stateRevision);
+    assert.ok(duplicate && !duplicate.ok && duplicate.error.code === 'CONFLICT');
+    const restored = await send('collab.getSession', { sessionId: sesB });
+    assert.ok(restored?.ok && restored.data && 'contextState' in restored.data);
+    assert.equal(restored.stateRevision, confirmed.stateRevision);
+    assert.equal(restored.data.contextState?.latestRestore?.status, 'confirmed');
+    assert.equal(restored.data.contextState?.needsRestore, false);
 
     // M05-07: Cross-tool handoff from B -> new Claude Code session (private workNote OFF by default!)
     const hpNew = await send('collab.handoffPreview', {

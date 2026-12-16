@@ -2,7 +2,7 @@ import { buildContextPlan, type ContextPlanInput } from '../context';
 import type { AccessPermissions } from '../domain/types';
 import type { RestoreBundle, SessionDetail } from '../storage/types';
 import type { WorkerQueryResult } from '../storage/worker-protocol';
-import { failureResponse, firstRef, mapFailure, successResponse } from './errors';
+import { failureResponse, firstRef, mapFailure, sanitizeStorageError, successResponse } from './errors';
 import type { PreviewContext } from './previews';
 import type {
   CollabHandoffPreviewData,
@@ -359,8 +359,10 @@ export class RestorePreviewStore {
       });
     }
 
-    await ctx.connection.mutate('recordRestoreResult', {
+    // The clipboard write can yield while another view changes this project.
+    const recorded = await ctx.connection.mutate('recordRestoreResult', {
       id: `rst-${this.newId()}`,
+      expectedStateRevision: verify.stateRevision,
       sessionId: preview.sessionId,
       epoch: preview.epoch,
       planDigest: preview.digest,
@@ -369,8 +371,15 @@ export class RestorePreviewStore {
       omittedCount: preview.omittedCount,
       timestampMs: this.now()
     }, `${request.requestId}:ho`);
+    this.restoreEntries.delete(preview.previewId);
+    if (!recorded.ok) {
+      return failureResponse(request.requestId, request.viewId, 0, {
+        ...sanitizeStorageError(recorded),
+        clipboardWritten: true
+      });
+    }
 
-    return successResponse(request.requestId, request.viewId, verify.stateRevision, {
+    return successResponse(request.requestId, request.viewId, recorded.stateRevision, {
       copied: true,
       previewId: preview.previewId,
       sessionId: preview.sessionId,

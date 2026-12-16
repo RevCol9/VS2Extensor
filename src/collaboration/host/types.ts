@@ -54,6 +54,7 @@ export type CollabErrorCode =
 export interface CollabError {
   code: CollabErrorCode;
   message: string;
+  clipboardWritten?: true;
   outcome?: 'unknown';
   requestId?: string;
 }

@@ -114,8 +114,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         sessionName: session.name,
         budgetMode: 'default',
         preview: null,
-        loading: false,
-        copied: false
+        loading: false
       }, restoreBtn));
 
       const handoffBtn = element('button', 'secondary-button', '跨工具接续');
@@ -145,7 +144,9 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
 
     async function loadRestorePreview(page) {
       page.loading = true;
-      page.copied = false;
+      page.copyRevision = undefined;
+      page.requiresRefresh = false;
+      page.preview = null;
       renderWorkspace();
       const budgetTokens = page.budgetMode === '800'
         ? 800
@@ -157,7 +158,9 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         ...(budgetTokens !== undefined ? { budgetTokens } : {})
       });
       page.loading = false;
+      if (state.stack.at(-1)?.page !== page) return;
       if (!res.ok) {
+        page.requiresRefresh = true;
         setNotice('error', '生成恢复预览失败', res.error?.message || '');
         renderWorkspace();
         return;
@@ -189,14 +192,23 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       }
       budgetSel.addEventListener('change', () => {
         page.budgetMode = budgetSel.value;
-        page.preview = null;
         void loadRestorePreview(page);
       });
+      budgetSel.disabled = page.loading || page.saving;
       budgetField.append(budgetSel, element('span', 'field-hint', '普通恢复仅重载本会话已知有效约定，不混入待确认项，也不修改未读状态。'));
       ctrlBody.append(budgetField);
+      if (page.requiresRefresh || page.copyRevision !== undefined) {
+        const retry = element('button', 'secondary-button', '重新生成恢复预览');
+        retry.type = 'button';
+        retry.addEventListener('click', () => {
+          if (!page.saving) void loadRestorePreview(page);
+        });
+        ctrlBody.append(retry);
+      }
       ctrlCard.append(ctrlBody);
       collabMain.append(ctrlCard);
 
+      if (page.requiresRefresh) return;
       if (!page.preview && !page.loading) {
         void loadRestorePreview(page);
         return;
@@ -249,13 +261,28 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         const copyBtn = element('button', 'primary-button', '复制恢复正文');
         copyBtn.id = 'btn-copy-restore';
         copyBtn.type = 'button';
+        const confirmBtn = element('button', 'secondary-button', '确认本代已恢复');
+        confirmBtn.id = 'btn-confirm-restore';
+        confirmBtn.type = 'button';
+        function setSaving(saving) {
+          page.saving = saving;
+          budgetSel.disabled = saving;
+          copyBtn.disabled = saving || page.copyRevision !== undefined;
+          confirmBtn.disabled = saving;
+        }
+        setSaving(Boolean(page.saving));
         copyBtn.addEventListener('click', async () => {
-          copyBtn.disabled = true;
+          setSaving(true);
           const res = await sendCollab('collab.copyRestore', { previewId: pv.previewId });
-          copyBtn.disabled = false;
+          setSaving(false);
+          if (page.preview !== pv || state.stack.at(-1)?.page !== page) return;
           if (!res.ok) {
-            if (res.error?.code === 'PREVIEW_STALE') {
-              page.preview = null;
+            if (res.error?.clipboardWritten) {
+              page.requiresRefresh = true;
+              const reason = res.error.outcome === 'unknown' ? '交接记录保存结果未知' : '交接记录未保存';
+              setNotice('warn', '正文已复制，' + reason, '请先重新生成预览，核对内容后再使用剪贴板中的正文。');
+              renderWorkspace();
+            } else if (res.error?.code === 'PREVIEW_STALE') {
               setNotice('warn', '恢复预览已过期', res.error.message);
               void loadRestorePreview(page);
             } else {
@@ -263,38 +290,51 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
             }
             return;
           }
-          page.copied = true;
+          page.copyRevision = res.stateRevision;
+          state.stateRevision = res.stateRevision;
           setNotice('ok', '已复制恢复正文', '请粘贴给目标会话后，独立点击「确认本代已恢复」。');
           renderWorkspace();
         });
 
-        const confirmBtn = element('button', 'secondary-button', '确认本代已恢复');
-        confirmBtn.id = 'btn-confirm-restore';
-        confirmBtn.type = 'button';
         let confirmReqId = nextRequestId('crst');
         confirmBtn.addEventListener('click', async () => {
-          confirmBtn.disabled = true;
+          setSaving(true);
+          // A later background snapshot must not silently authorize an older preview.
           const res = await sendCollab('collab.confirmRestore', {
             sessionId: pv.sessionId,
             epoch: pv.epoch,
             planDigest: pv.digest,
             byteLength: pv.byteLength,
             omittedCount: pv.omissions.length
-          }, { requestId: confirmReqId, expectedStateRevision: state.stateRevision });
-          confirmBtn.disabled = false;
+          }, { requestId: confirmReqId, expectedStateRevision: page.copyRevision ?? pv.stateRevision });
+          setSaving(false);
+          if (page.preview !== pv || state.stack.at(-1)?.page !== page) return;
           if (!res.ok) {
             if (res.error?.outcome !== 'unknown') confirmReqId = nextRequestId('crst');
+            if (res.error?.code === 'CONFLICT') {
+              page.requiresRefresh = true;
+              setNotice('warn', '会话状态已变化', '请重新生成恢复预览，核对最新内容后再确认。');
+              renderWorkspace();
+              return;
+            }
             setNotice('error', '确认恢复失败', res.error?.message || '');
             return;
           }
-          confirmReqId = nextRequestId('crst');
           state.stateRevision = res.stateRevision;
+          const parent = state.stack.at(-2)?.page;
+          if (parent?.kind === 'sessionDetail' && parent.detail.session.id === pv.sessionId) {
+            const context = parent.contextState;
+            if (context?.epoch === pv.epoch) {
+              context.needsRestore = false;
+              context.latestRestore = { epoch: pv.epoch, status: 'confirmed' };
+            }
+          }
           setNotice('ok', '已确认代次 #' + pv.epoch + ' 恢复完成', '历史恢复记录已登记。');
           popPage();
         });
         actions.append(copyBtn, confirmBtn);
         textBody.append(actions);
-        if (page.copied) {
+        if (page.copyRevision !== undefined) {
           textBody.append(element('div', 'field-hint', '状态：已复制到剪贴板，等待用户独立确认恢复完成。'));
         }
         textSec.append(textBody);

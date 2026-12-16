@@ -12,7 +12,7 @@ const WORKER_PATH = resolve('dist', 'collaboration-worker.cjs');
 
 /**
  * @param {import('node:test').TestContext} t
- * @param {{ trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean, clipboardFails?: boolean }} [options]
+ * @param {{ trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean, clipboardFails?: boolean, onCopy?: () => Promise<void> }} [options]
  */
 async function setupHost(t, options = {}) {
   const base = await mkdtemp(join(tmpdir(), 'extensor-m04-'));
@@ -53,6 +53,7 @@ async function setupHost(t, options = {}) {
     writeClipboard: async text => {
       if (clipboardFails) throw new Error('clipboard locked');
       clipboardWrites.push(text);
+      await options.onCopy?.();
     },
     now: () => {
       nowMs += 1000;
@@ -102,6 +103,38 @@ async function setupHost(t, options = {}) {
     send
   };
 }
+
+test('restore copy distinguishes clipboard failure from a conflicting write during copy', async t => {
+  const env = await setupHost(t, { clipboardFails: true, onCopy: concurrentWrite });
+  env.controller.bindView('view-1');
+  const created = await env.send('view-1', 'collab.createSession', {
+    name: 'B', agent: 'Codex', role: 'Developer', mode: 'auto'
+  });
+  assert.ok(created.ok && created.data && 'sessionId' in created.data);
+  const sessionId = created.data.sessionId;
+  async function concurrentWrite() {
+    const edit = await env.send('view-1', 'collab.saveProfile', { sessionId, role: 'Reviewer' });
+    assert.ok(edit.ok);
+  }
+  const preview = await env.send('view-1', 'collab.restorePreview', { sessionId });
+  assert.ok(preview.ok && preview.data && 'previewId' in preview.data);
+  const payload = { previewId: preview.data.previewId };
+  const failed = await env.send('view-1', 'collab.copyRestore', payload);
+  assert.ok(!failed.ok && failed.error.code === 'COPY_FAILED');
+  const unchanged = await env.send('view-1', 'collab.getSession', { sessionId });
+  assert.equal(unchanged.stateRevision, preview.stateRevision);
+  assert.equal(env.clipboardWrites.length, 0);
+
+  env.setClipboardFails(false);
+  const conflicted = await env.send('view-1', 'collab.copyRestore', payload);
+  assert.equal(env.clipboardWrites.length, 1);
+  assert.ok(!conflicted.ok && conflicted.error.code === 'CONFLICT');
+  assert.equal(conflicted.error.clipboardWritten, true);
+  const after = await env.send('view-1', 'collab.getSession', { sessionId });
+  assert.ok(after.ok && after.data && 'contextState' in after.data);
+  assert.equal(after.data.contextState?.latestRestore, undefined);
+  assert.equal(after.stateRevision, preview.stateRevision + 1);
+});
 
 test('M04-08 outbound safety exit frames content, neutralizes forged tags, strips bidi, and gates redaction', () => {
   const uuid = '550e8400-e29b-41d4-a716-446655440000';

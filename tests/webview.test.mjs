@@ -2,6 +2,77 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Script } from 'node:vm';
 import { getWebviewHtml } from '../src/webview.mjs';
+import { COLLAB_CONTEXT_PAGES_SCRIPT } from '../src/webview/collab-context-pages.mjs';
+
+/** @param {'success' | 'conflict' | 'unrecorded'} scenario */
+function restorePage(scenario) {
+  /** @type {Map<string, () => Promise<void>>} */
+  const clicks = new Map();
+  const element = () => ({
+    id: '', append() {}, setAttribute() {},
+    addEventListener(/** @type {string} */ event, /** @type {() => Promise<void>} */ fn) {
+      if (event === 'click') clicks.set(this.id, fn);
+    }
+  });
+  const page = { preview: {
+    previewId: 'p1', sessionId: 's1', digest: 'd'.repeat(64), epoch: 2,
+    stateRevision: 7, includedSeqs: [], omissions: [], text: 'restore', byteLength: 7
+  }};
+  const contextState = { epoch: 2, needsRestore: true };
+  const parent = { kind: 'sessionDetail', detail: { session: { id: 's1' } }, contextState };
+  const state = { stateRevision: 7, stack: [{ page: parent }, { page }] };
+  const seen = { confirmations: 0, title: '' };
+  const render = new Script(COLLAB_CONTEXT_PAGES_SCRIPT + '\nrenderRestorePreviewPage')
+    .runInNewContext({
+      state, element, section: element, pageHeader: element, collabMain: element(),
+      nextRequestId: () => 'req', popPage: () => state.stack.pop(),
+      setNotice(/** @type {string} */ kind, /** @type {string} */ title) { seen.title = title; },
+      renderWorkspace() { clicks.clear(); render(page); },
+      sendCollab(/** @type {string} */ type, /** @type {unknown} */ payload,
+        /** @type {{expectedStateRevision: number}} */ options) {
+        if (type === 'collab.copyRestore') {
+          if (scenario === 'unrecorded') return { ok: false, error: { clipboardWritten: true, outcome: 'unknown' } };
+          return { ok: true, stateRevision: 8 };
+        }
+        assert.equal(type, 'collab.confirmRestore');
+        assert.equal(options.expectedStateRevision, 8);
+        seen.confirmations++;
+        return scenario === 'conflict' ? { ok: false, error: { code: 'CONFLICT' } } : { ok: true, stateRevision: 9 };
+      }
+    });
+  render(page);
+  return { state, contextState, clicks, seen };
+}
+
+test('restore buttons use the recorded version and require a separate confirmation', async () => {
+  const { state, contextState, clicks, seen } = restorePage('success');
+  await clicks.get('btn-copy-restore')?.();
+  assert.equal(state.stateRevision, 8);
+  assert.equal(contextState.needsRestore, true);
+  assert.equal(seen.confirmations, 0);
+  await clicks.get('btn-confirm-restore')?.();
+  assert.equal(state.stateRevision, 9);
+  assert.equal(contextState.needsRestore, false);
+  assert.equal(state.stack.length, 1);
+});
+
+test('an unrelated snapshot refresh cannot authorize an older restore preview', async () => {
+  const { state, clicks, seen } = restorePage('conflict');
+  await clicks.get('btn-copy-restore')?.();
+  state.stateRevision = 10;
+  await clicks.get('btn-confirm-restore')?.();
+  assert.equal(seen.confirmations, 1);
+  assert.equal(state.stateRevision, 10);
+  assert.equal(clicks.has('btn-confirm-restore'), false);
+});
+
+test('an uncertain record write warns that the clipboard already changed', async () => {
+  const { state, clicks, seen } = restorePage('unrecorded');
+  await clicks.get('btn-copy-restore')?.();
+  assert.match(seen.title, /已复制.*结果未知/);
+  assert.equal(state.stateRevision, 7);
+  assert.equal(clicks.has('btn-confirm-restore'), false);
+});
 
 test('generates a webview with a syntactically valid inline client', () => {
   const html = getWebviewHtml('testNonce');
