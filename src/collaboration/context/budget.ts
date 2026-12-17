@@ -69,6 +69,18 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
     redactions += res.redactions;
     return res.text;
   };
+  const sanitizeNoticeText = (raw: string): string => sanitizeUntrustedSegment(raw).text;
+  const sanitizeWarnings = (list: typeof orderedResult.warnings) => list.map(w => ({
+    ...w,
+    ...(w.subject !== undefined ? { subject: sanitizeNoticeText(w.subject) } : {}),
+    message: sanitizeNoticeText(w.message)
+  }));
+  const sanitizeOmissions = (list: ContextOmission[]) => list.map(o => ({
+    ...o,
+    ref: sanitizeNoticeText(o.ref),
+    ...(o.subject !== undefined ? { subject: sanitizeNoticeText(o.subject) } : {}),
+    message: sanitizeNoticeText(o.message)
+  }));
 
   const hasCustomCounter = typeof input.budget?.tokenCounter === 'function';
   const estimationMethod: BudgetEstimationMethod = hasCustomCounter
@@ -254,8 +266,8 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
       includedNewSeqs: [],
       includedOptionalIds: [],
       blockedSeqs: orderedResult.blockedSeqs,
-      warnings,
-      omissions,
+      warnings: sanitizeWarnings(warnings),
+      omissions: sanitizeOmissions(omissions),
       reviewRequired: true,
       assemblyDurationMs: +(performance.now() - start).toFixed(2)
     };
@@ -307,7 +319,7 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
   if (omissions.length > 0) {
     const omissionSection = [
       '## 未纳入的原因',
-      ...omissions.map(o => `- [${o.ref}] ${clean(o.message)}`)
+      ...omissions.map(o => `- [${clean(o.ref)}] ${clean(o.message)}`)
     ].join('\n');
     const withOmissions = joinSections([...finalSections, omissionSection]);
     const withOmissionsBytes = Buffer.byteLength(withOmissions, 'utf8');
@@ -358,8 +370,8 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
     includedNewSeqs,
     includedOptionalIds,
     blockedSeqs: orderedResult.blockedSeqs,
-    warnings: orderedResult.warnings,
-    omissions,
+    warnings: sanitizeWarnings(orderedResult.warnings),
+    omissions: sanitizeOmissions(omissions),
     reviewRequired: false,
     assemblyDurationMs: +(performance.now() - start).toFixed(2)
   };

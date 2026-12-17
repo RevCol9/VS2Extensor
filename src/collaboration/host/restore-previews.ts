@@ -181,11 +181,15 @@ function buildHandoffPlanInput(
       })
     : [];
 
+  const targetGroupHeader = target.groupId
+    ? { groupId: target.groupId, ...(target.groupName ? { groupName: target.groupName } : {}) }
+    : (sourceMembership ? { groupId: sourceMembership.groupId, groupName: sourceMembership.groupName } : {});
+
   return {
     purpose: 'handoff',
     target: {
       projectId,
-      ...(sourceMembership ? { groupId: sourceMembership.groupId, groupName: sourceMembership.groupName } : {}),
+      ...targetGroupHeader,
       ...(target.membershipId ? { membershipId: target.membershipId } : {}),
       sessionId: target.sessionId,
       sessionName: target.name,
