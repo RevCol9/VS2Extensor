@@ -7,13 +7,20 @@ import type {
 } from './worker-protocol';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_LATE_REPLY_GRACE_MS = 1_500;
 const MAX_PENDING = 128;
 type Result = WorkerQueryResult<unknown>;
 type OpenResult = WorkerQueryResult<ProjectConnection>;
 
+export interface CollaborationWorkerClientOptions {
+  defaultTimeoutMs?: number;
+  lateReplyGraceMs?: number;
+}
+
 export interface ProjectConnection {
   readonly projectId: string;
   readonly databasePath: string;
+  isActive(): boolean;
   query(operation: CollaborationQueryOperation, payload?: unknown, timeoutMs?: number): Promise<Result>;
   mutate(
     operation: CollaborationMutationOperation, payload: unknown, requestId?: string, timeoutMs?: number
@@ -26,7 +33,17 @@ interface PendingRequest {
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface ActiveRequest {
+  callId: number;
+  generation: number;
+  type: WorkerCommand['type'];
+  timedOut: boolean;
+  graceTimer?: ReturnType<typeof setTimeout>;
+}
+
 export class CollaborationWorkerClient {
+  private readonly defaultTimeoutMs: number;
+  private readonly lateReplyGraceMs: number;
   private worker?: Worker;
   private generation = 0;
   private nextCallId = 0;
@@ -34,14 +51,23 @@ export class CollaborationWorkerClient {
   private disposing?: Promise<void>;
   private retiring?: Promise<void>;
   private readonly pending = new Map<number, PendingRequest>();
-  private activeId?: number;
+  private active?: ActiveRequest;
 
-  constructor(private readonly workerPath: string) { }
+  constructor(
+    private readonly workerPath: string,
+    options: CollaborationWorkerClientOptions = {}
+  ) {
+    this.defaultTimeoutMs = Math.max(1, options.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS);
+    this.lateReplyGraceMs = Math.max(1, options.lateReplyGraceMs ?? DEFAULT_LATE_REPLY_GRACE_MS);
+  }
 
-  open(dataRoot: string, projectId: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<OpenResult> {
+  open(dataRoot: string, projectId: string, timeoutMs = this.defaultTimeoutMs): Promise<OpenResult> {
     if (this.disposing) return Promise.resolve(closed());
     if (this.opening?.projectId === projectId && this.opening.dataRoot === dataRoot) {
       return this.opening.promise;
+    }
+    if (this.worker && this.active?.timedOut) {
+      this.retire(this.worker);
     }
     const generation = this.invalidate();
     const promise = this.connect(dataRoot, projectId, generation, timeoutMs).finally(() => {
@@ -55,6 +81,7 @@ export class CollaborationWorkerClient {
     dataRoot: string, projectId: string, generation: number, timeoutMs: number
   ): Promise<OpenResult> {
     if (this.retiring) await this.retiring;
+    if (this.disposing) return closed();
     if (generation !== this.generation) return cancelled();
     try {
       if (!this.worker) this.startWorker();
@@ -72,6 +99,7 @@ export class CollaborationWorkerClient {
     // Capture the binding here. A delayed UI action must never pick up the next project.
     const connection: ProjectConnection = {
       projectId, databasePath: data.databasePath,
+      isActive: () => !this.disposing && Boolean(this.worker) && generation === this.generation,
       query: (operation, payload = {}, timeout) =>
         this.call(generation, { type: 'query', operation, payload }, timeout),
       mutate: (operation, payload, requestId = randomUUID(), timeout) =>
@@ -80,10 +108,22 @@ export class CollaborationWorkerClient {
     return { ...result, data: connection };
   }
 
-  close(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Result> {
+  close(timeoutMs = this.defaultTimeoutMs): Promise<Result> {
     if (this.disposing) return Promise.resolve(closed());
+    const worker = this.worker;
+    const timedOutActive = Boolean(this.active?.timedOut);
     const generation = this.invalidate();
-    if (!this.worker) return Promise.resolve({ ok: true, data: null, stateRevision: 0, replayed: false });
+    if (!worker) {
+      return this.retiring
+        ? this.retiring.then(() => ({ ok: true, data: null, stateRevision: 0, replayed: false }))
+        : Promise.resolve({ ok: true, data: null, stateRevision: 0, replayed: false });
+    }
+    if (timedOutActive) {
+      this.retire(worker);
+      return (this.retiring ?? Promise.resolve()).then(() => ({
+        ok: true, data: null, stateRevision: 0, replayed: false
+      }));
+    }
     return this.call(generation, { type: 'close' }, timeoutMs);
   }
 
@@ -102,10 +142,15 @@ export class CollaborationWorkerClient {
   private retire(worker: Worker): void {
     if (worker !== this.worker) return;
     this.worker = undefined;
-    this.retiring = worker.terminate().then(() => { this.retiring = undefined; });
+    const retiring = worker.terminate()
+      .catch(() => undefined)
+      .then(() => {
+        if (this.retiring === retiring) this.retiring = undefined;
+      });
+    this.retiring = retiring;
   }
 
-  private call(generation: number, command: WorkerCommand, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Result> {
+  private call(generation: number, command: WorkerCommand, timeoutMs = this.defaultTimeoutMs): Promise<Result> {
     if (this.disposing) return Promise.resolve(closed());
     if (generation !== this.generation) return Promise.resolve(cancelled());
     if (!this.worker) return Promise.resolve(failed('Worker is unavailable.'));
@@ -115,7 +160,7 @@ export class CollaborationWorkerClient {
     const callId = ++this.nextCallId;
     return new Promise(resolve => {
       // postMessage snapshots immediately. A locally queued command needs the same guarantee.
-      if (this.activeId !== undefined) {
+      if (this.active !== undefined || this.pending.size > 0) {
         try {
           command = structuredClone(command);
         } catch (error) {
@@ -124,14 +169,24 @@ export class CollaborationWorkerClient {
         }
       }
       const timer = setTimeout(() => {
-        this.rejectCall(callId, {
-          ok: false, code: 'WORKER_TIMEOUT', message: 'Collaboration worker request timed out.'
-        });
-        // A late reply releases the in-flight slot. Never overtake an unresolved write.
-        if (this.worker && (command.type === 'open' || command.type === 'close')) {
-          this.retire(this.worker);
-          this.invalidate();
+        const active = this.active;
+        const wasActive = active?.callId === callId;
+        this.rejectCall(callId, timedOut());
+        if (!wasActive || !active || this.active !== active) return;
+        const worker = this.worker;
+        if (!worker) return;
+        // A late reply releases the in-flight slot within the grace window; otherwise retire the wedged worker.
+        if (command.type === 'open' || command.type === 'close') {
+          this.retire(worker);
+          this.invalidate(timedOut());
+          return;
         }
+        active.timedOut = true;
+        active.graceTimer = setTimeout(() => {
+          if (this.worker !== worker || this.active !== active) return;
+          this.retire(worker);
+          this.invalidate(timedOut('Collaboration worker stopped responding.'));
+        }, this.lateReplyGraceMs);
       }, Math.max(1, timeoutMs));
       this.pending.set(callId, { request: { ...command, callId, generation }, resolve, timer });
       this.dispatch();
@@ -140,12 +195,17 @@ export class CollaborationWorkerClient {
 
   // Only the running operation crosses the thread boundary. Queued writes can still be cancelled.
   private dispatch(): void {
-    while (this.worker && this.activeId === undefined) {
+    while (this.worker && !this.active) {
       const next = this.pending.values().next().value;
       if (!next) return;
       try {
         this.worker.postMessage(next.request);
-        this.activeId = next.request.callId;
+        this.active = {
+          callId: next.request.callId,
+          generation: next.request.generation,
+          type: next.request.type,
+          timedOut: false
+        };
       } catch (error) {
         this.rejectCall(next.request.callId, failed(String(error)));
       }
@@ -168,7 +228,7 @@ export class CollaborationWorkerClient {
         disconnect(invalidResponse(), true);
         return;
       }
-      if (response.generation !== this.generation || response.callId !== this.activeId) return;
+      if (response.generation !== this.generation || response.callId !== this.active?.callId) return;
       const { result } = response;
       if (typeof result?.ok !== 'boolean' || (result.ok
         ? !Number.isSafeInteger(result.stateRevision) || typeof result.replayed !== 'boolean' || !('data' in result)
@@ -176,7 +236,8 @@ export class CollaborationWorkerClient {
         disconnect(invalidResponse(), true);
         return;
       }
-      this.activeId = undefined;
+      if (this.active.graceTimer) clearTimeout(this.active.graceTimer);
+      this.active = undefined;
       const pending = this.pending.get(response.callId);
       if (pending) {
         clearTimeout(pending.timer);
@@ -192,8 +253,10 @@ export class CollaborationWorkerClient {
 
   private invalidate(reason = cancelled()): number {
     this.opening = undefined;
+    // Reject pending requests before clearing this.active so only the in-flight mutation gets outcome: 'unknown'.
     for (const id of this.pending.keys()) this.rejectCall(id, reason);
-    this.activeId = undefined;
+    if (this.active?.graceTimer) clearTimeout(this.active.graceTimer);
+    this.active = undefined;
     return ++this.generation;
   }
 
@@ -203,10 +266,14 @@ export class CollaborationWorkerClient {
     clearTimeout(pending.timer);
     this.pending.delete(id);
     const request = pending.request;
-    pending.resolve(id === this.activeId && request.type === 'mutate'
+    pending.resolve(id === this.active?.callId && request.type === 'mutate'
       ? { ...failure, requestId: request.requestId, outcome: 'unknown' }
       : failure);
   }
+}
+
+function timedOut(message = 'Collaboration worker request timed out.'): WorkerCallFailure {
+  return { ok: false, code: 'WORKER_TIMEOUT', message };
 }
 
 function failed(message: string): WorkerCallFailure {

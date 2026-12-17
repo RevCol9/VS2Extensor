@@ -2,7 +2,7 @@ import { buildContextPlan, type ContextPlanInput } from '../context';
 import type { AccessPermissions } from '../domain/types';
 import type { RestoreBundle, SessionDetail } from '../storage/types';
 import type { WorkerQueryResult } from '../storage/worker-protocol';
-import { failureResponse, firstRef, mapFailure, sanitizeStorageError, successResponse } from './errors';
+import { failureResponse, firstRef, isWorkerTransportFailure, mapFailure, sanitizeStorageError, successResponse } from './errors';
 import type { PreviewContext } from './previews';
 import { resourceId } from './requests';
 import type {
@@ -335,6 +335,7 @@ export class RestorePreviewStore {
       sessionId: preview.sessionId
     }) as WorkerQueryResult<RestoreBundle>;
     if (!verify.ok) {
+      if (isWorkerTransportFailure(verify.code)) return mapFailure(request, verify);
       this.restoreEntries.delete(preview.previewId);
       return failureResponse(request.requestId, request.viewId, 0, {
         code: 'PREVIEW_STALE',
@@ -543,6 +544,7 @@ export class RestorePreviewStore {
       sessionId: preview.sourceSessionId
     }) as WorkerQueryResult<RestoreBundle>;
     if (!sourceVerify.ok) {
+      if (isWorkerTransportFailure(sourceVerify.code)) return mapFailure(request, sourceVerify);
       this.handoffEntries.delete(preview.previewId);
       return failureResponse(request.requestId, request.viewId, 0, {
         code: 'PREVIEW_STALE',
@@ -564,6 +566,7 @@ export class RestorePreviewStore {
         sessionId: preview.targetSessionId
       }) as WorkerQueryResult<SessionDetail>;
       if (!targetVerify.ok) {
+        if (isWorkerTransportFailure(targetVerify.code)) return mapFailure(request, targetVerify);
         this.handoffEntries.delete(preview.previewId);
         return failureResponse(request.requestId, request.viewId, sourceVerify.stateRevision, {
           code: 'PREVIEW_STALE',

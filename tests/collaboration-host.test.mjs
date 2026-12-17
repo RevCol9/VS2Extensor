@@ -1,18 +1,46 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CollaborationHostController } from '../src/collaboration/host/controller';
 import { decodeCollabRequest } from '../src/collaboration/host/protocol';
 import { formatHandoffPayload, redactCredentials } from '../src/collaboration/host/sanitize';
 import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
 
 const WORKER_PATH = resolve('dist', 'collaboration-worker.cjs');
+const FAULTY_WORKER_FIXTURE = fileURLToPath(
+  new URL('./fixtures/faulty-worker.cjs', import.meta.url)
+);
+
+/**
+ * @param {string} base
+ * @param {Array<Record<string, unknown>>} rules
+ */
+function createFaultWorkerEntry(base, rules) {
+  const stateFile = join(base, 'host-fault-state.json');
+  const entryPath = join(base, 'host-fault-entry.cjs');
+  writeFileSync(stateFile, JSON.stringify({ spawnCount: 0, rules, events: [] }));
+  writeFileSync(entryPath, [
+    `globalThis.__EXTENSOR_FAULT__ = { stateFile: ${JSON.stringify(stateFile)} };`,
+    `require(${JSON.stringify(FAULTY_WORKER_FIXTURE)});`
+  ].join('\n'));
+  return {
+    entryPath,
+    /** @param {Record<string, unknown>} rule */
+    addRule(rule) {
+      const current = JSON.parse(readFileSync(stateFile, 'utf8'));
+      current.rules.push(rule);
+      writeFileSync(stateFile, JSON.stringify(current));
+    }
+  };
+}
 
 /**
  * @param {import('node:test').TestContext} t
- * @param {{ trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean, clipboardFails?: boolean, onCopy?: () => Promise<void> }} [options]
+ * @param {{ trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean, clipboardFails?: boolean, onCopy?: () => Promise<void>, workerPath?: string, workerOptions?: { defaultTimeoutMs?: number, lateReplyGraceMs?: number } }} [options]
  */
 async function setupHost(t, options = {}) {
   const base = await mkdtemp(join(tmpdir(), 'extensor-m04-'));
@@ -41,7 +69,10 @@ async function setupHost(t, options = {}) {
       ]
       : [{ id: 'root-0', label: 'repo-a', fsPath: rootA, scheme: 'file' }];
 
-  const workerClient = new CollaborationWorkerClient(WORKER_PATH);
+  const workerClient = new CollaborationWorkerClient(
+    options.workerPath ?? WORKER_PATH,
+    options.workerOptions
+  );
   const controller = new CollaborationHostController({
     workerClient,
     getWorkspaceState: () => ({
@@ -610,4 +641,142 @@ test('M04 end-to-end manual handoff: publish, conflict, controlled preview/copy,
   } finally {
     await restarted.dispose();
   }
+});
+
+test('host controller recovers read queries after dropped reply and worker exit', async t => {
+  const faultDir = await mkdtemp(join(tmpdir(), 'extensor-host-read-fault-'));
+  t.after(() => rm(faultDir, { recursive: true, force: true }));
+  const fault = createFaultWorkerEntry(faultDir, [
+    { type: 'query', operation: 'listGroups', action: 'drop', stage: 'reply', once: true }
+  ]);
+  const env = await setupHost(t, {
+    workerPath: fault.entryPath,
+    workerOptions: { defaultTimeoutMs: 500, lateReplyGraceMs: 100 }
+  });
+  const viewId = 'recover-read-view';
+  env.controller.bindView(viewId);
+
+  const created = await env.send(viewId, 'collab.createGroup', { name: 'Resilient' });
+  if (!created.ok) assert.fail(`${created.error.code}: ${created.error.message}`);
+
+  const firstFailed = await env.send(viewId, 'collab.snapshot');
+  assert.equal(firstFailed.ok, false);
+  assert.equal(firstFailed.error.code, 'WORKER_TIMEOUT');
+
+  const recoveredAfterDrop = await env.send(viewId, 'collab.snapshot');
+  if (!recoveredAfterDrop.ok) assert.fail(`${recoveredAfterDrop.error.code}: ${recoveredAfterDrop.error.message}`);
+  assert.ok(recoveredAfterDrop.data && 'groups' in recoveredAfterDrop.data);
+  assert.equal(recoveredAfterDrop.data.groups.length, 1);
+
+  fault.addRule({ type: 'query', operation: 'listGroups', action: 'exit', stage: 'reply', exitCode: 75, once: true });
+  const recoveredAfterExit = await env.send(viewId, 'collab.snapshot');
+  if (!recoveredAfterExit.ok) assert.fail(`${recoveredAfterExit.error.code}: ${recoveredAfterExit.error.message}`);
+  assert.ok(recoveredAfterExit.data && 'groups' in recoveredAfterExit.data);
+  assert.equal(recoveredAfterExit.data.groups.length, 1);
+});
+
+for (const stage of /** @type {const} */ (['before_commit', 'after_commit'])) {
+  test(`host controller preserves OUTCOME_UNKNOWN (${stage}) and retries safely without cross-project writes`, async t => {
+    const faultDir = await mkdtemp(join(tmpdir(), `extensor-host-write-${stage}-`));
+    t.after(() => rm(faultDir, { recursive: true, force: true }));
+    const reqId = `host-mut-${stage}`;
+    const fault = createFaultWorkerEntry(faultDir, [
+      { type: 'mutate', operation: 'createGroup', requestId: reqId, action: 'drop', stage, once: true }
+    ]);
+    const env = await setupHost(t, {
+      multiRoot: true,
+      workerPath: fault.entryPath,
+      workerOptions: { defaultTimeoutMs: 500, lateReplyGraceMs: 100 }
+    });
+    const viewId = 'recover-write-view';
+    env.controller.bindView(viewId);
+
+    const selectedA = await env.send(viewId, 'collab.selectRoot', { rootId: 'root-0' });
+    assert.equal(selectedA.ok, true);
+
+    const createMessage = {
+      protocol: 1,
+      type: 'collab.createGroup',
+      requestId: reqId,
+      viewId,
+      expectedStateRevision: 0,
+      payload: { name: 'Durable Group' }
+    };
+    const unknownRes = await env.controller.handleRawMessage(createMessage);
+    assert.ok(unknownRes && !unknownRes.ok);
+    assert.equal(unknownRes.error.code, 'OUTCOME_UNKNOWN');
+    assert.equal(unknownRes.error.outcome, 'unknown');
+    assert.equal(unknownRes.error.requestId, reqId);
+
+    // Switching to another root immediately must never receive the timed-out write.
+    const selectedB = await env.send(viewId, 'collab.selectRoot', { rootId: 'root-1' });
+    assert.ok(selectedB.ok && selectedB.data && 'groups' in selectedB.data);
+    assert.equal(selectedB.data.groups.length, 0);
+
+    // Switch back to root-0, verify actual state, and safely replay the exact same request.
+    const backToA = await env.send(viewId, 'collab.selectRoot', { rootId: 'root-0' });
+    assert.ok(backToA.ok && backToA.data && 'groups' in backToA.data);
+    assert.equal(backToA.data.groups.length, stage === 'after_commit' ? 1 : 0);
+
+    const retried = await env.controller.handleRawMessage(createMessage);
+    assert.ok(retried?.ok && retried.data && 'groupId' in retried.data);
+    assert.equal(retried.stateRevision, 1);
+
+    const snap = await env.send(viewId, 'collab.snapshot');
+    assert.ok(snap.ok && snap.data && 'groups' in snap.data);
+    assert.equal(snap.data.groups.length, 1);
+    assert.equal(snap.data.groups[0].id, retried.data.groupId);
+  });
+}
+
+test('host controller preserves handoff preview across same-project worker reconnect', async t => {
+  const faultDir = await mkdtemp(join(tmpdir(), 'extensor-host-handoff-fault-'));
+  t.after(() => rm(faultDir, { recursive: true, force: true }));
+  const execReqId = 'handoff-exec-drop';
+  const fault = createFaultWorkerEntry(faultDir, [
+    { type: 'mutate', operation: 'createSession', requestId: execReqId, action: 'drop', stage: 'after_commit', once: true }
+  ]);
+  const env = await setupHost(t, {
+    workerPath: fault.entryPath,
+    workerOptions: { defaultTimeoutMs: 500, lateReplyGraceMs: 100 }
+  });
+  const viewId = 'handoff-recover-view';
+  env.controller.bindView(viewId);
+
+  const source = await env.send(viewId, 'collab.createSession', {
+    agent: 'Codex', name: 'Source', role: 'Dev'
+  });
+  if (!source.ok) assert.fail(`${source.error.code}: ${source.error.message}`);
+  assert.ok(source.data && 'sessionId' in source.data);
+
+  const preview = await env.send(viewId, 'collab.handoffPreview', {
+    sourceSessionId: source.data.sessionId,
+    targetMode: 'new',
+    targetAgent: 'Claude Code',
+    targetName: 'Target',
+    targetRole: 'Reviewer'
+  });
+  assert.ok(preview.ok && preview.data && 'previewId' in preview.data);
+
+  const execRequest = {
+    protocol: 1,
+    viewId,
+    type: 'collab.executeHandoff',
+    requestId: execReqId,
+    payload: { previewId: preview.data.previewId }
+  };
+  const firstAttempt = await env.controller.handleRawMessage(execRequest);
+  assert.ok(firstAttempt && !firstAttempt.ok);
+  assert.equal(firstAttempt.error.code, 'OUTCOME_UNKNOWN');
+  assert.equal(firstAttempt.error.outcome, 'unknown');
+  assert.equal(firstAttempt.error.requestId, execReqId);
+  assert.equal(env.clipboardWrites.length, 0);
+
+  const retryAttempt = await env.controller.handleRawMessage(execRequest);
+  assert.ok(retryAttempt?.ok && retryAttempt.data && 'targetSessionId' in retryAttempt.data);
+  assert.equal(env.clipboardWrites.length, 1);
+
+  const snap = await env.send(viewId, 'collab.snapshot');
+  assert.ok(snap.ok && snap.data && 'independentSessions' in snap.data);
+  assert.equal(snap.data.independentSessions.length, 2);
 });

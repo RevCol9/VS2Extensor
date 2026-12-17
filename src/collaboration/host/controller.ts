@@ -60,6 +60,7 @@ export class CollaborationHostController {
   private activeViewId: string | undefined;
   private selectedRootId: string | undefined;
   private activeProject: ActiveProjectBinding | undefined;
+  private lastBoundProject: { rootId: string; dataRoot: string; projectId: string } | undefined;
   private bindingVersion = 0;
 
   constructor(private readonly deps: CollaborationHostDependencies) {
@@ -102,6 +103,7 @@ export class CollaborationHostController {
     if (!state.trusted || validRoots.length === 0 ||
       (this.activeProject && !validRoots.some(root => root.id === this.activeProject?.rootId))) {
       this.activeProject = undefined;
+      this.lastBoundProject = undefined;
       void this.deps.workerClient.close();
     }
     return this.describeContextSync();
@@ -111,6 +113,7 @@ export class CollaborationHostController {
     this.bindingVersion += 1;
     this.activeViewId = undefined;
     this.activeProject = undefined;
+    this.lastBoundProject = undefined;
     this.clearViewRequests();
     await this.deps.workerClient.dispose();
   }
@@ -186,7 +189,7 @@ export class CollaborationHostController {
       return failureResponse(request.requestId, request.viewId, 0, resolved.error);
     }
 
-    const response = await dispatchCollabCommand(request, {
+    let response = await dispatchCollabCommand(request, {
       active: resolved.active,
       roots: resolved.roots,
       previews: this.previews,
@@ -198,6 +201,45 @@ export class CollaborationHostController {
         code: 'INVALID_VIEW',
         message: 'Project context changed before the response completed.'
       });
+    }
+    if (!response.ok && !resolved.active.connection.isActive()) {
+      if (this.activeProject === resolved.active) this.activeProject = undefined;
+      if ((response.error.code === 'WORKER_TIMEOUT' || response.error.code === 'WORKER_FAILED') &&
+        response.error.outcome !== 'unknown' && !response.error.clipboardWritten) {
+        const reconnected = await this.ensureProject(versionAtStart);
+        if (!this.isStillCurrent(request.viewId, versionAtStart)) {
+          return failureResponse(request.requestId, request.viewId, 0, {
+            code: 'INVALID_VIEW',
+            message: 'Project context changed while reconnecting storage.'
+          });
+        }
+        if (!reconnected.ok) {
+          if (request.type === 'collab.snapshot') {
+            return successResponse(request.requestId, request.viewId, 0, {
+              context: reconnected.context,
+              groups: [],
+              independentSessions: []
+            });
+          }
+          return failureResponse(request.requestId, request.viewId, 0, reconnected.error);
+        }
+        response = await dispatchCollabCommand(request, {
+          active: reconnected.active,
+          roots: reconnected.roots,
+          previews: this.previews,
+          restorePreviews: this.restorePreviews,
+          clipboard: this.clipboard
+        });
+        if (!this.isStillCurrent(request.viewId, versionAtStart)) {
+          return failureResponse(request.requestId, request.viewId, 0, {
+            code: 'INVALID_VIEW',
+            message: 'Project context changed before the response completed.'
+          });
+        }
+        if (!response.ok && !reconnected.active.connection.isActive() && this.activeProject === reconnected.active) {
+          this.activeProject = undefined;
+        }
+      }
     }
     return response;
   }
@@ -226,6 +268,7 @@ export class CollaborationHostController {
       this.selectedRootId = chosen.id;
       this.clearViewRequests();
       this.activeProject = undefined;
+      this.lastBoundProject = undefined;
       await this.deps.setPersistedRootId?.(chosen.id);
       await this.deps.workerClient.close();
     }
@@ -302,12 +345,22 @@ export class CollaborationHostController {
     if (this.activeProject &&
       this.activeProject.projectId === identity.projectId &&
       this.activeProject.dataRoot === dataRoot &&
-      this.activeProject.rootId === chosen.id) {
+      this.activeProject.rootId === chosen.id &&
+      this.activeProject.connection.isActive()) {
       return { ok: true, active: this.activeProject, roots: options };
     }
 
+    const sameProject = this.lastBoundProject?.rootId === chosen.id &&
+      this.lastBoundProject.dataRoot === dataRoot &&
+      this.lastBoundProject.projectId === identity.projectId;
+
     const opened = await this.deps.workerClient.open(dataRoot, identity.projectId);
     if (!opened.ok) {
+      this.activeProject = undefined;
+      if (!sameProject) {
+        this.lastBoundProject = undefined;
+        this.clearViewRequests();
+      }
       const error = sanitizeStorageError(opened);
       return {
         ok: false,
@@ -324,7 +377,8 @@ export class CollaborationHostController {
       };
     }
 
-    this.clearViewRequests();
+    if (!sameProject) this.clearViewRequests();
+    this.lastBoundProject = { rootId: chosen.id, dataRoot, projectId: identity.projectId };
     this.activeProject = {
       rootId: chosen.id,
       rootLabel: chosen.label,

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +14,28 @@ const workerPath = join(process.cwd(), 'dist', 'collaboration-worker.cjs');
 const hangingWorkerPath = fileURLToPath(
   new URL('./fixtures/hanging-worker.cjs', import.meta.url)
 );
+const faultyWorkerFixturePath = fileURLToPath(
+  new URL('./fixtures/faulty-worker.cjs', import.meta.url)
+);
 const PROJECT_ID = 'a'.repeat(64);
+
+/**
+ * @param {string} dir
+ * @param {Array<Record<string, unknown>>} rules
+ */
+function createFaultWorker(dir, rules) {
+  const stateFile = join(dir, 'fault-state.json');
+  const entryPath = join(dir, 'fault-entry.cjs');
+  writeFileSync(stateFile, JSON.stringify({ spawnCount: 0, rules, events: [] }));
+  writeFileSync(entryPath, [
+    `globalThis.__EXTENSOR_FAULT__ = { stateFile: ${JSON.stringify(stateFile)} };`,
+    `require(${JSON.stringify(faultyWorkerFixturePath)});`
+  ].join('\n'));
+  return {
+    entryPath,
+    readState: () => JSON.parse(readFileSync(stateFile, 'utf8'))
+  };
+}
 
 test('opens a persistent collaboration worker and replays mutations', {
   skip: !existsSync(workerPath)
@@ -412,6 +433,202 @@ test('R3 worker accepts bounded name cursors and rejects invalid page payloads',
       const result = await connection.query('listMembers', { groupId: 'g', ...bad });
       assert.equal(result.ok ? null : result.code, 'INVALID_INPUT');
     }
+  } finally {
+    await client.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('in-flight query dropped reply retires worker after grace and reconnects cleanly', {
+  skip: !existsSync(workerPath)
+}, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-drop-query-'));
+  const fault = createFaultWorker(root, [
+    { type: 'query', operation: 'listGroups', action: 'drop', stage: 'reply', once: true }
+  ]);
+  const client = new CollaborationWorkerClient(fault.entryPath, { lateReplyGraceMs: 80 });
+  try {
+    const opened = await client.open(root, PROJECT_ID);
+    if (!opened.ok) assert.fail(opened.message);
+    assert.equal(opened.data.isActive(), true);
+
+    const dropped = opened.data.query('listGroups', {}, 40);
+    const queued = opened.data.query('getStateRevision', {}, 1000);
+
+    const firstResult = await dropped;
+    assert.equal(firstResult.ok ? null : firstResult.code, 'WORKER_TIMEOUT');
+    assert.equal('outcome' in firstResult ? firstResult.outcome : undefined, undefined);
+
+    const queuedResult = await queued;
+    assert.equal(queuedResult.ok, false);
+    assert.equal(opened.data.isActive(), false);
+    const afterDead = await opened.data.query('listGroups', {}, 100);
+    assert.equal(afterDead.ok ? null : afterDead.code, 'WORKER_CANCELLED');
+
+    const reopened = await client.open(root, PROJECT_ID);
+    if (!reopened.ok) assert.fail(reopened.message);
+    assert.equal(reopened.data.isActive(), true);
+    assert.equal(fault.readState().spawnCount, 2);
+    const groups = await reopened.data.query('listGroups');
+    assert.deepEqual(groups.ok && groups.data, []);
+  } finally {
+    await client.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('queued request timeout does not retire worker or mark outcome unknown', {
+  skip: !existsSync(workerPath)
+}, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-queued-timeout-'));
+  const fault = createFaultWorker(root, [
+    { type: 'query', operation: 'listGroups', action: 'delay', delayMs: 120, once: true }
+  ]);
+  const client = new CollaborationWorkerClient(fault.entryPath, { lateReplyGraceMs: 400 });
+  try {
+    const opened = await client.open(root, PROJECT_ID);
+    if (!opened.ok) assert.fail(opened.message);
+
+    const slowQuery = opened.data.query('listGroups', {}, 1000);
+    const queuedMutate = opened.data.mutate('createGroup', { id: 'q-grp', name: 'Queued' }, 'queued-mut', 30);
+    const trailingQuery = opened.data.query('getStateRevision', {}, 1000);
+
+    const timedOut = await queuedMutate;
+    assert.equal(timedOut.ok ? null : timedOut.code, 'WORKER_TIMEOUT');
+    assert.equal('outcome' in timedOut ? timedOut.outcome : undefined, undefined);
+
+    const first = await slowQuery;
+    const third = await trailingQuery;
+    assert.equal(first.ok, true);
+    assert.equal(third.ok, true);
+    assert.equal(opened.data.isActive(), true);
+    assert.equal(fault.readState().spawnCount, 1);
+
+    const committed = await opened.data.query('hasCommand', { commandId: 'queued-mut' });
+    assert.equal(committed.ok && committed.data, false);
+  } finally {
+    await client.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('late query reply within grace window releases slot on the same worker', {
+  skip: !existsSync(workerPath)
+}, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-grace-release-'));
+  const fault = createFaultWorker(root, [
+    { type: 'query', operation: 'listGroups', action: 'delay', delayMs: 120, once: true }
+  ]);
+  const client = new CollaborationWorkerClient(fault.entryPath, { lateReplyGraceMs: 400 });
+  try {
+    const opened = await client.open(root, PROJECT_ID);
+    if (!opened.ok) assert.fail(opened.message);
+
+    const first = opened.data.query('listGroups', {}, 40);
+    const second = opened.data.query('getStateRevision', {}, 1000);
+
+    const firstRes = await first;
+    assert.equal(firstRes.ok ? null : firstRes.code, 'WORKER_TIMEOUT');
+    const secondRes = await second;
+    assert.equal(secondRes.ok, true);
+    assert.equal(opened.data.isActive(), true);
+    assert.equal(fault.readState().spawnCount, 1);
+  } finally {
+    await client.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+for (const stage of /** @type {const} */ (['before_commit', 'after_commit'])) {
+  test(`in-flight mutation dropped ${stage} preserves unknown outcome and recovers safely`, {
+    skip: !existsSync(workerPath)
+  }, async () => {
+    const root = await mkdtemp(join(tmpdir(), `extensor-drop-mut-${stage}-`));
+    const fault = createFaultWorker(root, [
+      { type: 'mutate', operation: 'createGroup', requestId: 'mut-1', action: 'drop', stage, once: true }
+    ]);
+    const client = new CollaborationWorkerClient(fault.entryPath, { lateReplyGraceMs: 80 });
+    try {
+      const opened = await client.open(root, PROJECT_ID);
+      if (!opened.ok) assert.fail(opened.message);
+
+      const payload = { id: 'grp-1', name: 'Group 1' };
+      const first = opened.data.mutate('createGroup', payload, 'mut-1', 40);
+      const second = opened.data.mutate('createGroup', { id: 'grp-2', name: 'Group 2' }, 'mut-2', 1000);
+
+      const firstRes = await first;
+      if (firstRes.ok || firstRes.code !== 'WORKER_TIMEOUT') assert.fail('expected timeout');
+      assert.equal(firstRes.outcome, 'unknown');
+      assert.equal(firstRes.requestId, 'mut-1');
+
+      const secondRes = await second;
+      assert.equal(secondRes.ok ? null : secondRes.code, 'WORKER_TIMEOUT');
+      assert.equal('outcome' in secondRes ? secondRes.outcome : undefined, undefined);
+      assert.equal(opened.data.isActive(), false);
+
+      const reopened = await client.open(root, PROJECT_ID);
+      if (!reopened.ok) assert.fail(reopened.message);
+      const hasSecond = await reopened.data.query('hasCommand', { commandId: 'mut-2' });
+      assert.equal(hasSecond.ok && hasSecond.data, false);
+      const hasFirst = await reopened.data.query('hasCommand', { commandId: 'mut-1' });
+      assert.equal(hasFirst.ok && hasFirst.data, stage === 'after_commit');
+
+      const retried = await reopened.data.mutate('createGroup', payload, 'mut-1');
+      if (!retried.ok) assert.fail(retried.message);
+      assert.equal(retried.replayed, stage === 'after_commit');
+      assert.equal(retried.stateRevision, 1);
+
+      const groups = await reopened.data.query('listGroups');
+      assert.deepEqual(groups.ok && groups.data, [{ id: 'grp-1', name: 'Group 1' }]);
+    } finally {
+      await client.dispose();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('late reply cannot cross to new project and close/dispose leave no hanging requests', {
+  skip: !existsSync(workerPath)
+}, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-late-isolation-'));
+  const fault = createFaultWorker(root, [
+    { type: 'query', operation: 'listGroups', action: 'delay', delayMs: 120, once: true },
+    { type: 'query', operation: 'listGroups', action: 'drop', stage: 'reply', once: true },
+    { type: 'query', operation: 'listGroups', action: 'drop', stage: 'reply', once: true }
+  ]);
+  const client = new CollaborationWorkerClient(fault.entryPath, { lateReplyGraceMs: 300 });
+  try {
+    const projectB = 'b'.repeat(64);
+    const openA = await client.open(root, PROJECT_ID);
+    if (!openA.ok) assert.fail(openA.message);
+
+    const timedOutA = await openA.data.query('listGroups', {}, 40);
+    assert.equal(timedOutA.ok ? null : timedOutA.code, 'WORKER_TIMEOUT');
+
+    const openB = await client.open(root, projectB);
+    if (!openB.ok) assert.fail(openB.message);
+    assert.equal(openA.data.isActive(), false);
+    const groupsB = await openB.data.query('getStateRevision');
+    assert.equal(groupsB.ok && groupsB.data, 0);
+
+    // Close during grace settles queued work immediately.
+    const droppedB = await openB.data.query('listGroups', {}, 30);
+    assert.equal(droppedB.ok ? null : droppedB.code, 'WORKER_TIMEOUT');
+    const queuedClose = openB.data.query('getStateRevision', {}, 5000);
+    const closed = await client.close();
+    assert.equal(closed.ok, true);
+    assert.equal((await queuedClose).ok, false);
+
+    // Dispose during grace settles queued work and rejects subsequent opens.
+    const reopenB = await client.open(root, projectB);
+    if (!reopenB.ok) assert.fail(reopenB.message);
+    const droppedDispose = await reopenB.data.query('listGroups', {}, 30);
+    assert.equal(droppedDispose.ok ? null : droppedDispose.code, 'WORKER_TIMEOUT');
+    const queuedDispose = reopenB.data.query('getStateRevision', {}, 5000);
+    await client.dispose();
+    assert.equal((await queuedDispose).ok, false);
+    const afterDispose = await client.open(root, projectB);
+    assert.equal(afterDispose.ok ? null : afterDispose.code, 'WORKER_CLOSED');
   } finally {
     await client.dispose();
     await rm(root, { recursive: true, force: true });

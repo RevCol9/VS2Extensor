@@ -49,6 +49,20 @@ export function mapFailure(
   return failureResponse(request.requestId, request.viewId, 0, sanitizeStorageError(result));
 }
 
+export function isWorkerTransportFailure(code: string): boolean {
+  switch (code) {
+    case 'WORKER_FAILED':
+    case 'WORKER_TIMEOUT':
+    case 'WORKER_CANCELLED':
+    case 'WORKER_CLOSED':
+    case 'WORKER_BUSY':
+    case 'INVALID_RESPONSE':
+      return true;
+    default:
+      return false;
+  }
+}
+
 export function sanitizeStorageError(
   result: Exclude<WorkerQueryResult<unknown>, { ok: true }>
 ): CollabError {

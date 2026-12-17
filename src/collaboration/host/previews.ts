@@ -1,7 +1,7 @@
 import type { DeliverableBatch } from '../storage/types';
 import type { ProjectConnection } from '../storage/worker-client';
 import type { WorkerQueryResult } from '../storage/worker-protocol';
-import { failureResponse, mapFailure, successResponse } from './errors';
+import { failureResponse, isWorkerTransportFailure, mapFailure, successResponse } from './errors';
 import { formatHandoffPayload } from './sanitize';
 import type { CollabRequest, CollabResponseMessage } from './types';
 
@@ -105,6 +105,7 @@ export class PreviewStore {
       seqs: preview.seqs
     }) as WorkerQueryResult<DeliverableBatch>;
     if (!verify.ok) {
+      if (isWorkerTransportFailure(verify.code)) return mapFailure(request, verify);
       this.entries.delete(preview.previewId);
       return failureResponse(request.requestId, request.viewId, 0, {
         code: 'PREVIEW_STALE',
