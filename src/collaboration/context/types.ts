@@ -27,6 +27,8 @@ export interface ContextRevisionCandidate {
   body: string;
   risk: Risk;
   status: RevisionStatus;
+  /** A newer head exists even if subscription filtering omitted it from this snapshot. */
+  hasCurrentRevision?: boolean;
   baseSeq?: number;
   authorMembershipId?: string;
   authorName?: string;
@@ -135,6 +137,8 @@ export interface InvalidationWarning {
 export interface SelectedRevisionItem {
   revision: ContextRevisionCandidate;
   provenance: ContextProvenance[];
+  /** Retained until dependency and budget checks decide whether the replacement is delivered. */
+  replacesKnownSeq?: number;
 }
 
 export interface ContextSelectionResult {

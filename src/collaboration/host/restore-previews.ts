@@ -98,6 +98,7 @@ function buildRestorePlanInput(
     revisions: bundle.revisions.map(rev => ({
       seq: rev.seq,
       subject: rev.subject,
+      ...(rev.hasCurrentRevision ? { hasCurrentRevision: true } : {}),
       topic: rev.topic,
       title: rev.title,
       body: rev.body,
@@ -163,6 +164,7 @@ function buildHandoffPlanInput(
         return {
           seq: rev.seq,
           subject: rev.subject,
+          ...(rev.hasCurrentRevision ? { hasCurrentRevision: true } : {}),
           topic: rev.topic,
           title: rev.title,
           body: rev.body,

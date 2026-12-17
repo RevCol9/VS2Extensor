@@ -126,6 +126,90 @@ test('M05-01 classifies A/K/R/N with single authorization check and never leaks 
   assert.ok(plan.text.includes('model.output'));
 });
 
+/** @param {Partial<import('../src/collaboration/context').ContextRevisionCandidate>} [changes] */
+function replacement(changes = {}) {
+  const old = {
+    seq: 1, subject: 'output.shape', topic: 'model', title: 'OLD_TITLE', body: 'OLD_BODY',
+    status: /** @type {const} */ ('replaced'), risk: /** @type {const} */ ('normal'),
+    subscribed: true, wasReceived: true, isAuthor: false, approval: /** @type {const} */ ('approved')
+  };
+  return {
+    purpose: /** @type {const} */ ('restore'), target: baseTarget(),
+    revisions: [old, {
+      ...old, seq: 2, baseSeq: 1, status: /** @type {const} */ ('active'),
+      title: 'UPDATE_TITLE', body: 'UPDATE_BODY', wasReceived: false,
+      approval: /** @type {const} */ ('pending'), ...changes
+    }]
+  };
+}
+
+test('restore distinguishes readable replacements from selected updates without exposing their contents', () => {
+  const input = replacement();
+  const selection = classifyContextCandidates(input);
+  assert.deepEqual(selection.authorizedSeqs, [2]);
+  assert.deepEqual(selection.selected, []);
+  assert.equal(selection.warnings[0]?.kind, 'subject_pending_update');
+  assert.doesNotMatch(selection.warnings[0].message, /未获授权|待确认/);
+  for (const scenario of [
+    input,
+    { ...input, target: baseTarget({ mode: 'confirm' }) },
+    { ...input, target: baseTarget({ mode: 'paused' }), allowedNewSeqs: [2] },
+    { ...replacement({ risk: 'critical' }), allowedNewSeqs: [2] },
+    { ...replacement({ subscribed: false }), allowedNewSeqs: [2] },
+    replacement({ status: 'review' }),
+    replacement({ evidenceValid: false }),
+    { ...replacement({ wasReceived: true, approval: 'approved' }), taskRequiredSeqs: [1] }
+  ]) {
+    const plan = buildContextPlan(scenario);
+    assert.equal(plan.status, 'ready');
+    assert.deepEqual(plan.includedSeqs, []);
+    assert.equal(plan.warnings.length, 1);
+    assert.equal(plan.warnings[0].oldSeq, 1);
+    assert.match(plan.warnings[0].message, /旧版已失效.*新版未纳入.*请/);
+    assert.ok(plan.text.includes(plan.warnings[0].message));
+    assert.doesNotMatch(JSON.stringify(plan), /(OLD|UPDATE)_(TITLE|BODY)/);
+  }
+});
+
+test('only the last known version warns, and a delivered replacement clears the warning', () => {
+  const input = replacement();
+  for (const scenario of [
+    { ...input, allowedNewSeqs: [2] },
+    replacement({ wasReceived: true, approval: 'approved', risk: 'critical' }),
+    replacement({ isAuthor: true, approval: 'approved' })
+  ]) {
+    const plan = buildContextPlan(scenario);
+    assert.deepEqual(plan.includedSeqs, [2]);
+    assert.deepEqual(plan.warnings, []);
+    assert.match(plan.text, /UPDATE_BODY/);
+    assert.doesNotMatch(plan.text, /OLD_BODY/);
+  }
+  const [old, head] = input.revisions;
+  const versions = [{ ...old, seq: 2 }, old];
+  const chain = buildContextPlan({ ...input, revisions: [{ ...head, seq: 3, baseSeq: 2 }, ...versions] });
+  assert.deepEqual(chain.warnings.map(w => w.oldSeq), [2]);
+  const withdrawn = buildContextPlan({ ...input, revisions: [{ ...old, status: 'withdrawn' }] });
+  assert.deepEqual(withdrawn.warnings.map(w => w.kind), ['subject_withdrawn']);
+  assert.doesNotMatch(withdrawn.text, /新版未纳入|OLD_BODY/);
+});
+
+test('blocked and over-budget replacements warn even after selection', () => {
+  const input = { ...replacement(), allowedNewSeqs: [2] };
+  const blocked = buildContextPlan({ ...input, directPrerequisites: { 2: [42] } });
+  assert.deepEqual(blocked.blockedSeqs, [2]);
+  assert.match(blocked.text, /新版未纳入.*前置/);
+  assert.doesNotMatch(JSON.stringify(blocked), /UPDATE_TITLE|UPDATE_BODY/);
+  for (const budget of [{ userTokenLimit: 1 }, { maxUtf8Bytes: 1 }]) {
+    const plan = buildContextPlan({ ...input, budget });
+    assert.equal(plan.status, 'CONTEXT_REQUIRED_OVERFLOW');
+    assert.equal(plan.text, '');
+    assert.deepEqual(plan.includedSeqs, []);
+    assert.equal(plan.warnings.length, 1);
+    assert.match(plan.warnings[0].message, /新版未纳入.*预算/);
+    assert.doesNotMatch(JSON.stringify(plan), /(OLD|UPDATE)_(TITLE|BODY)/);
+  }
+});
+
 test('M05-02 blocks v29 depending on unapproved v28 while allowing independent v29, and deduplicates dual provenance', () => {
   const baseRevs = [
     {

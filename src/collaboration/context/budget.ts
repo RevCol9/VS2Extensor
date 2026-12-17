@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { sanitizeUntrustedSegment } from '../host/sanitize';
-import { classifyContextCandidates, orderContextWithDependencies } from './select';
+import { classifyContextCandidates, missingReplacement, orderContextWithDependencies } from './select';
 import type {
   BudgetEstimationMethod,
   ContextOmission,
@@ -108,7 +108,7 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
       : '目标上下文';
   const channelNote = input.hasPullChannel
     ? '通道状态：已接入受限读取通道，遇到缺失或失效约束时请先核实。'
-    : '通道状态：手动交接（当前无自动读取通道，以下已包含全部获准恢复正文，请勿尝试调用不存在的外部接口）。';
+    : '通道状态：手动交接（当前无自动读取通道，如有缺失或失效的约定，请先与用户核实）。';
 
   const roleLines = [
     `## 本会话角色`,
@@ -217,6 +217,14 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
   const omissions: ContextOmission[] = [...orderedResult.omissions];
 
   if (exceedsRequiredTokens || exceedsRequiredBytes) {
+    // No body is delivered. Keep these warnings in the preview only, outside the measured package.
+    const warnings = [...orderedResult.warnings];
+    for (const item of orderedResult.ordered) {
+      if (item.replacesKnownSeq !== undefined) {
+        warnings.push(missingReplacement(item.revision.subject, item.replacesKnownSeq,
+          '必要内容超出预算，请提高预算或分步核实后重新生成预览。'));
+      }
+    }
     // M05-03.2 / M05-03.3: Never silently truncate a required agreement or drop closing frame!
     for (const opt of optionalBlocks) {
       omissions.push({
@@ -246,7 +254,7 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
       includedNewSeqs: [],
       includedOptionalIds: [],
       blockedSeqs: orderedResult.blockedSeqs,
-      warnings: orderedResult.warnings,
+      warnings,
       omissions,
       reviewRequired: true,
       assemblyDurationMs: +(performance.now() - start).toFixed(2)

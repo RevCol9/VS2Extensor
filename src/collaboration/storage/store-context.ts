@@ -407,6 +407,11 @@ export function getRestoreBundle(
         r.seq, r.subject, r.base_seq, r.author_member, r.topic,
         r.title, r.body, r.critical, r.status,
         rc.received_ms,
+        CASE WHEN r.status IN ('replaced', 'withdrawn') THEN EXISTS (
+          SELECT 1 FROM revisions head
+          WHERE head.group_id = r.group_id AND head.subject = r.subject
+            AND head.status IN ('active', 'review')
+        ) END AS has_current_revision,
         author_s.name AS author_name
       FROM revisions r
       LEFT JOIN receipts rc ON rc.group_id = r.group_id
@@ -429,6 +434,7 @@ export function getRestoreBundle(
       return {
         seq: integer(row.seq),
         subject: text(row.subject),
+        ...(row.has_current_revision === 1 ? { hasCurrentRevision: true } : {}),
         topic,
         title: text(row.title),
         body: text(row.body),

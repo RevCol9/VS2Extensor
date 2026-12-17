@@ -205,6 +205,7 @@ export interface SessionContextState {
 export interface RestoreBundleRevision {
   seq: number;
   subject: string;
+  hasCurrentRevision?: boolean;
   topic: string;
   title: string;
   body: string;

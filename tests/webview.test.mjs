@@ -22,7 +22,7 @@ test('concurrent Webview retries keep the original waiter and reject changed pay
   assert.ok((await first).ok);
 });
 
-/** @param {'success' | 'conflict' | 'unrecorded'} scenario */
+/** @param {'success' | 'conflict' | 'unrecorded' | 'replacement'} scenario */
 function restorePage(scenario) {
   /** @type {Map<string, () => Promise<void>>} */
   const clicks = new Map();
@@ -32,14 +32,15 @@ function restorePage(scenario) {
       if (event === 'click') clicks.set(this.id, fn);
     }
   });
-  const page = { preview: {
+  const page = { sessionId: 's1', preview: {
+    warnings: scenario === 'replacement' ? [{ kind: 'subject_pending_update', message: '新版未纳入' }] : [],
     previewId: 'p1', sessionId: 's1', digest: 'd'.repeat(64), epoch: 2,
     stateRevision: 7, includedSeqs: [], omissions: [], text: 'restore', byteLength: 7
   }};
   const contextState = { epoch: 2, needsRestore: true };
   const parent = { kind: 'sessionDetail', detail: { session: { id: 's1' } }, contextState };
   const state = { stateRevision: 7, stack: [{ page: parent }, { page }] };
-  const seen = { confirmations: 0, title: '' };
+  const seen = { confirmations: 0, title: '', refreshes: 0 };
   const render = new Script(COLLAB_CONTEXT_PAGES_SCRIPT + '\nrenderRestorePreviewPage')
     .runInNewContext({
       state, element, section: element, pageHeader: element, collabMain: element(),
@@ -48,6 +49,11 @@ function restorePage(scenario) {
       renderWorkspace() { clicks.clear(); render(page); },
       sendCollab(/** @type {string} */ type, /** @type {unknown} */ payload,
         /** @type {{expectedStateRevision: number}} */ options) {
+        if (type === 'collab.restorePreview') {
+          assert.equal(JSON.stringify(payload), '{"sessionId":"s1"}');
+          seen.refreshes++;
+          return { ok: true, stateRevision: 9, data: { digest: 'e'.repeat(64), includedSeqs: [2], warnings: [] } };
+        }
         if (type === 'collab.copyRestore') {
           if (scenario === 'unrecorded') return { ok: false, error: { clipboardWritten: true, outcome: 'unknown' } };
           return { ok: true, stateRevision: 8 };
@@ -61,6 +67,15 @@ function restorePage(scenario) {
   render(page);
   return { state, contextState, clicks, seen };
 }
+
+test('replacement warning offers a fresh preview without approving the update or confirming restore', async () => {
+  const { clicks, seen, state } = restorePage('replacement');
+  await clicks.get('btn-refresh-restore')?.();
+  assert.equal(seen.refreshes, 1);
+  assert.equal(seen.confirmations, 0);
+  assert.equal(state.stateRevision, 9);
+  assert.equal(clicks.has('btn-refresh-restore'), false);
+});
 
 test('restore buttons use the recorded version and require a separate confirmation', async () => {
   const { state, contextState, clicks, seen } = restorePage('success');

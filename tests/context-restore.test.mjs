@@ -147,7 +147,7 @@ test('M05-05 & M05-06 deduplicates compaction events across sources/restarts, ag
   }
 });
 
-test('M05-04.2, M05-06 & M05-07 end-to-end Sample B: restore staleness, manual non-fake copy, and cross-tool handoff isolation', async () => {
+function restoreHost() {
   const dir = mkdtempSync(join(tmpdir(), 'extensor-m05-host-'));
   const rootA = join(dir, 'root-a');
   let clipboard = '';
@@ -184,8 +184,84 @@ test('M05-04.2, M05-06 & M05-07 end-to-end Sample B: restore staleness, manual n
     payload
   });
 
+  controller.bindView(viewId);
+  return {
+    send, get clipboard() { return clipboard; },
+    async dispose() {
+      await controller.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+}
+
+test('restore and copy distinguish a missing normal replacement from withdrawal across subscription changes', async t => {
+  const host = restoreHost();
+  t.after(() => host.dispose());
+  const { send } = host;
+  const group = await send('collab.createGroup', { name: 'Team' });
+  const session = await send('collab.createSession', { name: 'B', role: 'Dev', agent: 'Codex', mode: 'auto' });
+  assert.ok(group?.ok && group.data && 'groupId' in group.data);
+  assert.ok(session?.ok && session.data && 'sessionId' in session.data);
+  const { groupId } = group.data;
+  const { sessionId } = session.data;
+  const joined = await send('collab.join', { groupId, sessionId, topics: ['model'] });
+  assert.ok(joined?.ok && joined.data && 'membershipId' in joined.data);
+  const { membershipId } = joined.data;
+  const revision = { groupId, subject: 'output.shape', topic: 'model', risk: 'normal' };
+  assert.ok((await send('collab.publish', { ...revision, title: 'OLD_TITLE', body: 'OLD_BODY' }))?.ok);
+  assert.ok((await send('collab.confirmReceipt', { groupId, membershipId, seqs: [1] }))?.ok);
+  assert.ok((await send('collab.publish', {
+    ...revision, baseSeq: 1, title: 'UPDATE_TITLE', body: 'UPDATE_BODY'
+  }))?.ok);
+
+  const preview = async (options = {}) => {
+    const result = await send('collab.restorePreview', { sessionId, ...options });
+    assert.ok(result?.ok && result.data && 'includedRestoreSeqs' in result.data);
+    return result.data;
+  };
+  for (const changes of [null, { mode: 'confirm' }, { mode: 'paused' }, { mode: 'auto', topics: [] }]) {
+    if (changes) {
+      assert.ok((await send('collab.saveProfile', {
+        sessionId, ...changes, ...(changes.topics ? { groupId, membershipId } : {})
+      }))?.ok);
+    }
+    const plan = await preview();
+    assert.deepEqual(plan.includedSeqs, []);
+    assert.deepEqual(plan.warnings.map(w => w.kind), ['subject_pending_update']);
+    assert.match(plan.warnings[0].message, /新版未纳入/);
+    if (changes?.topics) {
+      assert.match(plan.warnings[0].message, /订阅/);
+      const requested = await preview({ allowedNewSeqs: [2] });
+      assert.deepEqual(requested.includedSeqs, []);
+      assert.doesNotMatch(JSON.stringify(requested), /UPDATE_TITLE|UPDATE_BODY/);
+    }
+    assert.doesNotMatch(JSON.stringify(plan), /(OLD|UPDATE)_(TITLE|BODY)/);
+    assert.ok((await send('collab.copyRestore', { previewId: plan.previewId }))?.ok);
+    assert.equal(host.clipboard, plan.text);
+    assert.ok(host.clipboard.includes(plan.warnings[0].message));
+  }
+  assert.ok((await send('collab.saveProfile', { sessionId, groupId, membershipId, topics: ['model'] }))?.ok);
+  assert.ok((await send('collab.confirmReceipt', { groupId, membershipId, seqs: [2] }))?.ok);
+  const received = await preview();
+  assert.deepEqual(received.warnings, []);
+  assert.deepEqual(received.includedRestoreSeqs, [2]);
+  assert.match(received.text, /UPDATE_BODY/);
+  const overflow = await preview({ budgetTokens: 1 });
+  assert.equal(overflow.status, 'CONTEXT_REQUIRED_OVERFLOW');
+  assert.match(overflow.warnings[0].message, /新版未纳入.*预算/);
+  const previous = host.clipboard;
+  assert.equal((await send('collab.copyRestore', { previewId: overflow.previewId }))?.ok, false);
+  assert.equal(host.clipboard, previous);
+  assert.ok((await send('collab.withdraw', { groupId, seq: 2 }))?.ok);
+  const withdrawn = await preview();
+  assert.deepEqual(withdrawn.warnings.map(w => w.kind), ['subject_withdrawn']);
+  assert.doesNotMatch(JSON.stringify(withdrawn), /(OLD|UPDATE)_(TITLE|BODY)/);
+});
+
+test('M05-04.2, M05-06 & M05-07 end-to-end Sample B: restore staleness, manual non-fake copy, and cross-tool handoff isolation', async () => {
+  const host = restoreHost();
+  const { send } = host;
   try {
-    controller.bindView(viewId);
 
     const g = await send('collab.createGroup', { name: '研发组' });
     assert.ok(g?.ok);
@@ -254,7 +330,8 @@ test('M05-04.2, M05-06 & M05-07 end-to-end Sample B: restore staleness, manual n
 
     const okCopy = await send('collab.copyRestore', { previewId: rp2Data.previewId });
     assert.ok(okCopy?.ok);
-    assert.equal(clipboard, rp2Data.text);
+    assert.equal(host.clipboard, rp2Data.text);
+    assert.doesNotMatch(JSON.stringify(rp2Data), /BLOCKED_V2|输出形状/);
     const copied = await send('collab.getSession', { sessionId: sesB });
     assert.ok(copied?.ok && copied.data && 'contextState' in copied.data);
     assert.equal(copied.data.contextState?.latestRestore?.status, 'handed_off');
@@ -314,7 +391,6 @@ test('M05-04.2, M05-06 & M05-07 end-to-end Sample B: restore staleness, manual n
     assert.equal(/** @type {any} */ (cAfter.data).detail.session.role, '测试专家');
     assert.equal(/** @type {any} */ (cAfter.data).detail.session.rules, 'EXISTING_C_ROLE_RULES_PRESERVED');
   } finally {
-    await controller.dispose();
-    rmSync(dir, { recursive: true, force: true });
+    await host.dispose();
   }
 });

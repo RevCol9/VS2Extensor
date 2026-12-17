@@ -197,8 +197,10 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       budgetSel.disabled = page.loading || page.saving;
       budgetField.append(budgetSel, element('span', 'field-hint', '普通恢复仅重载本会话已知有效约定，不混入待确认项，也不修改未读状态。'));
       ctrlBody.append(budgetField);
-      if (page.requiresRefresh || page.copyRevision !== undefined) {
+      if (page.requiresRefresh || page.copyRevision !== undefined ||
+          page.preview?.warnings?.some(w => w.kind === 'subject_pending_update')) {
         const retry = element('button', 'secondary-button', '重新生成恢复预览');
+        retry.id = 'btn-refresh-restore';
         retry.type = 'button';
         retry.addEventListener('click', () => {
           if (!page.saving) void loadRestorePreview(page);
