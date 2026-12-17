@@ -1,0 +1,491 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
+import { buildSync } from 'esbuild';
+import * as identity from '../src/collaboration/domain/identity';
+import { CollaborationHostController } from '../src/collaboration/host/controller';
+import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
+import { isOpaqueId } from '../src/collaboration/storage/validation';
+
+const WORKER_PATH = resolve('dist', 'collaboration-worker.cjs');
+
+/**
+ * @param {{ roots: Array<{ id: string, label: string, fsPath: string, scheme: string }>, trusted?: boolean, dataRoot: string }} initial
+ */
+function setupController(initial) {
+  let trusted = initial.trusted ?? true;
+  let roots = initial.roots;
+  let dataRoot = initial.dataRoot;
+  /** @type {string | undefined} */
+  let persistedRootId;
+  let seq = 0;
+  let closeCalls = 0;
+
+  const workerClient = new CollaborationWorkerClient(WORKER_PATH);
+  const origClose = workerClient.close.bind(workerClient);
+  workerClient.close = (...args) => {
+    closeCalls += 1;
+    return origClose(...args);
+  };
+
+  /** @type {undefined | (() => Promise<void> | void)} */
+  let onPersist;
+
+  const controller = new CollaborationHostController({
+    workerClient,
+    getWorkspaceState: () => ({ trusted, environmentId: 'local:test', roots }),
+    getDataRoot: () => dataRoot,
+    writeClipboard: async () => {},
+    now: () => 1_797_500_000_000 + (++seq) * 1000,
+    newId: () => `pb-${++seq}`,
+    getPersistedRootId: () => persistedRootId,
+    setPersistedRootId: async value => {
+      persistedRootId = value;
+      await onPersist?.();
+    }
+  });
+
+  /**
+   * @param {string} viewId
+   * @param {string} type
+   * @param {Record<string, unknown>} [payload]
+   */
+  const send = async (viewId, type, payload = {}) => {
+    const res = await controller.handleRawMessage({
+      protocol: 1,
+      type,
+      requestId: `req-${++seq}`,
+      viewId,
+      payload
+    });
+    assert.ok(res, `Expected response for ${type}`);
+    return res;
+  };
+
+  return {
+    controller,
+    send,
+    getCloseCalls: () => closeCalls,
+    getPersistedRootId: () => persistedRootId,
+    setOnPersist: (/** @type {undefined | (() => Promise<void> | void)} */ fn) => { onPersist = fn; },
+    setTrusted: (/** @type {boolean} */ value) => {
+      trusted = value;
+      return controller.invalidateEnvironment();
+    },
+    setRoots: (/** @type {typeof roots} */ nextRoots) => {
+      roots = nextRoots;
+      return controller.invalidateEnvironment();
+    },
+    setDataRoot: (/** @type {string} */ nextRoot) => {
+      dataRoot = nextRoot;
+      return controller.invalidateEnvironment();
+    }
+  };
+}
+
+test('07 computeWorkspaceRootId is stable across case/slash variations and keeps resolveProjectIdentity compatible', () => {
+  const computeWorkspaceRootId = /** @type {any} */ (identity).computeWorkspaceRootId;
+  assert.equal(typeof computeWorkspaceRootId, 'function', 'computeWorkspaceRootId must be exported');
+
+  const winA = computeWorkspaceRootId('file', 'D:\\Work\\RepoA\\', 'win32');
+  const winB = computeWorkspaceRootId('file', 'd:/work/repoa', 'win32');
+  assert.equal(winA, winB);
+  assert.match(winA, /^root-[0-9a-f]{24}$/);
+  assert.equal(isOpaqueId(winA), true);
+  assert.notEqual(winA, 'root-0');
+  assert.notEqual(winA, 'root-1');
+
+  const posixUpper = computeWorkspaceRootId('file', '/work/RepoA', 'posix');
+  const posixLower = computeWorkspaceRootId('file', '/work/repoa', 'posix');
+  assert.notEqual(posixUpper, posixLower);
+
+  const vfs = computeWorkspaceRootId('vscode-vfs', '/work/repoa', 'posix');
+  const filePosix = computeWorkspaceRootId('file', '/work/repoa', 'posix');
+  assert.notEqual(vfs, filePosix);
+
+  const resolved = identity.resolveProjectIdentity({
+    environmentId: 'local:win32',
+    rootPath: 'D:\\Work\\RepoA\\',
+    platform: 'win32'
+  });
+  assert.equal(resolved.ok, true);
+  const expectedLegacyHash = createHash('sha256')
+    .update(JSON.stringify(['extensor-project-v1', 'local:win32', 'd:/work/repoa']))
+    .digest('hex');
+  assert.equal(resolved.ok ? resolved.projectId : '', expectedLegacyHash);
+});
+
+test('07 controller rejects ambiguous roots, closes on root/dataRoot/trust changes, and guards selectRoot races', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'extensor-pb-ctrl-'));
+  const dataRoot1 = join(base, 'data-1');
+  const dataRoot2 = join(base, 'data-2');
+  const dataRoot3 = join(base, 'data-3');
+  const repoA = join(base, 'repo-a');
+  const repoB = join(base, 'repo-b');
+  /** @type {ReturnType<typeof setupController> | undefined} */
+  let dup;
+  /** @type {ReturnType<typeof setupController> | undefined} */
+  let host;
+  try {
+    await Promise.all([
+      mkdir(dataRoot1, { recursive: true }),
+      mkdir(dataRoot2, { recursive: true }),
+      mkdir(dataRoot3, { recursive: true }),
+      mkdir(repoA, { recursive: true }),
+      mkdir(repoB, { recursive: true })
+    ]);
+
+    // 1. Duplicate rootId in multi-root workspace must be rejected
+    dup = setupController({
+      dataRoot: dataRoot1,
+      roots: [
+        { id: 'dup-id', label: 'A', fsPath: repoA, scheme: 'file' },
+        { id: 'dup-id', label: 'B', fsPath: repoB, scheme: 'file' }
+      ]
+    });
+    dup.controller.bindView('v-dup');
+    const dupSnap = await dup.send('v-dup', 'collab.snapshot');
+    assert.ok(dupSnap.ok && dupSnap.data && 'context' in dupSnap.data);
+    assert.equal(dupSnap.data.context.status, 'select_root');
+    const dupSel = await dup.send('v-dup', 'collab.selectRoot', { rootId: 'dup-id' });
+    assert.equal(dupSel.ok, false);
+    assert.equal(dupSel.ok ? '' : dupSel.error.code, 'INVALID_INPUT');
+
+    // 2. Single-root -> multi-root transition closes worker and invalidates old preview
+    host = setupController({
+      dataRoot: dataRoot1,
+      roots: [{ id: 'id-a', label: 'A', fsPath: repoA, scheme: 'file' }]
+    });
+    host.controller.bindView('v1');
+    const createdA = await host.send('v1', 'collab.createGroup', { name: 'GroupA' });
+    assert.equal(createdA.ok, true);
+    const sesA = await host.send('v1', 'collab.createSession', { agent: 'Codex', name: 'S', role: 'Dev' });
+    assert.ok(sesA.ok && sesA.data && 'sessionId' in sesA.data);
+    const oldPreview = await host.send('v1', 'collab.restorePreview', { sessionId: sesA.data.sessionId });
+    assert.ok(oldPreview.ok && oldPreview.data && 'previewId' in oldPreview.data);
+
+    const closesBeforeMulti = host.getCloseCalls();
+    const multiCtx = host.setRoots([
+      { id: 'id-a', label: 'A', fsPath: repoA, scheme: 'file' },
+      { id: 'id-b', label: 'B', fsPath: repoB, scheme: 'file' }
+    ]);
+    assert.equal(multiCtx.status, 'select_root');
+    assert.ok(host.getCloseCalls() > closesBeforeMulti);
+    const multiSnap = await host.send('v1', 'collab.snapshot');
+    assert.ok(multiSnap.ok && multiSnap.data && 'context' in multiSnap.data);
+    assert.equal(multiSnap.data.context.status, 'select_root');
+
+    const selA = await host.send('v1', 'collab.selectRoot', { rootId: 'id-a' });
+    assert.equal(selA.ok, true);
+    const staleCopy = await host.send('v1', 'collab.copyRestore', { previewId: oldPreview.data.previewId });
+    assert.equal(staleCopy.ok, false);
+    assert.equal(staleCopy.ok ? '' : staleCopy.error.code, 'PREVIEW_STALE');
+
+    // 3. Changing dataRoot detaches old worker, isolates data, and invalid relative dataRoot fails safely
+    const closesBeforeDataChange = host.getCloseCalls();
+    host.setDataRoot(dataRoot2);
+    assert.ok(host.getCloseCalls() > closesBeforeDataChange, 'changing dataRoot must close existing worker');
+    const snapRoot2 = await host.send('v1', 'collab.snapshot');
+    assert.ok(snapRoot2.ok && snapRoot2.data && 'groups' in snapRoot2.data);
+    assert.deepEqual(snapRoot2.data.groups, []);
+
+    host.setDataRoot('relative/invalid-root');
+    const snapInvalid = await host.send('v1', 'collab.snapshot');
+    assert.ok(snapInvalid.ok && snapInvalid.data && 'context' in snapInvalid.data);
+    assert.equal(snapInvalid.data.context.status, 'unavailable');
+    const createInvalid = await host.send('v1', 'collab.createGroup', { name: 'ShouldFail' });
+    assert.equal(createInvalid.ok, false);
+
+    // Restore valid dataRoot1, verify race protection during handleSelectRoot
+    host.setDataRoot(dataRoot1);
+    const currentHost = host;
+    host.setOnPersist(() => {
+      currentHost.setOnPersist(undefined);
+      currentHost.setRoots([{ id: 'id-b', label: 'B', fsPath: repoB, scheme: 'file' }]);
+    });
+    const racedSelect = await host.send('v1', 'collab.selectRoot', { rootId: 'id-b' });
+    assert.equal(racedSelect.ok, false);
+    assert.equal(racedSelect.ok ? '' : racedSelect.error.code, 'INVALID_VIEW');
+
+    // 4. Revoking trust closes active worker and blocks disk writes on fresh dataRoot3
+    host.setDataRoot(dataRoot1);
+    const activeBeforeUntrust = await host.send('v1', 'collab.snapshot');
+    assert.equal(activeBeforeUntrust.ok, true);
+    const closesBeforeUntrust = host.getCloseCalls();
+    host.setDataRoot(dataRoot3);
+    host.setTrusted(false);
+    assert.ok(host.getCloseCalls() > closesBeforeUntrust);
+    const untrustedCreate = await host.send('v1', 'collab.createGroup', { name: 'NoDisk' });
+    assert.equal(untrustedCreate.ok, false);
+    assert.equal(untrustedCreate.ok ? '' : untrustedCreate.error.code, 'UNTRUSTED');
+    assert.deepEqual(await readdir(dataRoot3), []);
+  } finally {
+    await dup?.controller.dispose();
+    await host?.controller.dispose();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('07 extension binding survives root reordering, drops removed root, isolates dataRoot, and rejects untrusted disk writes', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'extensor-pb-ext-'));
+  const dataRoot1 = join(base, 'data-root-1');
+  const dataRoot2 = join(base, 'data-root-2');
+  const repoA = join(base, 'repo-a');
+  const repoB = join(base, 'repo-b');
+  const repoC = join(base, 'repo-c');
+  /** @type {Record<string, Function>} */
+  const callbacks = {};
+  /** @type {any} */
+  let providerRef;
+  try {
+    await Promise.all([
+      mkdir(dataRoot1, { recursive: true }),
+      mkdir(dataRoot2, { recursive: true }),
+      mkdir(repoA, { recursive: true }),
+      mkdir(repoB, { recursive: true }),
+      mkdir(repoC, { recursive: true })
+    ]);
+
+    const { outputFiles } = buildSync({
+      entryPoints: ['src/extension.ts'],
+      bundle: true,
+      platform: 'node',
+      external: ['vscode'],
+      format: 'cjs',
+      write: false,
+      logLevel: 'silent'
+    });
+
+    const disposable = { dispose() {} };
+    /** @type {any[]} */
+    const posted = [];
+    /** @type {Array<{ name: string, uri: { fsPath: string, scheme: string } }>} */
+    let workspaceFolders = [
+      { name: 'repo-a', uri: { fsPath: repoA, scheme: 'file' } },
+      { name: 'repo-b', uri: { fsPath: repoB, scheme: 'file' } }
+    ];
+    let isTrusted = false;
+    let configuredDataDir = dataRoot1;
+
+    const workspaceStateStore = new Map();
+    // Seed legacy positional selection to verify it is NOT reused for path-based roots.
+    workspaceStateStore.set('collaborationSelectedRootId', 'root-0');
+
+    const vscode = {
+      StatusBarAlignment: { Left: 1 },
+      RelativePattern: class {},
+      Uri: {
+        file: (/** @type {string} */ p) => ({ fsPath: p }),
+        joinPath: (/** @type {unknown} */ _base, /** @type {string[]} */ ...parts) => ({ fsPath: resolve(process.cwd(), ...parts) })
+      },
+      env: { clipboard: { writeText: async () => {} } },
+      window: {
+        createStatusBarItem: () => ({ ...disposable, text: '', tooltip: '', command: '', name: '', show() {} }),
+        registerWebviewViewProvider: (/** @type {string} */ _id, /** @type {any} */ provider) => {
+          providerRef = provider;
+          provider.scanWorker.scan = async () => ({
+            ok: true,
+            scope: 'current',
+            providers: [],
+            data: { totalRequests: 0, totalTokens: 0 }
+          });
+          return disposable;
+        }
+      },
+      commands: {
+        registerCommand: () => disposable,
+        executeCommand: async () => {}
+      },
+      workspace: {
+        get isTrusted() { return isTrusted; },
+        get workspaceFolders() { return workspaceFolders; },
+        onDidChangeConfiguration: (/** @type {Function} */ fn) => { callbacks.config = fn; return disposable; },
+        onDidChangeWorkspaceFolders: (/** @type {Function} */ fn) => { callbacks.folders = fn; return disposable; },
+        onDidGrantWorkspaceTrust: (/** @type {Function} */ fn) => { callbacks.trust = fn; return disposable; },
+        getConfiguration: () => ({
+          get: (/** @type {string} */ key, /** @type {unknown} */ fallback) =>
+            key === 'antigravityDataDir' ? configuredDataDir : fallback
+        }),
+        createFileSystemWatcher: () => ({
+          ...disposable,
+          onDidCreate() {},
+          onDidChange() {},
+          onDidDelete() {}
+        })
+      }
+    };
+
+    const require = createRequire(import.meta.url);
+    const mod = { exports: /** @type {any} */ ({}) };
+    runInNewContext(outputFiles[0].text, {
+      module: mod,
+      process,
+      console,
+      Buffer,
+      performance,
+      setInterval,
+      clearInterval,
+      setTimeout,
+      clearTimeout,
+      require: (/** @type {string} */ id) => (id === 'vscode' ? vscode : require(id))
+    });
+
+    /** @type {Array<{ dispose(): void }>} */
+    const subscriptions = [];
+    mod.exports.activate({
+      subscriptions,
+      extensionUri: { fsPath: process.cwd() },
+      workspaceState: {
+        get: (/** @type {string} */ key) => workspaceStateStore.get(key),
+        update: async (/** @type {string} */ key, /** @type {unknown} */ value) => {
+          if (value === undefined) workspaceStateStore.delete(key);
+          else workspaceStateStore.set(key, value);
+        }
+      }
+    });
+
+    const view = {
+      visible: true,
+      onDidChangeVisibility: (/** @type {Function} */ fn) => { callbacks.visible = fn; return disposable; },
+      onDidDispose: (/** @type {Function} */ fn) => { callbacks.dispose = fn; return disposable; },
+      webview: {
+        options: {},
+        html: '',
+        onDidReceiveMessage: (/** @type {Function} */ fn) => { callbacks.message = fn; return disposable; },
+        postMessage: (/** @type {unknown} */ msg) => { posted.push(msg); }
+      }
+    };
+
+    let msgSeq = 0;
+    const openPanel = async () => {
+      posted.length = 0;
+      callbacks.message({ type: 'ready' });
+      await setImmediate();
+      const init = posted.find(m => m.type === 'collab.init');
+      assert.ok(init, 'Expected collab.init after ready');
+      return init;
+    };
+    /** @param {string} viewId @param {string} type @param {Record<string, unknown>} [payload] */
+    const sendCollab = async (viewId, type, payload = {}) => {
+      const requestId = `ext-req-${++msgSeq}`;
+      callbacks.message({ protocol: 1, type, requestId, viewId, payload });
+      for (let i = 0; i < 200; i++) {
+        const found = posted.find(m => m.type === 'collab.response' && m.requestId === requestId);
+        if (found) return found;
+        await new Promise(r => setTimeout(r, 15));
+      }
+      assert.fail(`Timed out waiting for ${type} response`);
+    };
+
+    providerRef.resolveWebviewView(view);
+
+    // 1. Untrusted startup: no disk writes allowed
+    const untrustedInit = await openPanel();
+    assert.equal(untrustedInit.context.status, 'untrusted');
+    const untrustedCreate = await sendCollab(untrustedInit.viewId, 'collab.createGroup', { name: 'Blocked' });
+    assert.equal(untrustedCreate.ok, false);
+    assert.equal(untrustedCreate.error.code, 'UNTRUSTED');
+    assert.deepEqual(await readdir(dataRoot1), []);
+
+    // 2. Grant trust: legacy 'root-0' must NOT auto-select repoA
+    isTrusted = true;
+    callbacks.trust();
+    const afterTrustInit = [...posted].reverse().find((/** @type {any} */ m) => m.type === 'collab.init');
+    assert.ok(afterTrustInit);
+    assert.equal(afterTrustInit.context.status, 'select_root');
+    const rootAOption = afterTrustInit.context.roots.find((/** @type {any} */ r) => r.label === 'repo-a');
+    assert.ok(rootAOption);
+    assert.notEqual(rootAOption.id, 'root-0');
+
+    const selectedA = await sendCollab(afterTrustInit.viewId, 'collab.selectRoot', { rootId: rootAOption.id });
+    assert.equal(selectedA.ok, true);
+    assert.equal(selectedA.data.context.projectLabel, 'repo-a');
+    const grpA = await sendCollab(afterTrustInit.viewId, 'collab.createGroup', { name: 'RepoAGroup' });
+    assert.equal(grpA.ok, true);
+    const sesA = await sendCollab(afterTrustInit.viewId, 'collab.createSession', {
+      agent: 'Codex', name: 'A-Session', role: 'Dev'
+    });
+    assert.ok(sesA.ok);
+    const preReorderPreview = await sendCollab(afterTrustInit.viewId, 'collab.restorePreview', {
+      sessionId: sesA.data.sessionId
+    });
+    assert.ok(preReorderPreview.ok);
+
+    // 3. Reorder [repoA, repoB] -> [repoB, repoA] and reopen panel: must stay bound to repoA!
+    workspaceFolders = [
+      { name: 'repo-b', uri: { fsPath: repoB, scheme: 'file' } },
+      { name: 'repo-a', uri: { fsPath: repoA, scheme: 'file' } }
+    ];
+    callbacks.folders();
+    view.visible = false;
+    callbacks.visible();
+    view.visible = true;
+    callbacks.visible();
+    const reorderedInit = await openPanel();
+    assert.equal(reorderedInit.context.status, 'ready');
+    assert.equal(reorderedInit.context.projectLabel, 'repo-a');
+    const reorderedSnap = await sendCollab(reorderedInit.viewId, 'collab.snapshot');
+    assert.equal(reorderedSnap.ok, true);
+    assert.deepEqual(reorderedSnap.data.groups.map((/** @type {any} */ g) => g.name), ['RepoAGroup']);
+
+    const oldPreviewCopy = await sendCollab(reorderedInit.viewId, 'collab.copyRestore', {
+      previewId: preReorderPreview.data.previewId
+    });
+    assert.equal(oldPreviewCopy.ok, false);
+    assert.equal(oldPreviewCopy.error.code, 'PREVIEW_STALE');
+
+    // 4. Remove repoA ([repoB, repoA, repoC] -> [repoB, repoC]): must clear persisted choice and require re-selection
+    workspaceFolders = [
+      { name: 'repo-b', uri: { fsPath: repoB, scheme: 'file' } },
+      { name: 'repo-c', uri: { fsPath: repoC, scheme: 'file' } }
+    ];
+    callbacks.folders();
+    const removedInit = await openPanel();
+    assert.equal(removedInit.context.status, 'select_root');
+    assert.equal(workspaceStateStore.has('collaborationSelectedRootId'), false);
+
+    // 5. Switch back to [repoA, repoB], select repoA, change antigravityDataDir -> isolates dataRoot2, relative path fails safely
+    workspaceFolders = [
+      { name: 'repo-a', uri: { fsPath: repoA, scheme: 'file' } },
+      { name: 'repo-b', uri: { fsPath: repoB, scheme: 'file' } }
+    ];
+    callbacks.folders();
+    const reselectInit = await openPanel();
+    const reselectA = await sendCollab(reselectInit.viewId, 'collab.selectRoot', { rootId: rootAOption.id });
+    assert.equal(reselectA.ok, true);
+    assert.deepEqual(reselectA.data.groups.map((/** @type {any} */ g) => g.name), ['RepoAGroup']);
+
+    configuredDataDir = dataRoot2;
+    callbacks.config({ affectsConfiguration: (/** @type {string} */ key) => key === 'extensor' || key === 'extensor.antigravityDataDir' });
+    const data2Init = await openPanel();
+    assert.equal(data2Init.context.status, 'ready');
+    const data2Snap = await sendCollab(data2Init.viewId, 'collab.snapshot');
+    assert.equal(data2Snap.ok, true);
+    assert.deepEqual(data2Snap.data.groups, []);
+    const data2Create = await sendCollab(data2Init.viewId, 'collab.createGroup', { name: 'Data2Only' });
+    assert.equal(data2Create.ok, true);
+
+    // Switching to a relative data dir must fail safely without writing to cwd or reading dataRoot2
+    configuredDataDir = 'relative/bad-data-root';
+    callbacks.config({ affectsConfiguration: (/** @type {string} */ key) => key === 'extensor' || key === 'extensor.antigravityDataDir' });
+    const badDataInit = await openPanel();
+    assert.equal(badDataInit.context.status, 'ready');
+    const badDataSnap = await sendCollab(badDataInit.viewId, 'collab.snapshot');
+    assert.equal(badDataSnap.ok, true);
+    assert.equal(badDataSnap.data.context.status, 'unavailable');
+    assert.equal(badDataSnap.data.context.error?.code, 'STORAGE_UNAVAILABLE');
+    const badDataCreate = await sendCollab(badDataInit.viewId, 'collab.createGroup', { name: 'ShouldNotWrite' });
+    assert.equal(badDataCreate.ok, false);
+  } finally {
+    await providerRef?.collab?.dispose?.();
+    providerRef?.scanWorker?.dispose?.();
+    providerRef?.dispose?.();
+    await rm(base, { recursive: true, force: true });
+  }
+});

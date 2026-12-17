@@ -28,3 +28,19 @@ export function resolveProjectIdentity(
     .digest('hex');
   return { ok: true, projectId };
 }
+
+export function computeWorkspaceRootId(
+  scheme: string,
+  rootPath: string,
+  platform: WorkspacePlatform = process.platform === 'win32' ? 'win32' : 'posix'
+): string {
+  const normalizedScheme = scheme.trim().toLowerCase() || 'file';
+  const normalizedPath = normalizedScheme === 'file'
+    ? normalizeWorkspacePath(rootPath, platform)
+    : rootPath.trim();
+  const key = normalizedPath || rootPath;
+  return `root-${createHash('sha256')
+    .update(JSON.stringify(['extensor-root-v1', normalizedScheme, key]))
+    .digest('hex')
+    .slice(0, 24)}`;
+}

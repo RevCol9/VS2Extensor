@@ -91,20 +91,36 @@ export class CollaborationHostController {
     this.clearViewRequests();
   }
 
+  private detachProject(): void {
+    this.activeProject = undefined;
+    this.lastBoundProject = undefined;
+    this.clearViewRequests();
+    void this.deps.workerClient.close();
+  }
+
   invalidateEnvironment(): CollabProjectContext {
     this.bindingVersion += 1;
     this.clearViewRequests();
     const state = this.deps.getWorkspaceState();
     const validRoots = localRoots(state.roots);
-    if (this.selectedRootId && !validRoots.some(root => root.id === this.selectedRootId)) {
+    if (this.selectedRootId && validRoots.filter(root => root.id === this.selectedRootId).length !== 1) {
       this.selectedRootId = undefined;
       void this.deps.setPersistedRootId?.(undefined);
     }
-    if (!state.trusted || validRoots.length === 0 ||
-      (this.activeProject && !validRoots.some(root => root.id === this.activeProject?.rootId))) {
-      this.activeProject = undefined;
-      this.lastBoundProject = undefined;
-      void this.deps.workerClient.close();
+    const chosen = state.trusted ? this.pickRoot(validRoots) : undefined;
+    const dataRoot = this.deps.getDataRoot();
+    const boundRootId = this.activeProject?.rootId ?? this.lastBoundProject?.rootId;
+    const boundDataRoot = this.activeProject?.dataRoot ?? this.lastBoundProject?.dataRoot;
+    const boundFsPath = this.activeProject?.rootFsPath;
+    const bindingStillValid = Boolean(
+      state.trusted &&
+      chosen &&
+      boundRootId === chosen.id &&
+      boundDataRoot === dataRoot &&
+      (boundFsPath === undefined || boundFsPath === chosen.fsPath)
+    );
+    if (!bindingStillValid && (this.activeProject || this.lastBoundProject)) {
+      this.detachProject();
     }
     return this.describeContextSync();
   }
@@ -256,23 +272,31 @@ export class CollaborationHostController {
       });
     }
     const roots = localRoots(state.roots);
-    const chosen = roots.find(root => root.id === request.payload.rootId);
+    const matches = roots.filter(root => root.id === request.payload.rootId);
+    const chosen = matches.length === 1 ? matches[0] : undefined;
     if (!chosen) {
       return failureResponse(request.requestId, request.viewId, 0, {
         code: 'INVALID_INPUT',
         message: 'Selected workspace root is not available.'
       });
     }
+    let nextVersion = versionAtStart;
     if (this.selectedRootId !== chosen.id) {
       this.bindingVersion += 1;
+      nextVersion = this.bindingVersion;
       this.selectedRootId = chosen.id;
       this.clearViewRequests();
       this.activeProject = undefined;
       this.lastBoundProject = undefined;
       await this.deps.setPersistedRootId?.(chosen.id);
       await this.deps.workerClient.close();
+      if (!this.isStillCurrent(request.viewId, nextVersion)) {
+        return failureResponse(request.requestId, request.viewId, 0, {
+          code: 'INVALID_VIEW',
+          message: 'Workspace changed during root selection.'
+        });
+      }
     }
-    const nextVersion = this.bindingVersion;
     const resolved = await this.ensureProject(nextVersion);
     if (!this.isStillCurrent(request.viewId, nextVersion)) {
       return failureResponse(request.requestId, request.viewId, 0, {
@@ -295,18 +319,18 @@ export class CollaborationHostController {
     const roots = localRoots(state.roots);
     const options = roots.map(root => ({ id: root.id, label: root.label }));
     if (!state.trusted) {
-      this.activeProject = undefined;
+      if (this.activeProject || this.lastBoundProject) this.detachProject();
       const error: CollabError = { code: 'UNTRUSTED', message: 'Workspace is not trusted. Collaboration is paused.' };
       return { ok: false, context: { status: 'untrusted', roots: options, error }, error };
     }
     if (roots.length === 0) {
-      this.activeProject = undefined;
+      if (this.activeProject || this.lastBoundProject) this.detachProject();
       const error: CollabError = { code: 'NO_PROJECT', message: 'Open a local workspace folder to use collaboration.' };
       return { ok: false, context: { status: 'no_project', roots: [], error }, error };
     }
     const chosen = this.pickRoot(roots);
     if (!chosen) {
-      this.activeProject = undefined;
+      if (this.activeProject || this.lastBoundProject) this.detachProject();
       const error: CollabError = { code: 'ROOT_SELECTION_REQUIRED', message: 'Select a workspace root for collaboration.' };
       return { ok: false, context: { status: 'select_root', roots: options, error }, error };
     }
@@ -346,6 +370,7 @@ export class CollaborationHostController {
       this.activeProject.projectId === identity.projectId &&
       this.activeProject.dataRoot === dataRoot &&
       this.activeProject.rootId === chosen.id &&
+      this.activeProject.rootFsPath === chosen.fsPath &&
       this.activeProject.connection.isActive()) {
       return { ok: true, active: this.activeProject, roots: options };
     }
@@ -356,10 +381,10 @@ export class CollaborationHostController {
 
     const opened = await this.deps.workerClient.open(dataRoot, identity.projectId);
     if (!opened.ok) {
-      this.activeProject = undefined;
       if (!sameProject) {
-        this.lastBoundProject = undefined;
-        this.clearViewRequests();
+        this.detachProject();
+      } else {
+        this.activeProject = undefined;
       }
       const error = sanitizeStorageError(opened);
       return {
@@ -382,6 +407,7 @@ export class CollaborationHostController {
     this.activeProject = {
       rootId: chosen.id,
       rootLabel: chosen.label,
+      rootFsPath: chosen.fsPath,
       dataRoot,
       projectId: identity.projectId,
       connection: opened.data
@@ -391,7 +417,9 @@ export class CollaborationHostController {
 
   private pickRoot(roots: readonly HostWorkspaceRoot[]): HostWorkspaceRoot | undefined {
     if (roots.length === 1) return roots[0];
-    return this.selectedRootId ? roots.find(root => root.id === this.selectedRootId) : undefined;
+    if (!this.selectedRootId) return undefined;
+    const matches = roots.filter(root => root.id === this.selectedRootId);
+    return matches.length === 1 ? matches[0] : undefined;
   }
 
   private isStillCurrent(viewId: string, versionAtStart: number): boolean {

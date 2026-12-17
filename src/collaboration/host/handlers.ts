@@ -33,6 +33,7 @@ const DEFAULT_PAGE_LIMIT = 30;
 export interface ActiveProjectBinding {
   readonly rootId: string;
   readonly rootLabel: string;
+  readonly rootFsPath: string;
   readonly dataRoot: string;
   readonly projectId: string;
   readonly connection: ProjectConnection;

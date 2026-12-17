@@ -1,12 +1,13 @@
 import * as vscode from 'vscode';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { basename, join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import {
   resolveCliDataDirectory,
   resolveClaudeDataDirectory,
   resolveCodexDataDirectory,
   resolveDataDirectory
 } from './provider';
+import { computeWorkspaceRootId } from './collaboration/domain/identity';
 import { CollaborationHostController } from './collaboration/host/controller';
 import { isCollabMessage } from './collaboration/host/protocol';
 import { CollaborationWorkerClient } from './collaboration/storage/worker-client';
@@ -61,7 +62,11 @@ class UsageViewProvider implements vscode.Disposable {
     this.collab = new CollaborationHostController({
       workerClient: collabWorker,
       getWorkspaceState: () => this.readWorkspaceState(),
-      getDataRoot: () => resolveDataDirectory(this.config().get<string>('antigravityDataDir', '')),
+      getDataRoot: () => {
+        const configured = this.config().get<string>('antigravityDataDir', '').trim();
+        if (configured && !isAbsolute(configured)) return configured;
+        return resolveDataDirectory(configured);
+      },
       writeClipboard: async text => {
         if (!vscode.env?.clipboard?.writeText) {
           throw new Error('Clipboard unavailable.');
@@ -168,13 +173,17 @@ class UsageViewProvider implements vscode.Disposable {
     const remoteName = typeof vscode.env?.remoteName === 'string' && vscode.env.remoteName
       ? `remote:${vscode.env.remoteName}`
       : 'local';
+    const platform = process.platform === 'win32' ? 'win32' : 'posix';
     const folders = vscode.workspace.workspaceFolders ?? [];
-    const roots = folders.map((folder, index) => ({
-      id: `root-${index}`,
-      label: folder.name || basename(folder.uri.fsPath) || `Root ${index + 1}`,
-      fsPath: folder.uri.fsPath,
-      scheme: folder.uri.scheme || 'file'
-    }));
+    const roots = folders.map((folder, index) => {
+      const scheme = folder.uri.scheme || 'file';
+      return {
+        id: computeWorkspaceRootId(scheme, folder.uri.fsPath, platform),
+        label: folder.name || basename(folder.uri.fsPath) || `Root ${index + 1}`,
+        fsPath: folder.uri.fsPath,
+        scheme
+      };
+    });
     return {
       trusted,
       environmentId: `${remoteName}:${process.platform}`,
