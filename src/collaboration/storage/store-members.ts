@@ -1,6 +1,6 @@
 import { validateGroupSwitch } from '../domain/membership';
 import type { ReceiveMode } from '../domain/types';
-import { resultRef } from './command';
+import { commandTime, resultRef, type CommandTime } from './command';
 import {
   changed,
   integer,
@@ -89,15 +89,15 @@ export interface MembershipCommandInput extends CommandInput {
 export interface JoinGroupInput extends MembershipCommandInput {
   sessionId: string;
   topics: readonly string[];
-  joinedAtMs: number;
+  joinedAtMs: CommandTime;
 }
 
 export interface SwitchGroupInput extends MembershipCommandInput {
   targetGroupId: string;
   newMembershipId: string;
   topics: readonly string[];
-  leftAtMs: number;
-  joinedAtMs: number;
+  leftAtMs: CommandTime;
+  joinedAtMs: CommandTime;
 }
 
 export type SetSubscriptionsInput = CommandInput & SubscriptionUpdate;
@@ -373,7 +373,8 @@ export function joinGroup(ctx: StoreContext, input: JoinGroupInput): StorageResu
       joinedAtMs: input.joinedAtMs
     },
     () => {
-      if (!isOpaqueId(input.sessionId) || !isTimestamp(input.joinedAtMs)) {
+      const joinedAtMs = commandTime(input.joinedAtMs);
+      if (!isOpaqueId(input.sessionId) || !isTimestamp(joinedAtMs)) {
         return invalidInput('Invalid membership data.');
       }
       if (!ctx.exists('groups', input.groupId)) return notFound('Group not found.');
@@ -392,7 +393,7 @@ export function joinGroup(ctx: StoreContext, input: JoinGroupInput): StorageResu
       ctx.database.prepare(`
         INSERT INTO memberships (group_id, id, session_id, joined_ms)
         VALUES (?, ?, ?, ?)
-      `).run(input.groupId, input.membershipId, input.sessionId, input.joinedAtMs);
+      `).run(input.groupId, input.membershipId, input.sessionId, joinedAtMs);
       ctx.insertSubscriptions(input.groupId, input.membershipId, topics);
       return changed(resultRef([input.groupId, input.membershipId]));
     }
@@ -424,10 +425,13 @@ export function switchGroup(ctx: StoreContext, input: SwitchGroupInput): Storage
         WHERE group_id = ? AND id = ? AND left_ms IS NULL
       `).get(input.groupId, input.membershipId);
       if (!current) return notFound('Active membership not found.');
+      const leftAtMs = commandTime(input.leftAtMs);
+      const joinedAtMs = input.joinedAtMs === 'now' && input.leftAtMs === 'now'
+        ? leftAtMs : commandTime(input.joinedAtMs);
       const error = validateGroupSwitch({
         groupId: input.groupId,
         joinedAtMs: integer(current.joined_ms)
-      }, input);
+      }, { targetGroupId: input.targetGroupId, leftAtMs, joinedAtMs });
       if (error === 'SAME_GROUP') return invalidState('Session is already in this group.');
       if (error === 'INVALID_TIME') return invalidInput('Invalid group switch times.');
       if (ctx.database.prepare(
@@ -439,14 +443,14 @@ export function switchGroup(ctx: StoreContext, input: SwitchGroupInput): Storage
       ctx.database.prepare(`
         UPDATE memberships SET left_ms = ?
         WHERE group_id = ? AND id = ? AND left_ms IS NULL
-      `).run(input.leftAtMs, input.groupId, input.membershipId);
+      `).run(leftAtMs, input.groupId, input.membershipId);
       ctx.database.prepare(
         'DELETE FROM subscriptions WHERE group_id = ? AND member_id = ?'
       ).run(input.groupId, input.membershipId);
       ctx.database.prepare(`
         INSERT INTO memberships (group_id, id, session_id, joined_ms)
         VALUES (?, ?, ?, ?)
-      `).run(input.targetGroupId, input.newMembershipId, text(current.session_id), input.joinedAtMs);
+      `).run(input.targetGroupId, input.newMembershipId, text(current.session_id), joinedAtMs);
       ctx.insertSubscriptions(input.targetGroupId, input.newMembershipId, topics);
       return changed(resultRef([input.targetGroupId, input.newMembershipId]));
     }
@@ -455,26 +459,27 @@ export function switchGroup(ctx: StoreContext, input: SwitchGroupInput): Storage
 
 export function leaveGroup(
   ctx: StoreContext,
-  input: MembershipCommandInput & { leftAtMs: number }
+  input: MembershipCommandInput & { leftAtMs: CommandTime }
 ): StorageResult<string> {
   return ctx.executeCommand(
     input,
     'leaveGroup',
     { groupId: input.groupId, membershipId: input.membershipId, leftAtMs: input.leftAtMs },
     () => {
-      if (!isTimestamp(input.leftAtMs)) return invalidInput('Invalid leave time.');
+      const leftAtMs = commandTime(input.leftAtMs);
+      if (!isTimestamp(leftAtMs)) return invalidInput('Invalid leave time.');
       const current = ctx.database.prepare(`
         SELECT joined_ms FROM memberships
         WHERE group_id = ? AND id = ? AND left_ms IS NULL
       `).get(input.groupId, input.membershipId);
       if (!current) return notFound('Active membership not found.');
-      if (input.leftAtMs < integer(current.joined_ms)) {
+      if (leftAtMs < integer(current.joined_ms)) {
         return invalidInput('Leave time precedes join time.');
       }
       ctx.database.prepare(`
         UPDATE memberships SET left_ms = ?
         WHERE group_id = ? AND id = ? AND left_ms IS NULL
-      `).run(input.leftAtMs, input.groupId, input.membershipId);
+      `).run(leftAtMs, input.groupId, input.membershipId);
       ctx.database.prepare(
         'DELETE FROM subscriptions WHERE group_id = ? AND member_id = ?'
       ).run(input.groupId, input.membershipId);

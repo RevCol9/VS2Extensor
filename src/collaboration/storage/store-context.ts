@@ -1,5 +1,5 @@
 import { ageOpenBlockers, MAX_OPEN_BLOCKERS } from '../context';
-import { resultRef } from './command';
+import { commandTime, resultRef, type CommandTime } from './command';
 import {
   changed,
   integer,
@@ -32,13 +32,13 @@ export interface RecordCompactionEventInput extends CommandInput {
   correlationKey?: string;
   source: string;
   outcome: CompactionOutcome;
-  occurredAtMs: number;
+  occurredAtMs: CommandTime;
 }
 
 export interface SaveSessionBlockersInput extends CommandInput {
   sessionId: string;
   blockers: readonly StoredOpenBlocker[];
-  savedAtMs: number;
+  savedAtMs: CommandTime;
 }
 
 export interface RecordRestoreResultInput extends CommandInput {
@@ -49,7 +49,7 @@ export interface RecordRestoreResultInput extends CommandInput {
   status: RestoreRecordStatus;
   byteLength: number;
   omittedCount: number;
-  timestampMs: number;
+  timestampMs: CommandTime;
 }
 
 function parseBlockers(raw: unknown): StoredOpenBlocker[] {
@@ -167,11 +167,12 @@ export function recordCompactionEvent(
   ctx: StoreContext,
   input: RecordCompactionEventInput
 ): StorageResult<string> {
+  const occurredAtMs = commandTime(input.occurredAtMs);
   const eventId = normalizeLabel(input.eventId, 128);
   const correlationKey = input.correlationKey ? normalizeLabel(input.correlationKey, 128) : undefined;
   const source = normalizeLabel(input.source, 64);
   if (!isOpaqueId(input.sessionId) || !eventId || !source ||
-    !isCompactionOutcome(input.outcome) || !isTimestamp(input.occurredAtMs)) {
+    !isCompactionOutcome(input.outcome) || !isTimestamp(occurredAtMs)) {
     return invalidInput('Invalid compaction event input.');
   }
   const canonicalKey = correlationKey ? `corr:${correlationKey}` : `evt:${eventId}`;
@@ -228,7 +229,7 @@ export function recordCompactionEvent(
       ctx.database.prepare(`
         INSERT INTO compaction_events (session_id, event_key, source, outcome, resulting_epoch, occurred_ms)
         VALUES (?, ?, ?, ?, ?, ?)
-      `).run(input.sessionId, canonicalKey, source, input.outcome, nextEpoch, input.occurredAtMs);
+      `).run(input.sessionId, canonicalKey, source, input.outcome, nextEpoch, occurredAtMs);
 
       const ref = resultRef([input.sessionId, nextEpoch, input.outcome]);
       return isCompleted ? changed(ref) : unchanged(ref);
@@ -243,7 +244,8 @@ export function saveSessionBlockers(
   ctx: StoreContext,
   input: SaveSessionBlockersInput
 ): StorageResult<string> {
-  if (!isOpaqueId(input.sessionId) || !isTimestamp(input.savedAtMs)) {
+  const savedAtMs = commandTime(input.savedAtMs);
+  if (!isOpaqueId(input.sessionId) || !isTimestamp(savedAtMs)) {
     return invalidInput('Invalid blocker save input.');
   }
   return ctx.executeCommand(
@@ -266,7 +268,7 @@ export function saveSessionBlockers(
         ON CONFLICT(session_id) DO UPDATE SET
           open_blockers_json = excluded.open_blockers_json,
           last_saved_ms = excluded.last_saved_ms
-      `).run(input.sessionId, currentEpoch, needsRestore, JSON.stringify(normalized), input.savedAtMs);
+      `).run(input.sessionId, currentEpoch, needsRestore, JSON.stringify(normalized), savedAtMs);
       return changed(resultRef([input.sessionId, currentEpoch, normalized.length]));
     }
   );
@@ -280,13 +282,14 @@ export function recordRestoreResult(
   ctx: StoreContext,
   input: RecordRestoreResultInput
 ): StorageResult<string> {
+  const timestampMs = commandTime(input.timestampMs);
   if (!isOpaqueId(input.id) || !isOpaqueId(input.sessionId) ||
     !Number.isSafeInteger(input.epoch) || input.epoch < 0 ||
     typeof input.planDigest !== 'string' || input.planDigest.length < 16 || input.planDigest.length > 128 ||
     !isRestoreStatus(input.status) ||
     !Number.isSafeInteger(input.byteLength) || input.byteLength < 0 ||
     !Number.isSafeInteger(input.omittedCount) || input.omittedCount < 0 ||
-    !isTimestamp(input.timestampMs)) {
+    !isTimestamp(timestampMs)) {
     return invalidInput('Invalid restore record input.');
   }
   return ctx.executeCommand(
@@ -322,8 +325,8 @@ export function recordRestoreResult(
         input.status,
         input.byteLength,
         input.omittedCount,
-        input.timestampMs,
-        input.status === 'confirmed' ? input.timestampMs : null
+        timestampMs,
+        input.status === 'confirmed' ? timestampMs : null
       );
 
       // M05-06.2: Only clear needs_restore when confirming the CURRENT epoch!

@@ -10,6 +10,7 @@ import {
   type ActiveProjectBinding
 } from './handlers';
 import { PreviewStore } from './previews';
+import { ClipboardRequests } from './requests';
 import { decodeCollabRequest } from './protocol';
 import { RestorePreviewStore } from './restore-previews';
 import type {
@@ -53,8 +54,7 @@ type ResolvedTarget =
 
 export class CollaborationHostController {
   private readonly resolveRealPath: (path: string) => Promise<string>;
-  private readonly now: () => number;
-  private readonly newId: () => string;
+  private readonly clipboard: ClipboardRequests;
   private readonly previews: PreviewStore;
   private readonly restorePreviews: RestorePreviewStore;
   private activeViewId: string | undefined;
@@ -64,31 +64,35 @@ export class CollaborationHostController {
 
   constructor(private readonly deps: CollaborationHostDependencies) {
     this.resolveRealPath = deps.resolveRealPath ?? (path => realpath(path));
-    this.now = deps.now ?? (() => Date.now());
-    this.newId = deps.newId ?? (() => randomUUID());
-    this.previews = new PreviewStore(this.now, this.newId, deps.writeClipboard);
-    this.restorePreviews = new RestorePreviewStore(this.now, this.newId, deps.writeClipboard);
+    const now = deps.now ?? Date.now;
+    const newId = deps.newId ?? randomUUID;
+    this.clipboard = new ClipboardRequests(now);
+    this.previews = new PreviewStore(now, newId, deps.writeClipboard);
+    this.restorePreviews = new RestorePreviewStore(now, newId, deps.writeClipboard);
     this.selectedRootId = deps.getPersistedRootId?.();
+  }
+
+  private clearViewRequests(): void {
+    this.previews.clear();
+    this.restorePreviews.clear();
+    this.clipboard.clear();
   }
 
   bindView(viewId: string): CollabProjectContext {
     this.activeViewId = viewId;
-    this.previews.clear();
-    this.restorePreviews.clear();
+    this.clearViewRequests();
     return this.describeContextSync();
   }
 
   unbindView(viewId: string): void {
     if (this.activeViewId !== viewId) return;
     this.activeViewId = undefined;
-    this.previews.clear();
-    this.restorePreviews.clear();
+    this.clearViewRequests();
   }
 
   invalidateEnvironment(): CollabProjectContext {
     this.bindingVersion += 1;
-    this.previews.clear();
-    this.restorePreviews.clear();
+    this.clearViewRequests();
     const state = this.deps.getWorkspaceState();
     const validRoots = localRoots(state.roots);
     if (this.selectedRootId && !validRoots.some(root => root.id === this.selectedRootId)) {
@@ -107,8 +111,7 @@ export class CollaborationHostController {
     this.bindingVersion += 1;
     this.activeViewId = undefined;
     this.activeProject = undefined;
-    this.previews.clear();
-    this.restorePreviews.clear();
+    this.clearViewRequests();
     await this.deps.workerClient.dispose();
   }
 
@@ -188,8 +191,7 @@ export class CollaborationHostController {
       roots: resolved.roots,
       previews: this.previews,
       restorePreviews: this.restorePreviews,
-      now: this.now,
-      newId: this.newId
+      clipboard: this.clipboard
     });
     if (!this.isStillCurrent(request.viewId, versionAtStart)) {
       return failureResponse(request.requestId, request.viewId, 0, {
@@ -222,8 +224,7 @@ export class CollaborationHostController {
     if (this.selectedRootId !== chosen.id) {
       this.bindingVersion += 1;
       this.selectedRootId = chosen.id;
-      this.previews.clear();
-      this.restorePreviews.clear();
+      this.clearViewRequests();
       this.activeProject = undefined;
       await this.deps.setPersistedRootId?.(chosen.id);
       await this.deps.workerClient.close();
@@ -323,6 +324,7 @@ export class CollaborationHostController {
       };
     }
 
+    this.clearViewRequests();
     this.activeProject = {
       rootId: chosen.id,
       rootLabel: chosen.label,

@@ -1,6 +1,6 @@
 import { validateRevisionIntent } from '../domain/revisions';
 import type { Risk } from '../domain/types';
-import { resultRef } from './command';
+import { commandTime, resultRef, type CommandTime } from './command';
 import {
   changed,
   inboxState,
@@ -54,7 +54,7 @@ export interface PublishRevisionInput extends CommandInput {
   body: string;
   risk: Risk;
   status: 'active' | 'review';
-  publishedAtMs: number;
+  publishedAtMs: CommandTime;
 }
 
 export interface RevisionCommandInput extends CommandInput {
@@ -64,18 +64,19 @@ export interface RevisionCommandInput extends CommandInput {
 
 export interface ConfirmReceiptsInput extends MembershipCommandInput {
   seqs: readonly number[];
-  receivedAtMs: number;
+  receivedAtMs: CommandTime;
 }
 
 export function publishRevision(
   ctx: StoreContext,
   input: PublishRevisionInput
 ): StorageResult<string> {
+  const publishedAtMs = commandTime(input.publishedAtMs);
   const subject = normalizeLabel(input.subject, limits.subject);
   const title = normalizeLabel(input.title, limits.title);
   const { topic, body } = input;
   if (!subject || !title || !isTopic(topic) || !isText(body, limits.body) || !body.trim() ||
-    !isTimestamp(input.publishedAtMs) || !isRisk(input.risk) ||
+    !isTimestamp(publishedAtMs) || !isRisk(input.risk) ||
     (input.sourceMemberId !== undefined && !isOpaqueId(input.sourceMemberId)) ||
     (input.baseSeq !== undefined && !isSequence(input.baseSeq)) ||
     (input.status !== 'active' && input.status !== 'review')) {
@@ -145,7 +146,7 @@ export function publishRevision(
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         input.groupId, nextSeq, subject, input.baseSeq ?? null, input.sourceMemberId ?? null,
-        topic, title, body, input.risk === 'critical' ? 1 : 0, input.status, input.publishedAtMs
+        topic, title, body, input.risk === 'critical' ? 1 : 0, input.status, publishedAtMs
       );
       return changed(resultRef([input.groupId, nextSeq]));
     }
@@ -198,8 +199,9 @@ export function confirmReceipts(
   ctx: StoreContext,
   input: ConfirmReceiptsInput
 ): StorageResult<string> {
+  const receivedAtMs = commandTime(input.receivedAtMs);
   const seqs = normalizeSequences(input.seqs);
-  if (!seqs || !isTimestamp(input.receivedAtMs)) return invalidInput('Invalid receipt batch.');
+  if (!seqs || !isTimestamp(receivedAtMs)) return invalidInput('Invalid receipt batch.');
   return ctx.executeCommand(
     input,
     'confirmReceipts',
@@ -226,7 +228,7 @@ export function confirmReceipts(
         SELECT group_id, ?, seq, ? FROM revisions
         WHERE group_id = ? AND seq IN (${slots})
         ON CONFLICT(group_id, member_id, seq) DO NOTHING
-      `).run(input.membershipId, input.receivedAtMs, input.groupId, ...seqs);
+      `).run(input.membershipId, receivedAtMs, input.groupId, ...seqs);
       const ref = resultRef([input.groupId, input.membershipId, seqs]);
       return Number(insert.changes) > 0 ? changed(ref) : unchanged(ref);
     }

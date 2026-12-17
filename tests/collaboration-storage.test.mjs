@@ -256,6 +256,23 @@ test('a subscription insert failure rolls back the profile, previous topics and 
   assert.deepEqual(store.getSessionDetail(command.id), after);
 });
 
+test('explicit command time remains part of the hash and generated time is persisted once', t => {
+  const { store, db } = memoryStore(t);
+  const first = assertResult(store.publishRevision(revision));
+  assert.equal(assertResult(store.publishRevision(revision)).replayed, true);
+  const mismatch = store.publishRevision({ ...revision, publishedAtMs: 99 });
+  assert.ok(!mismatch.ok && mismatch.code === 'IDEMPOTENCY_MISMATCH');
+  const request = { ...revision, requestId: 'auto-time', subject: 'api.two', publishedAtMs: /** @type {const} */ ('now') };
+  const clock = t.mock.method(Date, 'now', () => 123);
+  const second = assertResult(store.publishRevision(request));
+  clock.mock.mockImplementation(() => 456);
+  const replay = assertResult(store.publishRevision(request));
+  assert.equal(second.stateRevision, first.stateRevision + 1);
+  assert.equal(replay.stateRevision, second.stateRevision);
+  assert.equal(replay.replayed, true);
+  assert.equal(db.prepare('SELECT published_ms FROM revisions WHERE seq = 2').get()?.published_ms, 123);
+});
+
 test('legacy split saves require a fresh request instead of overwriting later edits', t => {
   const { store } = memoryStore(t);
   const id = 'session-a';

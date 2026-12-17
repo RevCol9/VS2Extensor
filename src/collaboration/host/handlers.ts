@@ -19,6 +19,7 @@ import {
   successResponse
 } from './errors';
 import type { PreviewStore } from './previews';
+import { resourceId, type ClipboardRequests } from './requests';
 import type { RestorePreviewStore } from './restore-previews';
 import type {
   CollabRequest,
@@ -42,8 +43,7 @@ export interface CommandRuntime {
   readonly roots: WorkspaceRootOption[];
   readonly previews: PreviewStore;
   readonly restorePreviews: RestorePreviewStore;
-  readonly now: () => number;
-  readonly newId: () => string;
+  readonly clipboard: ClipboardRequests;
 }
 
 export async function buildSnapshot(
@@ -129,7 +129,7 @@ export async function dispatchCollabCommand(
   request: Exclude<CollabRequest, { type: 'collab.selectRoot' }>,
   runtime: CommandRuntime
 ): Promise<CollabResponseMessage> {
-  const { active, roots, previews, restorePreviews, now, newId } = runtime;
+  const { active, roots, previews, restorePreviews } = runtime;
   const clearAllPreviews = (): void => {
     previews.clear();
     restorePreviews.clear();
@@ -201,7 +201,7 @@ export async function dispatchCollabCommand(
     }
 
     case 'collab.createGroup': {
-      const id = `grp-${newId()}`;
+      const id = resourceId('grp', active.projectId, request);
       const result = await connection.mutate('createGroup', {
         id, name: request.payload.name, ...expected
       }, request.requestId) as WorkerQueryResult<string>;
@@ -238,7 +238,7 @@ export async function dispatchCollabCommand(
     }
 
     case 'collab.createSession': {
-      const id = `ses-${newId()}`;
+      const id = resourceId('ses', active.projectId, request);
       const result = await connection.mutate('createSession', {
         id,
         agent: request.payload.agent,
@@ -266,13 +266,13 @@ export async function dispatchCollabCommand(
     }
 
     case 'collab.join': {
-      const membershipId = `mem-${newId()}`;
+      const membershipId = resourceId('mem', active.projectId, request);
       const result = await connection.mutate('joinGroup', {
         groupId: request.payload.groupId,
         membershipId,
         sessionId: request.payload.sessionId,
         topics: request.payload.topics,
-        joinedAtMs: now(),
+        joinedAtMs: 'now',
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
@@ -284,16 +284,15 @@ export async function dispatchCollabCommand(
     }
 
     case 'collab.switchGroup': {
-      const newMembershipId = `mem-${newId()}`;
-      const timestamp = now();
+      const newMembershipId = resourceId('mem', active.projectId, request);
       const result = await connection.mutate('switchGroup', {
         groupId: request.payload.groupId,
         membershipId: request.payload.membershipId,
         targetGroupId: request.payload.targetGroupId,
         newMembershipId,
         topics: request.payload.topics,
-        leftAtMs: timestamp,
-        joinedAtMs: timestamp,
+        leftAtMs: 'now',
+        joinedAtMs: 'now',
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
@@ -308,7 +307,7 @@ export async function dispatchCollabCommand(
       const result = await connection.mutate('leaveGroup', {
         groupId: request.payload.groupId,
         membershipId: request.payload.membershipId,
-        leftAtMs: now(),
+        leftAtMs: 'now',
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
@@ -343,7 +342,7 @@ export async function dispatchCollabCommand(
         body: request.payload.body,
         risk: request.payload.risk,
         status: 'active',
-        publishedAtMs: now(),
+        publishedAtMs: 'now',
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
@@ -375,14 +374,14 @@ export async function dispatchCollabCommand(
       return previews.createPreview(request, active);
 
     case 'collab.copy':
-      return previews.copyPreview(request, active);
+      return runtime.clipboard.run(request, () => previews.copyPreview(request, active));
 
     case 'collab.confirmReceipt': {
       const result = await connection.mutate('confirmReceipts', {
         groupId: request.payload.groupId,
         membershipId: request.payload.membershipId,
         seqs: request.payload.seqs,
-        receivedAtMs: now(),
+        receivedAtMs: 'now',
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
@@ -399,7 +398,7 @@ export async function dispatchCollabCommand(
       const result = await connection.mutate('saveSessionBlockers', {
         sessionId: request.payload.sessionId,
         blockers: request.payload.blockers,
-        savedAtMs: now(),
+        savedAtMs: 'now',
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
@@ -416,7 +415,7 @@ export async function dispatchCollabCommand(
         ...(request.payload.correlationKey === undefined ? {} : { correlationKey: request.payload.correlationKey }),
         source: request.payload.source,
         outcome: request.payload.outcome,
-        occurredAtMs: now(),
+        occurredAtMs: 'now',
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
@@ -433,18 +432,18 @@ export async function dispatchCollabCommand(
       return restorePreviews.createRestorePreview(request, active);
 
     case 'collab.copyRestore':
-      return restorePreviews.copyRestorePreview(request, active);
+      return runtime.clipboard.run(request, () => restorePreviews.copyRestorePreview(request, active));
 
     case 'collab.confirmRestore': {
       const result = await connection.mutate('recordRestoreResult', {
-        id: `rst-${newId()}`,
+        id: resourceId('rst', active.projectId, request),
         sessionId: request.payload.sessionId,
         epoch: request.payload.epoch,
         planDigest: request.payload.planDigest,
         status: 'confirmed',
         byteLength: request.payload.byteLength,
         omittedCount: request.payload.omittedCount,
-        timestampMs: now(),
+        timestampMs: 'now',
         ...expected
       }, request.requestId) as WorkerQueryResult<string>;
       if (!result.ok) return mapFailure(request, result);
@@ -460,6 +459,6 @@ export async function dispatchCollabCommand(
       return restorePreviews.createHandoffPreview(request, active);
 
     case 'collab.executeHandoff':
-      return restorePreviews.executeHandoff(request, active);
+      return runtime.clipboard.run(request, () => restorePreviews.executeHandoff(request, active));
   }
 }

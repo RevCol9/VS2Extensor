@@ -215,8 +215,8 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
 
       const submit = element('button', 'primary-button full', page.groupId ? '创建并加入协作组' : '创建独立会话');
       submit.type = 'submit';
-      let createReqId = nextRequestId('ses');
-      let joinReqId = nextRequestId('join');
+      page.createReqId ??= nextRequestId('ses');
+      page.joinReqId ??= nextRequestId('join');
 
       form.addEventListener('submit', async event => {
         event.preventDefault();
@@ -226,10 +226,10 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           name: nameInput.value,
           role: roleInput.value,
           mode: modeSel.value
-        }, { requestId: createReqId });
+        }, { requestId: page.createReqId });
         if (!created.ok) {
           submit.disabled = false;
-          if (created.error?.outcome !== 'unknown') createReqId = nextRequestId('ses');
+          if (created.error?.outcome !== 'unknown') page.createReqId = nextRequestId('ses');
           setNotice('error', '创建会话失败', created.error?.message || '');
           return;
         }
@@ -239,18 +239,16 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             sessionId: created.data.sessionId,
             groupId: page.groupId,
             topics: selectedTopics
-          }, { requestId: joinReqId });
+          }, { requestId: page.joinReqId });
           if (!joined.ok) {
             submit.disabled = false;
-            if (joined.error?.outcome !== 'unknown') joinReqId = nextRequestId('join');
+            if (joined.error?.outcome !== 'unknown') page.joinReqId = nextRequestId('join');
             setNotice('warn', '会话已创建但入组失败', joined.error?.message || '');
-            await refreshCollaboration();
+            await refreshCollaboration({ preserveEditing: true });
             return;
           }
         }
         submit.disabled = false;
-        createReqId = nextRequestId('ses');
-        joinReqId = nextRequestId('join');
         state.draftDirty = false;
         state.stack = [];
         setNotice('ok', '已创建会话档案', nameInput.value.trim());

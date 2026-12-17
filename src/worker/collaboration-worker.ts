@@ -1,4 +1,5 @@
 import { parentPort } from 'node:worker_threads';
+import type { CommandTime } from '../collaboration/storage/command';
 import { isNameCursor } from '../collaboration/storage/validation';
 import {
   openCollaborationStore,
@@ -183,6 +184,7 @@ function optional<T>(check: Check<T>): Check<T | undefined> {
 
 const string: Check<string> = value => typeof value === 'string';
 const integer: Check<number> = (value): value is number => Number.isSafeInteger(value);
+const time: Check<CommandTime> = (value): value is CommandTime => value === 'now' || integer(value);
 const namePage = { after: optional(isNameCursor), limit: optional(integer) };
 const page = { groupId: string, beforeSeq: optional(integer), limit: optional(integer) };
 const topics: Check<string[]> = (value): value is string[] =>
@@ -230,18 +232,18 @@ function handleMutation(
       return current.saveProfile(payload);
     case 'joinGroup':
       if (!matches<JoinGroupInput>(payload, {
-        ...member, sessionId: string, topics, joinedAtMs: integer
+        ...member, sessionId: string, topics, joinedAtMs: time
       })) break;
       return current.joinGroup(payload);
     case 'switchGroup':
       if (!matches<SwitchGroupInput>(payload, {
         ...member, targetGroupId: string, newMembershipId: string, topics,
-        leftAtMs: integer, joinedAtMs: integer
+        leftAtMs: time, joinedAtMs: time
       })) break;
       return current.switchGroup(payload);
     case 'leaveGroup':
-      if (!matches<MembershipCommandInput & { leftAtMs: number }>(payload, {
-        ...member, leftAtMs: integer
+      if (!matches<MembershipCommandInput & { leftAtMs: CommandTime }>(payload, {
+        ...member, leftAtMs: time
       })) break;
       return current.leaveGroup(payload);
     case 'setSubscriptions':
@@ -253,7 +255,7 @@ function handleMutation(
         baseSeq: optional(integer), topic: string, title: string, body: string,
         risk: (value): value is 'normal' | 'critical' => value === 'normal' || value === 'critical',
         status: (value): value is 'active' | 'review' => value === 'active' || value === 'review',
-        publishedAtMs: integer
+        publishedAtMs: time
       })) break;
       return current.publishRevision(payload);
     case 'withdrawRevision':
@@ -263,7 +265,7 @@ function handleMutation(
         ? current.withdrawRevision(payload)
         : current.deleteRevisionContent(payload);
     case 'confirmReceipts':
-      if (!matches<ConfirmReceiptsInput>(payload, { ...member, seqs, receivedAtMs: integer })) break;
+      if (!matches<ConfirmReceiptsInput>(payload, { ...member, seqs, receivedAtMs: time })) break;
       return current.confirmReceipts(payload);
     case 'recordCompactionEvent':
       if (!matches<RecordCompactionEventInput>(payload, {
@@ -274,7 +276,7 @@ function handleMutation(
         source: string,
         outcome: (v): v is 'completed' | 'cancelled' | 'unknown' =>
           v === 'completed' || v === 'cancelled' || v === 'unknown',
-        occurredAtMs: integer
+        occurredAtMs: time
       })) break;
       return current.recordCompactionEvent(payload);
     case 'saveSessionBlockers':
@@ -282,7 +284,7 @@ function handleMutation(
         ...base,
         sessionId: string,
         blockers: (v): v is SaveSessionBlockersInput['blockers'] => Array.isArray(v),
-        savedAtMs: integer
+        savedAtMs: time
       })) break;
       return current.saveSessionBlockers(payload);
     case 'recordRestoreResult':
@@ -296,7 +298,7 @@ function handleMutation(
           v === 'generated' || v === 'handed_off' || v === 'confirmed',
         byteLength: integer,
         omittedCount: integer,
-        timestampMs: integer
+        timestampMs: time
       })) break;
       return current.recordRestoreResult(payload);
     default:

@@ -4,6 +4,7 @@ import type { RestoreBundle, SessionDetail } from '../storage/types';
 import type { WorkerQueryResult } from '../storage/worker-protocol';
 import { failureResponse, firstRef, mapFailure, sanitizeStorageError, successResponse } from './errors';
 import type { PreviewContext } from './previews';
+import { resourceId } from './requests';
 import type {
   CollabHandoffPreviewData,
   CollabRequest,
@@ -38,6 +39,7 @@ interface StoredRestorePreview {
 }
 
 interface StoredHandoffPreview {
+  creationRequestId?: string;
   previewId: string;
   viewId: string;
   projectId: string;
@@ -319,6 +321,14 @@ export class RestorePreviewStore {
       });
     }
 
+    // Reject a reused command ID before the irreversible clipboard write.
+    const committed = await ctx.connection.query('hasCommand', { commandId: request.requestId });
+    if (!committed.ok) return mapFailure(request, committed);
+    if (committed.data) {
+      return failureResponse(request.requestId, request.viewId, committed.stateRevision, {
+        code: 'IDEMPOTENCY_MISMATCH', message: '此请求标识已用于其他写入，未修改剪贴板。'
+      });
+    }
     const verify = await ctx.connection.query('getRestoreBundle', {
       sessionId: preview.sessionId
     }) as WorkerQueryResult<RestoreBundle>;
@@ -361,7 +371,7 @@ export class RestorePreviewStore {
 
     // The clipboard write can yield while another view changes this project.
     const recorded = await ctx.connection.mutate('recordRestoreResult', {
-      id: `rst-${this.newId()}`,
+      id: resourceId('rst', ctx.projectId, request),
       expectedStateRevision: verify.stateRevision,
       sessionId: preview.sessionId,
       epoch: preview.epoch,
@@ -369,8 +379,8 @@ export class RestorePreviewStore {
       status: 'handed_off',
       byteLength: preview.byteLength,
       omittedCount: preview.omittedCount,
-      timestampMs: this.now()
-    }, `${request.requestId}:ho`);
+      timestampMs: 'now'
+    }, request.requestId);
     this.restoreEntries.delete(preview.previewId);
     if (!recorded.ok) {
       return failureResponse(request.requestId, request.viewId, 0, {
@@ -570,10 +580,14 @@ export class RestorePreviewStore {
       }
     }
 
+    // A successful create advances the version once, even if its response or clipboard write failed.
+    // Rebuild the original preview, then require SQLite to prove this exact request committed.
+    const retryCreation = preview.targetMode === 'new' && preview.creationRequestId === request.requestId &&
+      sourceVerify.stateRevision === preview.stateRevision + 1;
     const rebuilt = buildContextPlan(buildHandoffPlanInput(
       ctx.projectId,
       sourceVerify.data,
-      sourceVerify.stateRevision,
+      preview.stateRevision,
       {
         sessionId: preview.targetSessionId ?? 'new-session-pending',
         name: targetName,
@@ -593,7 +607,7 @@ export class RestorePreviewStore {
       }
     ));
 
-    if (sourceVerify.stateRevision !== preview.stateRevision ||
+    if ((!retryCreation && sourceVerify.stateRevision !== preview.stateRevision) ||
       sourceVerify.data.detail.membership?.membershipId !== preview.sourceMembershipId ||
       rebuilt.status !== 'ready' ||
       rebuilt.digest !== preview.digest) {
@@ -610,15 +624,23 @@ export class RestorePreviewStore {
 
     if (preview.targetMode === 'new') {
       // M05-07.2: Create an independent target session without inheriting source authorizations, receipts, or usage tags.
-      const newSessionId = `ses-${this.newId()}`;
+      const newSessionId = resourceId('ses', ctx.projectId, request);
+      preview.creationRequestId = request.requestId;
       const created = await ctx.connection.mutate('createSession', {
         id: newSessionId,
+        expectedStateRevision: preview.stateRevision,
         agent: preview.targetAgent,
         name: preview.targetName,
         role: preview.targetRole,
         mode: 'confirm'
       }, request.requestId) as WorkerQueryResult<string>;
       if (!created.ok) return mapFailure(request, created);
+      if ((retryCreation && !created.replayed) || created.stateRevision !== preview.stateRevision + 1) {
+        this.handoffEntries.delete(preview.previewId);
+        return failureResponse(request.requestId, request.viewId, created.stateRevision, {
+          code: 'PREVIEW_STALE', message: '目标会话创建后协作状态已变化，请重新预览。'
+        });
+      }
       finalTargetSessionId = firstRef(created.data) || newSessionId;
       finalStateRevision = created.stateRevision;
       createdNewSession = true;
@@ -629,7 +651,7 @@ export class RestorePreviewStore {
     } catch {
       return failureResponse(request.requestId, request.viewId, finalStateRevision, {
         code: 'COPY_FAILED',
-        message: '无法写入系统剪贴板。'
+        message: createdNewSession ? '目标会话已创建，复制失败。请在此预览中重试复制。' : '无法写入系统剪贴板。'
       });
     }
 

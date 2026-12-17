@@ -104,6 +104,170 @@ async function setupHost(t, options = {}) {
   };
 }
 
+test('host retries reuse the committed identities and timestamps across concurrent calls and restart', async t => {
+  const env = await setupHost(t);
+  const viewId = 'retry-view';
+  env.controller.bindView(viewId);
+  /** @param {string} type @param {Record<string, unknown>} payload @param {string} [requestId] */
+  const message = (type, payload, requestId = type) => ({ protocol: 1, viewId, type, requestId, payload });
+  /** @param {ReturnType<typeof message>} request */
+  async function run(request) {
+    const result = await env.controller.handleRawMessage(request);
+    if (!result?.ok) assert.fail(request.type + ': ' + result?.error.code);
+    return result;
+  }
+  /** @param {ReturnType<typeof message>} request */
+  async function twice(request) {
+    const [first, second] = await Promise.all([run(request), run(request)]);
+    assert.equal(first.stateRevision, second.stateRevision);
+    if (request.type === 'collab.confirmReceipt') {
+      assert.ok(first.data && 'replayed' in first.data && second.data && 'replayed' in second.data);
+      assert.notEqual(first.data.replayed, second.data.replayed);
+    } else {
+      assert.deepEqual(first.data, second.data);
+    }
+    return first;
+  }
+  const group = message('collab.createGroup', { name: 'First' });
+  const created = await twice(group);
+  assert.ok(created.data && 'groupId' in created.data);
+  const groupId = created.data.groupId;
+  const other = await run(message('collab.createGroup', { name: 'Second' }, 'other'));
+  assert.ok(other.data && 'groupId' in other.data);
+  const session = message('collab.createSession', { name: 'Alice', role: 'Dev', agent: 'Codex' });
+  const started = await twice(session);
+  assert.ok(started.data && 'sessionId' in started.data);
+  const sessionId = started.data.sessionId;
+  const join = message('collab.join', { sessionId, groupId, topics: ['api'] });
+  const member = await twice(join);
+  assert.ok(member.data && 'membershipId' in member.data);
+  const membershipId = member.data.membershipId;
+  const publish = message('collab.publish', {
+    groupId, subject: 'api.v1', title: 'Contract', body: 'Version one', topic: 'api', risk: 'normal'
+  });
+  await twice(publish);
+  await twice(message('collab.confirmReceipt', { groupId, membershipId, seqs: [1] }));
+  await twice(message('collab.saveBlockers', { sessionId, blockers: [] }));
+  await twice(message('collab.recordCompaction', { sessionId, eventId: 'event', source: 'manual', outcome: 'completed' }));
+  await twice(message('collab.confirmRestore', {
+    sessionId, epoch: 1, planDigest: 'a'.repeat(64), byteLength: 42, omittedCount: 0
+  }));
+  const switched = await twice(message('collab.switchGroup', {
+    groupId, membershipId, targetGroupId: other.data.groupId, topics: ['model']
+  }));
+  assert.ok(switched.data && 'membershipId' in switched.data);
+  const left = await twice(message('collab.leave', {
+    groupId: other.data.groupId, membershipId: switched.data.membershipId
+  }));
+  for (const changed of [
+    { ...group, payload: { name: 'Altered' } },
+    { ...join, payload: { ...join.payload, topics: ['model'] } },
+    { ...publish, payload: { ...publish.payload, body: 'Altered' } },
+    { ...session, requestId: group.requestId }
+  ]) {
+    const conflict = await env.controller.handleRawMessage(changed);
+    assert.ok(conflict && !conflict.ok && conflict.error.code === 'IDEMPOTENCY_MISMATCH');
+  }
+
+  // Discard the response as if the host died after COMMIT.
+  const lost = message('collab.createSession', { ...session.payload, name: 'Bob' }, 'lost');
+  await run(lost);
+  await env.controller.dispose();
+  const reopened = new CollaborationHostController({
+    workerClient: new CollaborationWorkerClient(WORKER_PATH),
+    getWorkspaceState: () => ({ trusted: true, environmentId: 'local:test',
+      roots: [{ id: 'root-0', label: 'repo-a', fsPath: env.rootA, scheme: 'file' }] }),
+    getDataRoot: () => env.dataRoot, writeClipboard: async () => {}
+  });
+  try {
+    reopened.bindView('fresh');
+    for (const [request, original] of [[group, created], [session, started], [join, member]]) {
+      const replay = await reopened.handleRawMessage({ ...request, viewId: 'fresh' });
+      assert.ok(replay?.ok && 'data' in original);
+      assert.deepEqual(replay.data, original.data);
+      assert.equal(replay.stateRevision, left.stateRevision + 1);
+    }
+    const recovered = await reopened.handleRawMessage({ ...lost, viewId: 'fresh' });
+    assert.ok(recovered?.ok && recovered.data && 'sessionId' in recovered.data);
+    assert.equal(recovered.stateRevision, left.stateRevision + 1);
+  } finally {
+    await reopened.dispose();
+  }
+});
+
+test('handoff retries return one target and never repeat a successful clipboard write', async t => {
+  const env = await setupHost(t);
+  const viewId = 'handoff-view';
+  env.controller.bindView(viewId);
+  const source = await env.send(viewId, 'collab.createSession', { agent: 'Codex', name: 'A', role: 'Dev' });
+  assert.ok(source.ok && source.data && 'sessionId' in source.data);
+  const options = { sourceSessionId: source.data.sessionId, targetMode: 'new', targetAgent: 'Claude Code',
+    targetName: 'B', targetRole: 'Reviewer' };
+  const preview = await env.send(viewId, 'collab.handoffPreview', options);
+  assert.ok(preview.ok && preview.data && 'previewId' in preview.data);
+  const request = { protocol: 1, viewId, type: 'collab.executeHandoff', requestId: 'execute',
+    payload: { previewId: preview.data.previewId } };
+  const execute = () => env.controller.handleRawMessage(request);
+  const [first, second] = await Promise.all([execute(), execute()]);
+  assert.ok(first?.ok);
+  assert.deepEqual(second, first);
+  assert.deepEqual(await execute(), first);
+  assert.equal(first.stateRevision, preview.stateRevision + 1);
+  assert.equal(env.clipboardWrites.length, 1);
+  const mismatch = await env.controller.handleRawMessage({ ...request, payload: { previewId: 'other' } });
+  assert.ok(mismatch && !mismatch.ok && mismatch.error.code === 'IDEMPOTENCY_MISMATCH');
+});
+
+test('clipboard retry after creating a target does not create another session', async t => {
+  const env = await setupHost(t, { clipboardFails: true });
+  const viewId = 'retry-copy';
+  env.controller.bindView(viewId);
+  const source = await env.send(viewId, 'collab.createSession', { agent: 'Codex', name: 'A', role: 'Dev' });
+  assert.ok(source.ok && source.data && 'sessionId' in source.data);
+  const preview = await env.send(viewId, 'collab.handoffPreview', {
+    sourceSessionId: source.data.sessionId, targetMode: 'new', targetAgent: 'Claude Code',
+    targetName: 'B', targetRole: 'Reviewer'
+  });
+  assert.ok(preview.ok && preview.data && 'previewId' in preview.data);
+  const request = { protocol: 1, viewId, type: 'collab.executeHandoff', requestId: 'create-and-copy',
+    payload: { previewId: preview.data.previewId } };
+  const failed = await env.controller.handleRawMessage(request);
+  assert.ok(failed && !failed.ok && failed.error.code === 'COPY_FAILED');
+  assert.equal(failed.stateRevision, preview.stateRevision + 1);
+  env.setClipboardFails(false);
+  const retry = await env.controller.handleRawMessage(request);
+  assert.ok(retry?.ok && retry.data && 'targetSessionId' in retry.data);
+  assert.equal(retry.stateRevision, failed.stateRevision);
+  assert.equal(env.clipboardWrites.length, 1);
+  const snapshot = await env.send(viewId, 'collab.snapshot');
+  assert.ok(snapshot.ok && snapshot.data && 'independentSessions' in snapshot.data);
+  assert.equal(snapshot.data.independentSessions.length, 2);
+});
+
+test('restore copy requests share one clipboard write and expire with their view', async t => {
+  const env = await setupHost(t);
+  const viewId = 'copy-view';
+  env.controller.bindView(viewId);
+  const source = await env.send(viewId, 'collab.createSession', { agent: 'Codex', name: 'A', role: 'Dev' });
+  assert.ok(source.ok && source.data && 'sessionId' in source.data);
+  const preview = await env.send(viewId, 'collab.restorePreview', { sessionId: source.data.sessionId });
+  assert.ok(preview.ok && preview.data && 'previewId' in preview.data);
+  const request = { protocol: 1, viewId, type: 'collab.copyRestore', requestId: 'r'.repeat(128),
+    payload: { previewId: preview.data.previewId } };
+  const conflict = await env.controller.handleRawMessage({ ...request, requestId: source.requestId });
+  assert.ok(conflict && !conflict.ok && conflict.error.code === 'IDEMPOTENCY_MISMATCH');
+  assert.equal(env.clipboardWrites.length, 0);
+  const copy = () => env.controller.handleRawMessage(request);
+  const [a, b] = await Promise.all([copy(), copy()]);
+  assert.ok(a?.ok);
+  assert.deepEqual(b, a);
+  assert.deepEqual(await copy(), a);
+  env.controller.bindView('next-view');
+  const stale = await env.controller.handleRawMessage({ ...request, viewId: 'next-view' });
+  assert.ok(stale && !stale.ok && stale.error.code === 'PREVIEW_STALE');
+  assert.equal(env.clipboardWrites.length, 1);
+});
+
 test('restore copy distinguishes clipboard failure from a conflicting write during copy', async t => {
   const env = await setupHost(t, { clipboardFails: true, onCopy: concurrentWrite });
   env.controller.bindView('view-1');

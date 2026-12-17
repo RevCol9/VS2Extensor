@@ -527,15 +527,14 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         const execBtn = element('button', 'primary-button', page.targetMode === 'new' ? '创建独立目标并复制' : '确认接续并复制');
         execBtn.id = 'btn-exec-handoff';
         execBtn.type = 'button';
-        let execReqId = nextRequestId('hnd');
+        pv.execReqId ??= nextRequestId('hnd');
         execBtn.addEventListener('click', async () => {
           execBtn.disabled = true;
           const res = await sendCollab('collab.executeHandoff', {
             previewId: pv.previewId
-          }, { requestId: execReqId });
+          }, { requestId: pv.execReqId });
           execBtn.disabled = false;
           if (!res.ok) {
-            if (res.error?.outcome !== 'unknown') execReqId = nextRequestId('hnd');
             if (res.error?.code === 'PREVIEW_STALE') {
               page.preview = null;
               setNotice('warn', '接续预览已失效', res.error.message);
@@ -545,7 +544,6 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
             }
             return;
           }
-          execReqId = nextRequestId('hnd');
           state.stateRevision = res.stateRevision;
           state.stack = [];
           setNotice('ok', res.data.createdNewSession ? '已创建独立目标会话并复制接续包' : '已复制跨工具接续包', res.data.targetName + ' (' + res.data.targetAgent + ')');

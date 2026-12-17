@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
-import { commandHash } from './command';
+import { commandHash, type CommandTime } from './command';
 import { runMigrations, SCHEMA_VERSION } from './migrations';
 import { backupProject, ensureCollaborationStorage } from './paths';
 import {
@@ -238,7 +238,7 @@ export class CollaborationStore {
     return members.switchGroup(this.ctx, input);
   }
 
-  leaveGroup(input: members.MembershipCommandInput & { leftAtMs: number }): StorageResult<string> {
+  leaveGroup(input: members.MembershipCommandInput & { leftAtMs: CommandTime }): StorageResult<string> {
     return members.leaveGroup(this.ctx, input);
   }
 

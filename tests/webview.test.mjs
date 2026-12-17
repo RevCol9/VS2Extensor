@@ -3,6 +3,24 @@ import assert from 'node:assert/strict';
 import { Script } from 'node:vm';
 import { getWebviewHtml } from '../src/webview.mjs';
 import { COLLAB_CONTEXT_PAGES_SCRIPT } from '../src/webview/collab-context-pages.mjs';
+import { COLLAB_CORE_SCRIPT } from '../src/webview/collab-core-script.mjs';
+
+test('concurrent Webview retries keep the original waiter and reject changed payloads', async () => {
+  const sent = [];
+  const { sendCollab, pendingRequests } = new Script(COLLAB_CORE_SCRIPT +
+    "\ncurrentViewId = 'v1'; ({ sendCollab, pendingRequests })").runInNewContext({
+    vscode: { postMessage: (/** @type {unknown} */ message) => sent.push(message) }
+  });
+  const options = { requestId: 'same' };
+  const first = sendCollab('collab.createGroup', { name: 'A' }, options);
+  const second = sendCollab('collab.createGroup', { name: 'A' }, options);
+  assert.equal(first, second);
+  const conflict = await sendCollab('collab.createGroup', { name: 'B' }, options);
+  assert.equal(conflict.error.code, 'IDEMPOTENCY_MISMATCH');
+  assert.equal(sent.length, 1);
+  pendingRequests.get('same').resolve({ ok: true });
+  assert.ok((await first).ok);
+});
 
 /** @param {'success' | 'conflict' | 'unrecorded'} scenario */
 function restorePage(scenario) {

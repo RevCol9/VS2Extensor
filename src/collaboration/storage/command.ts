@@ -1,5 +1,12 @@
 import { createHash } from 'node:crypto';
 
+// Keep the marker stable in the command hash. Explicit timestamps retain their original semantics.
+export type CommandTime = number | 'now';
+
+export function commandTime(value: CommandTime): number {
+  return value === 'now' ? Date.now() : value;
+}
+
 export function commandHash(
   operation: string,
   input: Readonly<Record<string, unknown>>

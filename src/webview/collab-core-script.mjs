@@ -14,7 +14,6 @@ export const COLLAB_CORE_SCRIPT = `
     let selectedUsageDay = '';
     let collapsedSections = { models: false, recent: false };
     let currentViewId = '';
-    let requestCounter = 0;
     const pendingRequests = new Map();
 
     const state = {
@@ -140,8 +139,7 @@ export const COLLAB_CORE_SCRIPT = `
     }
 
     function nextRequestId(prefix) {
-      requestCounter += 1;
-      return (prefix || 'req') + '-' + Date.now() + '-' + requestCounter;
+      return (prefix || 'req') + '-' + crypto.randomUUID();
     }
 
     function sendCollab(type, payload, options) {
@@ -157,10 +155,18 @@ export const COLLAB_CORE_SCRIPT = `
         ...(options?.expectedStateRevision !== undefined ? { expectedStateRevision: options.expectedStateRevision } : {}),
         payload: payload || {}
       };
-      return new Promise(resolve => {
-        pendingRequests.set(requestId, { viewId: currentViewId, resolve });
-        vscode.postMessage(message);
-      });
+      const prior = pendingRequests.get(requestId);
+      if (prior) {
+        if (prior.signature === JSON.stringify(message)) return prior.promise;
+        return Promise.resolve({ ok: false, error: {
+          code: 'IDEMPOTENCY_MISMATCH', message: '该请求仍在处理，请等待完成后再修改。'
+        } });
+      }
+      const pending = { viewId: currentViewId, signature: JSON.stringify(message) };
+      pending.promise = new Promise(resolve => { pending.resolve = resolve; });
+      pendingRequests.set(requestId, pending);
+      vscode.postMessage(message);
+      return pending.promise;
     }
 
     function topicLabel(id) {
