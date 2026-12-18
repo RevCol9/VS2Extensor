@@ -1,5 +1,6 @@
 .vscode/**
 .vscode-test/**
+.github/**
 .npm-cache/**
 docs/**
 scripts/**
@@ -8,6 +9,7 @@ tests/**
 vendor/**
 !vendor/agy-core/LICENSE
 dist/**/*.map
+package-lock.json
 HANDOFF.md
 CONTRIBUTING.md
 tsconfig.json

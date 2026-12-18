@@ -15,9 +15,8 @@ const exitingWorkerPath = fileURLToPath(
   new URL('./fixtures/exiting-worker.cjs', import.meta.url)
 );
 
-test('runs a scan through the built worker', {
-  skip: !existsSync(workerPath)
-}, async () => {
+test('runs a scan through the built worker', async () => {
+  assert.ok(existsSync(workerPath), `Built scan worker missing at ${workerPath}. Run npm run build first.`);
   const dataDirectory = await mkdtemp(join(tmpdir(), 'extensor-worker-'));
   await mkdir(join(dataDirectory, 'conversations'));
   const client = new ScanWorkerClient(workerPath);

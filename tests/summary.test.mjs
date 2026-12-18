@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { summarizeDashboard } from '../src/summary';
 
 test('summarizes usage by model, source, project and day', () => {
-  const now = Date.parse('2026-12-12T12:00:00+08:00');
+  const now = new Date(2026, 11, 12, 12, 0, 0).getTime();
   const dashboard = {
     updatedAtMs: now,
     requests: [
@@ -63,7 +63,7 @@ test('summarizes usage by model, source, project and day', () => {
 });
 
 test('splits all, 7d, and today range summaries in one pass', () => {
-  const now = Date.parse('2026-12-12T15:30:00+08:00');
+  const now = new Date(2026, 11, 12, 15, 30, 0).getTime();
   const dayMs = 24 * 60 * 60 * 1000;
   const dashboard = {
     updatedAtMs: now,

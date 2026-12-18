@@ -37,9 +37,12 @@ function createFaultWorker(dir, rules) {
   };
 }
 
-test('opens a persistent collaboration worker and replays mutations', {
-  skip: !existsSync(workerPath)
-}, async () => {
+function requireBuiltWorker() {
+  assert.ok(existsSync(workerPath), `Built collaboration worker missing at ${workerPath}. Run npm run build first.`);
+}
+
+test('opens a persistent collaboration worker and replays mutations', async () => {
+  requireBuiltWorker();
   const root = await mkdtemp(join(tmpdir(), 'extensor-worker-store-'));
   const client = new CollaborationWorkerClient(workerPath);
   try {
@@ -399,9 +402,8 @@ test('settles worker failures and disposal without waiting for the original time
   assert.equal((await client.open('unused', PROJECT_ID)).ok, false);
 });
 
-test('R3 worker accepts bounded name cursors and rejects invalid page payloads', {
-  skip: !existsSync(workerPath)
-}, async () => {
+test('R3 worker accepts bounded name cursors and rejects invalid page payloads', async () => {
+  requireBuiltWorker();
   const root = await mkdtemp(join(tmpdir(), 'extensor-worker-page-'));
   const client = new CollaborationWorkerClient(workerPath);
   try {
@@ -439,9 +441,8 @@ test('R3 worker accepts bounded name cursors and rejects invalid page payloads',
   }
 });
 
-test('in-flight query dropped reply retires worker after grace and reconnects cleanly', {
-  skip: !existsSync(workerPath)
-}, async () => {
+test('in-flight query dropped reply retires worker after grace and reconnects cleanly', async () => {
+  requireBuiltWorker();
   const root = await mkdtemp(join(tmpdir(), 'extensor-drop-query-'));
   const fault = createFaultWorker(root, [
     { type: 'query', operation: 'listGroups', action: 'drop', stage: 'reply', once: true }
@@ -477,9 +478,8 @@ test('in-flight query dropped reply retires worker after grace and reconnects cl
   }
 });
 
-test('queued request timeout does not retire worker or mark outcome unknown', {
-  skip: !existsSync(workerPath)
-}, async () => {
+test('queued request timeout does not retire worker or mark outcome unknown', async () => {
+  requireBuiltWorker();
   const root = await mkdtemp(join(tmpdir(), 'extensor-queued-timeout-'));
   const fault = createFaultWorker(root, [
     { type: 'query', operation: 'listGroups', action: 'delay', delayMs: 120, once: true }
@@ -512,9 +512,8 @@ test('queued request timeout does not retire worker or mark outcome unknown', {
   }
 });
 
-test('late query reply within grace window releases slot on the same worker', {
-  skip: !existsSync(workerPath)
-}, async () => {
+test('late query reply within grace window releases slot on the same worker', async () => {
+  requireBuiltWorker();
   const root = await mkdtemp(join(tmpdir(), 'extensor-grace-release-'));
   const fault = createFaultWorker(root, [
     { type: 'query', operation: 'listGroups', action: 'delay', delayMs: 120, once: true }
@@ -540,9 +539,8 @@ test('late query reply within grace window releases slot on the same worker', {
 });
 
 for (const stage of /** @type {const} */ (['before_commit', 'after_commit'])) {
-  test(`in-flight mutation dropped ${stage} preserves unknown outcome and recovers safely`, {
-    skip: !existsSync(workerPath)
-  }, async () => {
+  test(`in-flight mutation dropped ${stage} preserves unknown outcome and recovers safely`, async () => {
+    requireBuiltWorker();
     const root = await mkdtemp(join(tmpdir(), `extensor-drop-mut-${stage}-`));
     const fault = createFaultWorker(root, [
       { type: 'mutate', operation: 'createGroup', requestId: 'mut-1', action: 'drop', stage, once: true }
@@ -587,9 +585,8 @@ for (const stage of /** @type {const} */ (['before_commit', 'after_commit'])) {
   });
 }
 
-test('late reply cannot cross to new project and close/dispose leave no hanging requests', {
-  skip: !existsSync(workerPath)
-}, async () => {
+test('late reply cannot cross to new project and close/dispose leave no hanging requests', async () => {
+  requireBuiltWorker();
   const root = await mkdtemp(join(tmpdir(), 'extensor-late-isolation-'));
   const fault = createFaultWorker(root, [
     { type: 'query', operation: 'listGroups', action: 'delay', delayMs: 120, once: true },

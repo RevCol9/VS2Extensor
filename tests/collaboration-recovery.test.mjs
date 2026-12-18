@@ -75,6 +75,7 @@ async function seed(t) {
 
 /** @param {Project} project @param {Scenario} scenario @param {string} boundary */
 async function crashProcess({ dataRoot, databasePath, state }, { operation, payload }, boundary) {
+  assert.ok(existsSync(workerPath), `Built collaboration worker missing at ${workerPath}. Run npm run build first.`);
   const child = fork(fixture, [], { execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
   const exited = once(child, 'exit');
   const signal = AbortSignal.timeout(10_000);
@@ -104,6 +105,7 @@ async function crashProcess({ dataRoot, databasePath, state }, { operation, payl
 
 /** @param {Project} project @param {string} boundary */
 async function crashWorker({ dataRoot, state }, boundary) {
+  assert.ok(existsSync(workerPath), `Built collaboration worker missing at ${workerPath}. Run npm run build first.`);
   const client = new CollaborationWorkerClient(fixture);
   try {
     const connection = success(await client.open(dataRoot, projectId)).data;
@@ -167,6 +169,7 @@ function verifyRows({ databasePath, state }, { operation }, boundary, committed)
 
 /** @param {Project} project @param {Scenario} scenario @param {string} boundary */
 async function recover(project, scenario, boundary) {
+  assert.ok(existsSync(workerPath), `Built collaboration worker missing at ${workerPath}. Run npm run build first.`);
   const { dataRoot, state } = project;
   const committed = boundary === 'after';
   const client = new CollaborationWorkerClient(workerPath);
@@ -192,7 +195,7 @@ async function recover(project, scenario, boundary) {
   }
 }
 
-const options = { skip: !existsSync(workerPath), timeout: 30_000 };
+const options = { timeout: 30_000 };
 for (const boundary of ['before', 'after']) {
   for (const scenario of scenarios) {
     test(`R4 process killed ${boundary} COMMIT without reply: ${scenario.operation}`, options, async t => {

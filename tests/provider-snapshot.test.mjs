@@ -7,6 +7,7 @@ import { readUsageSnapshot } from '../src/provider';
 
 test('returns Codex usage when the Antigravity provider is unavailable', async () => {
   const root = await mkdtemp(join(tmpdir(), 'extensor-snapshot-'));
+  const workspace = join(root, 'extensor');
   const codexDirectory = join(root, 'codex');
   const antigravityDirectory = join(root, 'missing-antigravity');
   const sessionFile = join(
@@ -22,7 +23,7 @@ test('returns Codex usage when the Antigravity provider is unavailable', async (
     {
       timestamp: '2026-12-13T00:00:00.000Z',
       type: 'session_meta',
-      payload: { id: 'session-1', cwd: 'D:\\NIII\\extensor' }
+      payload: { id: 'session-1', cwd: workspace }
     },
     {
       timestamp: '2026-12-13T00:00:01.000Z',
@@ -49,7 +50,7 @@ test('returns Codex usage when the Antigravity provider is unavailable', async (
       includeCodex: true,
       includeClaude: false,
       scope: 'all',
-      workspaceFolders: ['D:\\NIII\\extensor']
+      workspaceFolders: [workspace]
     });
 
     if (!snapshot.ok) assert.fail(snapshot.message);
@@ -69,6 +70,7 @@ test('returns Codex usage when the Antigravity provider is unavailable', async (
 
 test('returns Claude Code usage when other providers are unavailable', async () => {
   const root = await mkdtemp(join(tmpdir(), 'extensor-snapshot-claude-'));
+  const workspace = join(root, 'extensor');
   const claudeDirectory = join(root, 'claude');
   const sessionFile = join(
     claudeDirectory,
@@ -82,7 +84,7 @@ test('returns Claude Code usage when other providers are unavailable', async () 
       type: 'assistant',
       sessionId: 'session-claude',
       requestId: 'request-claude',
-      cwd: 'D:\\NIII\\extensor',
+      cwd: workspace,
       timestamp: '2026-12-13T00:00:00.000Z',
       message: {
         id: 'message-claude',
@@ -107,7 +109,7 @@ test('returns Claude Code usage when other providers are unavailable', async () 
       includeCodex: false,
       includeClaude: true,
       scope: 'all',
-      workspaceFolders: ['D:\\NIII\\extensor']
+      workspaceFolders: [workspace]
     });
 
     if (!snapshot.ok) assert.fail(snapshot.message);
@@ -127,16 +129,18 @@ test('returns Claude Code usage when other providers are unavailable', async () 
 
 test('reports provider record counts within the current workspace scope', async () => {
   const root = await mkdtemp(join(tmpdir(), 'extensor-snapshot-scope-'));
+  const workspace = join(root, 'extensor');
+  const outsideWorkspace = join(root, 'other');
   const codexDirectory = join(root, 'codex');
   const files = [
     {
       id: 'inside',
-      cwd: 'D:\\NIII\\extensor',
+      cwd: workspace,
       responseId: 'response-inside'
     },
     {
       id: 'outside',
-      cwd: 'D:\\NIII\\other',
+      cwd: outsideWorkspace,
       responseId: 'response-outside'
     }
   ];
@@ -183,7 +187,7 @@ test('reports provider record counts within the current workspace scope', async 
       includeCodex: true,
       includeClaude: false,
       scope: 'current',
-      workspaceFolders: ['D:\\NIII\\extensor']
+      workspaceFolders: [workspace]
     });
 
     if (!snapshot.ok) assert.fail(snapshot.message);
