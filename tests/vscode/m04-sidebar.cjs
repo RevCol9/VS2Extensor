@@ -257,7 +257,9 @@ exports.exerciseMain = async (puppeteer, root, child) => {
       const formSelects = document.querySelectorAll('#collab-main form select');
       // formSelects[0]=source, [1]=topic, [2]=risk
       if (formSelects[0] && formSelects[0].options.length > 1) {
-        formSelects[0].selectedIndex = 1; // Session A
+        const author = Array.from(formSelects[0].options).find(opt => opt.textContent.includes('算法模型优化'));
+        if (!author) throw new Error('Session A missing from author list');
+        formSelects[0].value = author.value;
         formSelects[0].dispatchEvent(new Event('change'));
       }
       if (formSelects[1]) {
@@ -306,6 +308,27 @@ exports.exerciseMain = async (puppeteer, root, child) => {
     await tabToId(page, frame, 'btn-gen-preview');
     await page.keyboard.press('Enter');
     await waitText(h.wait, frame, '受控交接预览', 'preview rendered');
+
+    // M04-R1: a rapid switch must discard the previous selection and preview.
+    const cleared = await frame.evaluate(() => {
+      function pick(name) {
+        const select = document.querySelector('#collab-main select');
+        select.value = Array.from(select.options).find(opt => opt.textContent.includes(name)).value;
+        select.dispatchEvent(new Event('change'));
+      }
+      pick('算法模型优化');
+      const empty = !document.querySelector('#btn-quick-confirm, #btn-confirm-receipt');
+      pick('后处理与后端');
+      return empty;
+    });
+    assert.ok(cleared);
+    await waitText(h.wait, frame, '待交接修订', 'reload B');
+    assert.ok(await frame.evaluate(() =>
+      !document.querySelector('#collab-main input[type=checkbox]').checked &&
+      document.getElementById('btn-quick-confirm').disabled));
+    await frame.click('#collab-main input[type=checkbox]');
+    await frame.click('#btn-gen-preview');
+    await waitText(h.wait, frame, '受控交接预览', 'new preview for B');
 
     // Keyboard copy
     await h.hostCall('writeClipboard', { value: 'CLEAR_BEFORE_COPY' });

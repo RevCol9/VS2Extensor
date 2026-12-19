@@ -249,59 +249,70 @@ export function projectInbox(
     if (!ctx.activeMembership(groupId, membershipId)) {
       throw storeFailure('NOT_FOUND', 'Active membership not found.');
     }
-    const visible = `
-      FROM memberships m
-      JOIN sessions s ON s.id = m.session_id
-      JOIN revisions r ON r.group_id = m.group_id
-      JOIN subscriptions t ON t.group_id = m.group_id
-        AND t.member_id = m.id AND t.topic = r.topic
-      LEFT JOIN receipts rc ON rc.group_id = m.group_id
-        AND rc.member_id = m.id AND rc.seq = r.seq
-      WHERE m.group_id = ? AND m.id = ? AND m.left_ms IS NULL
-        AND r.status = 'active'
-        AND (r.author_member IS NULL OR r.author_member <> m.id)
-    `;
-    const counts = ctx.database.prepare(`
-      SELECT
-        COUNT(*) AS total,
-        SUM(CASE WHEN rc.received_ms IS NOT NULL THEN 1 ELSE 0 END) AS received,
-        SUM(CASE WHEN rc.received_ms IS NULL AND s.mode = 'paused' THEN 1 ELSE 0 END) AS paused,
-        SUM(CASE WHEN rc.received_ms IS NULL AND s.mode <> 'paused'
-          AND (r.critical = 1 OR s.mode = 'confirm') THEN 1 ELSE 0 END) AS approval,
-        SUM(CASE WHEN rc.received_ms IS NULL AND s.mode = 'auto'
-          AND r.critical = 0 THEN 1 ELSE 0 END) AS ready
-      ${visible}
-    `).get(groupId, membershipId);
-
-    const rows = ctx.database.prepare(`
-      SELECT r.seq, r.title, r.topic, r.critical, s.mode, rc.received_ms
-      ${visible} ${beforeSeq === undefined ? '' : 'AND r.seq < ?'}
-      ORDER BY r.seq DESC
-      LIMIT ?
-    `).all(groupId, membershipId, ...(beforeSeq === undefined ? [] : [beforeSeq]), limit + 1);
-
-    const hasMore = rows.length > limit;
-    if (hasMore) rows.pop();
-    const items = rows.map(row => ({
-      seq: integer(row.seq),
-      title: text(row.title),
-      topic: text(row.topic),
-      risk: integer(row.critical) === 1 ? 'critical' as const : 'normal' as const,
-      state: inboxState(row)
-    }));
-    return {
-      membershipId,
-      items,
-      counts: {
-        total: integer(counts?.total),
-        received: integer(counts?.received),
-        paused: integer(counts?.paused),
-        approval: integer(counts?.approval),
-        ready: integer(counts?.ready)
-      },
-      ...(hasMore ? { nextCursor: items.at(-1)?.seq } : {})
-    };
+    return readInbox(ctx, groupId, membershipId, beforeSeq, limit);
   });
+}
+
+// The caller has resolved an active membership in the current read transaction.
+export function readInbox(
+  ctx: StoreContext,
+  groupId: string,
+  membershipId: string,
+  beforeSeq: number | undefined,
+  limit: number
+): InboxPage {
+  const visible = `
+    FROM memberships m
+    JOIN sessions s ON s.id = m.session_id
+    JOIN revisions r ON r.group_id = m.group_id
+    JOIN subscriptions t ON t.group_id = m.group_id
+      AND t.member_id = m.id AND t.topic = r.topic
+    LEFT JOIN receipts rc ON rc.group_id = m.group_id
+      AND rc.member_id = m.id AND rc.seq = r.seq
+    WHERE m.group_id = ? AND m.id = ? AND m.left_ms IS NULL
+      AND r.status = 'active'
+      AND (r.author_member IS NULL OR r.author_member <> m.id)
+  `;
+  const counts = ctx.database.prepare(`
+    SELECT
+      COUNT(*) AS total,
+      SUM(CASE WHEN rc.received_ms IS NOT NULL THEN 1 ELSE 0 END) AS received,
+      SUM(CASE WHEN rc.received_ms IS NULL AND s.mode = 'paused' THEN 1 ELSE 0 END) AS paused,
+      SUM(CASE WHEN rc.received_ms IS NULL AND s.mode <> 'paused'
+        AND (r.critical = 1 OR s.mode = 'confirm') THEN 1 ELSE 0 END) AS approval,
+      SUM(CASE WHEN rc.received_ms IS NULL AND s.mode = 'auto'
+        AND r.critical = 0 THEN 1 ELSE 0 END) AS ready
+    ${visible}
+  `).get(groupId, membershipId);
+
+  const rows = ctx.database.prepare(`
+    SELECT r.seq, r.title, r.topic, r.critical, s.mode, rc.received_ms
+    ${visible} ${beforeSeq === undefined ? '' : 'AND r.seq < ?'}
+    ORDER BY r.seq DESC
+    LIMIT ?
+  `).all(groupId, membershipId, ...(beforeSeq === undefined ? [] : [beforeSeq]), limit + 1);
+
+  const hasMore = rows.length > limit;
+  if (hasMore) rows.pop();
+  const items = rows.map(row => ({
+    seq: integer(row.seq),
+    title: text(row.title),
+    topic: text(row.topic),
+    risk: integer(row.critical) === 1 ? 'critical' as const : 'normal' as const,
+    state: inboxState(row)
+  }));
+  return {
+    membershipId,
+    items,
+    counts: {
+      total: integer(counts?.total),
+      received: integer(counts?.received),
+      paused: integer(counts?.paused),
+      approval: integer(counts?.approval),
+      ready: integer(counts?.ready)
+    },
+    ...(hasMore ? { nextCursor: items.at(-1)?.seq } : {})
+  };
 }
 
 export function projectGroupOverview(

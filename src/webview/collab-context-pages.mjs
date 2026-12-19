@@ -42,12 +42,12 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
             const res = await sendCollab('collab.saveBlockers', {
               sessionId: session.id,
               blockers: nextBlockers
-            }, { expectedStateRevision: state.stateRevision });
+            }, { expectedStateRevision: page.revision });
             if (!res.ok) {
               setNotice('error', '更新阻塞清单失败', res.error?.message || '');
               return;
             }
-            state.stateRevision = res.stateRevision;
+            page.revision = state.stateRevision = res.stateRevision;
             ctxState.openBlockers = nextBlockers;
             page.contextState = ctxState;
             setNotice('ok', '已关闭阻塞项', item.text);
@@ -88,13 +88,13 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         const res = await sendCollab('collab.saveBlockers', {
           sessionId: session.id,
           blockers: nextBlockers
-        }, { expectedStateRevision: state.stateRevision });
+        }, { expectedStateRevision: page.revision });
         addBlockerBtn.disabled = false;
         if (!res.ok) {
           setNotice('error', '保存阻塞失败', res.error?.message || '');
           return;
         }
-        state.stateRevision = res.stateRevision;
+        page.revision = state.stateRevision = res.stateRevision;
         ctxState.openBlockers = nextBlockers;
         page.contextState = ctxState;
         blockerInput.value = '';

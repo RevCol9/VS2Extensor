@@ -29,6 +29,7 @@ import type {
   RevisionSummary,
   SessionContextState,
   SessionDetail,
+  SessionPage,
   SessionRecord,
   SessionSummary,
   StorageErrorCode,
@@ -204,6 +205,10 @@ export class CollaborationStore {
 
   getSessionDetail(sessionId: string): StorageResult<SessionDetail> {
     return members.getSessionDetail(this.ctx, sessionId);
+  }
+
+  getSessionPage(sessionId: string, beforeSeq?: number, limit?: number): StorageResult<SessionPage> {
+    return contextStore.getSessionPage(this.ctx, sessionId, beforeSeq, limit);
   }
 
   createGroup(input: members.CreateGroupInput): StorageResult<string> {

@@ -6,7 +6,6 @@ import {
   invalidInput,
   notFound,
   revisionStatus,
-  sessionRecord,
   storeFailure,
   text,
   unchanged,
@@ -20,11 +19,13 @@ import type {
   RestoreRecordStatus,
   RestoreRecordSummary,
   SessionContextState,
-  SessionDetail,
+  SessionPage,
   StorageResult,
   StoredOpenBlocker
 } from './types';
-import { isOpaqueId, isTimestamp, normalizeLabel } from './validation';
+import { readSessionDetail } from './store-members';
+import { readInbox } from './store-revisions';
+import { isOpaqueId, isTimestamp, normalizeLabel, validPage } from './validation';
 
 export interface RecordCompactionEventInput extends CommandInput {
   sessionId: string;
@@ -146,6 +147,22 @@ function readContextStateInternal(ctx: StoreContext, sessionId: string): Session
     ...(row && row.last_saved_ms !== null ? { lastSavedAtMs: integer(row.last_saved_ms) } : {}),
     ...(latestRestore ? { latestRestore } : {})
   };
+}
+
+// Profile, subscriptions, inbox and context must share the revision used on save.
+export function getSessionPage(
+  ctx: StoreContext,
+  sessionId: string,
+  beforeSeq?: number,
+  limit = 30
+): StorageResult<SessionPage> {
+  if (!validPage(sessionId, beforeSeq, limit)) return invalidInput('Invalid session page.');
+  return ctx.read(() => {
+    const detail = readSessionDetail(ctx, sessionId);
+    const member = detail.membership;
+    const inbox = member && readInbox(ctx, member.groupId, member.membershipId, beforeSeq, limit);
+    return { detail, ...(inbox ? { inbox } : {}), contextState: readContextStateInternal(ctx, sessionId) };
+  });
 }
 
 export function getSessionContextState(
@@ -360,41 +377,7 @@ export function getRestoreBundle(
   if (!isOpaqueId(sessionId)) return invalidInput('Invalid session id.');
 
   return ctx.read(() => {
-    const sessRow = ctx.database.prepare(`
-      SELECT id, agent, name, role, rules, file_label, work_note, mode
-      FROM sessions WHERE id = ?
-    `).get(sessionId);
-    if (!sessRow) throw storeFailure('NOT_FOUND', 'Session not found.');
-
-    const active = ctx.database.prepare(`
-      SELECT m.group_id, g.name AS group_name, m.id AS membership_id, m.joined_ms
-      FROM memberships m
-      JOIN groups g ON g.id = m.group_id
-      WHERE m.session_id = ? AND m.left_ms IS NULL
-    `).get(sessionId);
-
-    let detail: SessionDetail;
-    if (!active) {
-      detail = { session: sessionRecord(sessRow) };
-    } else {
-      const groupId = text(active.group_id);
-      const membershipId = text(active.membership_id);
-      const topics = ctx.database.prepare(`
-        SELECT topic FROM subscriptions
-        WHERE group_id = ? AND member_id = ? ORDER BY topic
-      `).all(groupId, membershipId).map(entry => text(entry.topic));
-      detail = {
-        session: sessionRecord(sessRow),
-        membership: {
-          groupId,
-          groupName: text(active.group_name),
-          membershipId,
-          joinedAtMs: integer(active.joined_ms),
-          topics
-        }
-      };
-    }
-
+    const detail = readSessionDetail(ctx, sessionId);
     const contextState = readContextStateInternal(ctx, sessionId);
     const membership = detail.membership;
     if (!membership) {

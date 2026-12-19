@@ -233,27 +233,62 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       collabMain.append(card);
     }
 
-    async function loadMemberInboxForChecklist(page) {
-      if (!page.selectedMemberId) return;
-      const member = (state.activeGroup?.members || []).find(m => m.membershipId === page.selectedMemberId);
-      if (!member) return;
+    function currentReceiver(page, receiver) {
+      return state.stack.at(-1)?.page === page && page.receiver === receiver &&
+        state.activeGroup?.group.id === page.groupId &&
+        state.activeGroup.members.some(m => m.membershipId === receiver.membershipId);
+    }
+
+    async function loadMemberInboxForChecklist(page, member) {
+      // Each load owns a new selection, even when switching A -> B -> A.
+      const previous = page.receiver;
+      const receiver = { membershipId: member.membershipId, selectedSeqs: new Set() };
+      page.receiver = receiver;
+      if (previous) renderWorkspace();
       const res = await sendCollab('collab.getSession', { sessionId: member.sessionId });
-      if (!res.ok) {
-        setNotice('error', '读取接收清单失败', res.error?.message || '');
-        return;
+      if (!currentReceiver(page, receiver)) return;
+      const membership = res.data?.detail?.membership;
+      if (!res.ok || res.data?.detail?.session?.id !== member.sessionId || membership?.groupId !== page.groupId ||
+          membership.membershipId !== receiver.membershipId ||
+          res.data.inbox?.membershipId !== receiver.membershipId) {
+        receiver.failed = true;
+        setNotice('error', '读取接收清单失败', res.error?.message || '成员已变更，请刷新协作组。');
+      } else {
+        receiver.inbox = res.data.inbox;
+        receiver.mode = res.data.detail.session.mode;
+        receiver.revision = res.stateRevision;
       }
-      state.stateRevision = res.stateRevision;
-      page.memberInbox = res.data.inbox;
-      page.selectedSeqs = new Set();
-      page.preview = null;
-      page.copied = false;
       renderWorkspace();
+    }
+
+    function bindReceipt(button, page, receiver, preview) {
+      let requestId = nextRequestId('rcpt');
+      button.addEventListener('click', async () => {
+        if (!currentReceiver(page, receiver) || (preview && preview !== receiver.preview)) return;
+        const seqs = preview ? preview.seqs : Array.from(receiver.selectedSeqs).sort((a, b) => a - b);
+        button.disabled = true;
+        const res = await sendCollab('collab.confirmReceipt', {
+          groupId: page.groupId, membershipId: receiver.membershipId, seqs
+        }, { requestId, expectedStateRevision: preview?.stateRevision ?? receiver.revision });
+        if (!currentReceiver(page, receiver)) return;
+        if (!res.ok) {
+          button.disabled = false;
+          if (res.error?.outcome !== 'unknown') requestId = nextRequestId('rcpt');
+          setNotice('error', '核实接收失败', res.error?.message || '');
+          return;
+        }
+        state.stateRevision = res.stateRevision;
+        setNotice('ok', '已记录手工接收回执', '已确认 ' + seqs.map(s => 'v' + s).join(', ') + '（不代表已完成适配或测试通过）。');
+        const member = state.activeGroup.members.find(m => m.membershipId === receiver.membershipId);
+        if (member) void loadMemberInboxForChecklist(page, member);
+        await refreshCollaboration({ groupId: page.groupId, skipRevisions: true });
+      });
     }
 
     function renderSyncChecklistPage(page, focusHeading) {
       collabMain.append(pageHeader('同步清单与手工交接', focusHeading));
       const members = state.activeGroup?.members || [];
-      if (members.length === 0) {
+      if (state.activeGroup?.group.id !== page.groupId || !members.length) {
         collabMain.append(element('div', 'banner', '当前组内没有活跃成员。'));
         return;
       }
@@ -261,15 +296,16 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const activeReceivers = members.filter(m => m.mode !== 'paused');
       const pausedReceivers = members.filter(m => m.mode === 'paused');
 
-      if (!page.selectedMemberId) {
+      if (page.receiver && !members.some(m => m.membershipId === page.receiver.membershipId)) {
+        page.receiver = undefined;
+      }
+      if (!page.receiver) {
         const preferred = members.find(m => m.membershipId === page.initialMemberId) ||
           activeReceivers.find(m => (m.counts.approval + m.counts.ready) > 0) ||
           activeReceivers[0] || members[0];
-        page.selectedMemberId = preferred.membershipId;
-        void loadMemberInboxForChecklist(page);
-        collabMain.append(element('div', 'loading', '正在加载待发清单...'));
-        return;
+        void loadMemberInboxForChecklist(page, preferred);
       }
+      const receiver = page.receiver;
 
       const selCard = element('section', 'card');
       const selBody = element('div', 'card-body');
@@ -281,14 +317,12 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         const suffix = m.mode === 'paused' ? ' [暂停接收]' : ' (' + pending + ' 项待处理)';
         const opt = element('option', undefined, m.name + ' · ' + m.agent + suffix);
         opt.value = m.membershipId;
-        if (m.membershipId === page.selectedMemberId) opt.selected = true;
+        if (m.membershipId === receiver.membershipId) opt.selected = true;
         select.append(opt);
       }
       select.addEventListener('change', () => {
-        page.selectedMemberId = select.value;
-        page.preview = null;
-        page.copied = false;
-        void loadMemberInboxForChecklist(page);
+        const member = members.find(m => m.membershipId === select.value);
+        if (member) void loadMemberInboxForChecklist(page, member);
       });
       label.append(select);
       selBody.append(label);
@@ -298,18 +332,31 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       selCard.append(selBody);
       collabMain.append(selCard);
 
-      const currentMember = members.find(m => m.membershipId === page.selectedMemberId);
-      if (!page.memberInbox) {
-        collabMain.append(element('div', 'loading', '正在加载接收清单...'));
+      if (!receiver.inbox) {
+        if (receiver.failed) {
+          const retry = element('button', 'secondary-button', '重试读取接收清单');
+          retry.type = 'button';
+          retry.addEventListener('click', () => {
+            const member = members.find(m => m.membershipId === receiver.membershipId);
+            if (member) void loadMemberInboxForChecklist(page, member);
+          });
+          collabMain.append(retry);
+        } else {
+          collabMain.append(element('div', 'loading', '正在加载接收清单...'));
+        }
         return;
       }
 
-      const pendingItems = page.memberInbox.items.filter(item => item.state !== 'received');
-      const selectedSeqs = page.selectedSeqs || new Set();
-      page.selectedSeqs = selectedSeqs;
+      const pendingItems = receiver.inbox.items.filter(item => item.state !== 'received');
+      const selectedSeqs = receiver.selectedSeqs;
+      function updateSelection(seqs) {
+        if (!currentReceiver(page, receiver)) return;
+        page.receiver = { ...receiver, selectedSeqs: seqs, preview: null, copied: false };
+        renderWorkspace();
+      }
 
       const listSec = section('待交接修订', pendingItems.length + ' 项未接收');
-      if (currentMember?.mode === 'paused') {
+      if (receiver.mode === 'paused') {
         const note = element('div', 'card-body');
         note.append(element('div', 'field-hint', '该会话当前处于「暂停接收」，请先在会话详情恢复接收后再生成交接。'));
         listSec.append(note);
@@ -320,15 +367,12 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       if (pendingItems.length === 0) {
         const note = element('div', 'card-body');
         note.append(element('div', 'field-hint', '该会话当前无待接收修订。'));
-        const nextPending = activeReceivers.find(m => m.membershipId !== page.selectedMemberId && (m.counts.approval + m.counts.ready) > 0);
+        const nextPending = activeReceivers.find(m => m.membershipId !== receiver.membershipId && (m.counts.approval + m.counts.ready) > 0);
         if (nextPending) {
           const nextBtn = element('button', 'primary-button', '切换下一待处理成员：' + nextPending.name + ' (' + (nextPending.counts.approval + nextPending.counts.ready) + ' 项)');
           nextBtn.type = 'button';
           nextBtn.addEventListener('click', () => {
-            page.selectedMemberId = nextPending.membershipId;
-            page.preview = null;
-            page.copied = false;
-            void loadMemberInboxForChecklist(page);
+            void loadMemberInboxForChecklist(page, nextPending);
           });
           note.append(nextBtn);
         }
@@ -342,10 +386,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         const selectNormalBtn = element('button', 'link-button', '勾选全部普通项');
         selectNormalBtn.type = 'button';
         selectNormalBtn.addEventListener('click', () => {
-          for (const item of normalPending) selectedSeqs.add(item.seq);
-          page.preview = null;
-          page.copied = false;
-          renderWorkspace();
+          updateSelection(new Set([...selectedSeqs, ...normalPending.map(item => item.seq)]));
         });
         listSec.firstChild.append(selectNormalBtn);
       }
@@ -357,11 +398,10 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         box.type = 'checkbox';
         box.checked = selectedSeqs.has(item.seq);
         box.addEventListener('change', () => {
-          if (box.checked) selectedSeqs.add(item.seq);
-          else selectedSeqs.delete(item.seq);
-          page.preview = null;
-          page.copied = false;
-          renderWorkspace();
+          const next = new Set(selectedSeqs);
+          if (box.checked) next.add(item.seq);
+          else next.delete(item.seq);
+          updateSelection(next);
         });
         const info = element('div');
         const head = element('div', 'row-head');
@@ -381,20 +421,21 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       genBtn.type = 'button';
       genBtn.disabled = selectedSeqs.size === 0;
       genBtn.addEventListener('click', async () => {
+        if (!currentReceiver(page, receiver)) return;
         genBtn.disabled = true;
         const res = await sendCollab('collab.preview', {
           groupId: page.groupId,
-          membershipId: page.selectedMemberId,
+          membershipId: receiver.membershipId,
           seqs: Array.from(selectedSeqs).sort((a, b) => a - b)
         });
+        if (!currentReceiver(page, receiver)) return;
         genBtn.disabled = false;
-        if (!res.ok) {
-          setNotice('error', '生成预览失败', res.error?.message || '');
+        if (!res.ok || res.data.membershipId !== receiver.membershipId || res.data.groupId !== page.groupId) {
+          setNotice('error', '生成预览失败', res.error?.message || '接收成员已变更，请刷新清单。');
           return;
         }
-        state.stateRevision = res.stateRevision;
-        page.preview = res.data;
-        page.copied = false;
+        receiver.preview = res.data;
+        receiver.copied = false;
         renderWorkspace();
       });
       actionWrap.append(genBtn);
@@ -402,38 +443,16 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       quickConfirmBtn.id = 'btn-quick-confirm';
       quickConfirmBtn.type = 'button';
       quickConfirmBtn.disabled = selectedSeqs.size === 0;
-      let quickConfirmReqId = nextRequestId('qrcpt');
-      quickConfirmBtn.addEventListener('click', async () => {
-        const seqs = Array.from(selectedSeqs).sort((a, b) => a - b);
-        quickConfirmBtn.disabled = true;
-        const res = await sendCollab('collab.confirmReceipt', {
-          groupId: page.groupId,
-          membershipId: page.selectedMemberId,
-          seqs
-        }, { requestId: quickConfirmReqId, expectedStateRevision: state.stateRevision });
-        quickConfirmBtn.disabled = false;
-        if (!res.ok) {
-          if (res.error?.outcome !== 'unknown') quickConfirmReqId = nextRequestId('qrcpt');
-          setNotice('error', '核实接收失败', res.error?.message || '');
-          return;
-        }
-        quickConfirmReqId = nextRequestId('qrcpt');
-        state.stateRevision = res.stateRevision;
-        page.preview = null;
-        page.copied = false;
-        setNotice('ok', '已记录手工接收回执', '已直接核实 ' + seqs.map(s => 'v' + s).join(', ') + '。');
-        await refreshCollaboration({ groupId: page.groupId, skipRevisions: true });
-        await loadMemberInboxForChecklist(page);
-      });
+      bindReceipt(quickConfirmBtn, page, receiver);
       actionWrap.append(quickConfirmBtn);
       listSec.append(actionWrap);
       collabMain.append(listSec);
 
-      if (page.preview) renderPreviewCard(page);
+      if (receiver.preview) renderPreviewCard(page, receiver);
     }
 
-    function renderPreviewCard(page) {
-      const preview = page.preview;
+    function renderPreviewCard(page, receiver) {
+      const preview = receiver.preview;
       const pSec = section('受控交接预览', preview.redactions > 0 ? '已脱敏 ' + preview.redactions + ' 处凭证' : '不可信参考帧已包裹');
       const pBody = element('div', 'card-body');
       pBody.append(
@@ -445,13 +464,15 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       copyBtn.id = 'btn-copy-handoff';
       copyBtn.type = 'button';
       copyBtn.addEventListener('click', async () => {
+        if (!currentReceiver(page, receiver) || receiver.preview !== preview) return;
         copyBtn.disabled = true;
         const res = await sendCollab('collab.copy', { previewId: preview.previewId });
+        if (!currentReceiver(page, receiver) || receiver.preview !== preview) return;
         copyBtn.disabled = false;
         if (!res.ok) {
           if (res.error?.code === 'PREVIEW_STALE') {
-            page.preview = null;
-            page.copied = false;
+            receiver.preview = null;
+            receiver.copied = false;
             setNotice('warn', '预览已过期', res.error.message);
             renderWorkspace();
           } else {
@@ -459,7 +480,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           }
           return;
         }
-        page.copied = true;
+        receiver.copied = true;
         setNotice('ok', '已复制，接收待确认', '复制不会自动记为已接收；将内容交给目标会话后，请独立点击「核实已收到」。');
         renderWorkspace();
       });
@@ -467,31 +488,10 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const confirmBtn = element('button', 'secondary-button', '核实已收到（' + preview.seqs.length + ' 项）');
       confirmBtn.id = 'btn-confirm-receipt';
       confirmBtn.type = 'button';
-      let confirmReqId = nextRequestId('rcpt');
-      confirmBtn.addEventListener('click', async () => {
-        confirmBtn.disabled = true;
-        const res = await sendCollab('collab.confirmReceipt', {
-          groupId: preview.groupId,
-          membershipId: preview.membershipId,
-          seqs: preview.seqs
-        }, { requestId: confirmReqId, expectedStateRevision: state.stateRevision });
-        confirmBtn.disabled = false;
-        if (!res.ok) {
-          if (res.error?.outcome !== 'unknown') confirmReqId = nextRequestId('rcpt');
-          setNotice('error', '核实接收失败', res.error?.message || '');
-          return;
-        }
-        confirmReqId = nextRequestId('rcpt');
-        state.stateRevision = res.stateRevision;
-        page.preview = null;
-        page.copied = false;
-        setNotice('ok', '已记录手工接收回执', '已确认 ' + preview.seqs.map(s => 'v' + s).join(', ') + '（不代表已完成适配或测试通过）。');
-        await refreshCollaboration({ groupId: page.groupId, skipRevisions: true });
-        await loadMemberInboxForChecklist(page);
-      });
+      bindReceipt(confirmBtn, page, receiver, preview);
       btnRow.append(copyBtn, confirmBtn);
       pBody.append(btnRow);
-      if (page.copied) {
+      if (receiver.copied) {
         pBody.append(element('div', 'field-hint', '状态：已复制到剪贴板，等待用户独立核实接收。'));
       }
       pSec.append(pBody);

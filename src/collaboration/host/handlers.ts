@@ -1,11 +1,9 @@
 import type {
   GroupOverviewPage,
   GroupRecord,
-  InboxPage,
   RevisionDetail,
   RevisionSummary,
-  SessionContextState,
-  SessionDetail,
+  SessionPage,
   SessionSummary
 } from '../storage/types';
 import type { ProjectConnection } from '../storage/worker-client';
@@ -173,32 +171,9 @@ export async function dispatchCollabCommand(
     }
 
     case 'collab.getSession': {
-      const detailResult = await connection.query('getSessionDetail', {
-        sessionId: request.payload.sessionId
-      }) as WorkerQueryResult<SessionDetail>;
-      if (!detailResult.ok) return mapFailure(request, detailResult);
-      let inbox: InboxPage | undefined;
-      let stateRevision = detailResult.stateRevision;
-      if (detailResult.data.membership) {
-        const inboxResult = await connection.query('projectInbox', {
-          groupId: detailResult.data.membership.groupId,
-          membershipId: detailResult.data.membership.membershipId,
-          ...(request.payload.beforeSeq === undefined ? {} : { beforeSeq: request.payload.beforeSeq }),
-          limit: request.payload.limit ?? DEFAULT_PAGE_LIMIT
-        }) as WorkerQueryResult<InboxPage>;
-        if (!inboxResult.ok) return mapFailure(request, inboxResult);
-        inbox = inboxResult.data;
-        stateRevision = inboxResult.stateRevision;
-      }
-      const contextRes = await connection.query('getSessionContextState', {
-        sessionId: request.payload.sessionId
-      }) as WorkerQueryResult<SessionContextState>;
-      const contextState = contextRes.ok ? contextRes.data : undefined;
-      return successResponse(request.requestId, request.viewId, stateRevision, {
-        detail: detailResult.data,
-        ...(inbox ? { inbox } : {}),
-        ...(contextState ? { contextState } : {})
-      });
+      const result = await connection.query('getSessionPage', request.payload) as WorkerQueryResult<SessionPage>;
+      if (!result.ok) return mapFailure(request, result);
+      return successResponse(request.requestId, request.viewId, result.stateRevision, result.data);
     }
 
     case 'collab.createGroup': {

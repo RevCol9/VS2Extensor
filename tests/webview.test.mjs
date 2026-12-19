@@ -4,6 +4,138 @@ import { Script } from 'node:vm';
 import { getWebviewHtml } from '../src/webview.mjs';
 import { COLLAB_CONTEXT_PAGES_SCRIPT } from '../src/webview/collab-context-pages.mjs';
 import { COLLAB_CORE_SCRIPT } from '../src/webview/collab-core-script.mjs';
+import { setImmediate } from 'node:timers/promises';
+import { COLLAB_HANDOFF_PAGES_SCRIPT } from '../src/webview/collab-handoff-pages.mjs';
+import { COLLAB_SESSION_PAGES_SCRIPT } from '../src/webview/collab-session-pages.mjs';
+
+// Exercise the actual Webview callbacks with deliberately delayed Host responses.
+function sessionUi() {
+  const nodes = new Map();
+  /** @type {Array<{type: string, payload: any, options: any, resolve: (response: any) => void}>} */
+  const requests = [];
+  /** @param {string} tag */
+  function element(tag) {
+    return {
+      id: '', value: '', checked: true, firstChild: { append() {} }, append() {}, setAttribute() {},
+      addEventListener(/** @type {string} */ event, /** @type {Function} */ callback) {
+        nodes.set(this.id || tag + ':' + event, (/** @type {any} */ event) => {
+          if (tag === 'select') this.value = event;
+          if (tag === 'input' && event === undefined) this.checked = !this.checked;
+          return callback.call(this, event);
+        });
+      }
+    };
+  }
+  const members = ['A', 'B'].map(id => ({
+    membershipId: id, sessionId: id, counts: { approval: 1, ready: 0 }
+  }));
+  const state = { groups: [], activeGroup: { group: { id: 'G' }, members }, stack: /** @type {any[]} */ ([]), stateRevision: 0 };
+  const script = new Script(COLLAB_SESSION_PAGES_SCRIPT + COLLAB_HANDOFF_PAGES_SCRIPT +
+    '\n({ renderSyncChecklistPage, renderSessionDetailPage, openSessionDetail })');
+  const ui = script.runInNewContext({
+    state, element, section: element, pageHeader: element, collabMain: element('main'),
+    shortId: String, topicLabel: String, inboxStateLabel: String, nextRequestId: () => 'req',
+    setNotice() {}, renderSessionContextCard() {},
+    pushPage(/** @type {object} */ page) { state.stack.push({ page }); renderWorkspace(); },
+    renderWorkspace,
+    sendCollab(/** @type {string} */ type, /** @type {unknown} */ payload, /** @type {unknown} */ options) {
+      return new Promise(resolve => requests.push({ type, payload, options, resolve }));
+    }
+  });
+  function renderWorkspace() {
+    nodes.clear();
+    const page = state.stack.at(-1).page;
+    if (page.kind === 'sessionDetail') ui.renderSessionDetailPage(page);
+    else ui.renderSyncChecklistPage(page);
+  }
+  return { state, nodes, requests, renderWorkspace, ui };
+}
+
+test('M04-R1 unrelated snapshots cannot advance the version of an open profile', async () => {
+  const { state, nodes, requests, ui } = sessionUi();
+  const opening = ui.openSessionDetail('A');
+  const session = { id: 'A', mode: 'auto', workNote: 'old' };
+  requests[0].resolve({ ok: true, stateRevision: 7, data: { detail: { session } } });
+  await opening;
+  state.stateRevision = 9;
+  const saving = nodes.get('form:submit')({ preventDefault() {} });
+  assert.equal(requests[1].type, 'collab.saveProfile');
+  assert.equal(requests[1].options.expectedStateRevision, 7);
+  requests[1].resolve({ ok: false, error: { code: 'CONFLICT' } });
+  await saving;
+  assert.equal(state.stack.at(-1).page.revision, 7);
+});
+
+/** @param {string} id */
+function inboxResponse(id) {
+  return { ok: true, stateRevision: 7, data: {
+    detail: { membership: { groupId: 'G', membershipId: id }, session: { id, mode: 'confirm' } },
+    inbox: { membershipId: id, items: [{ seq: 1, state: 'approval', risk: 'normal' }] }
+  } };
+}
+
+test('M04-R1 receiver switch clears actions and rejects late inbox, preview and receipt callbacks', async () => {
+  const { state, nodes, requests, renderWorkspace } = sessionUi();
+  const page = { groupId: 'G' };
+  state.stack.push({ page });
+  renderWorkspace();
+  requests[0].resolve(inboxResponse('A'));
+  await setImmediate();
+  nodes.get('input:change')();
+  const oldConfirm = nodes.get('btn-quick-confirm');
+  const preview = nodes.get('btn-gen-preview')();
+  nodes.get('select:change')('B');
+  assert.equal(nodes.has('btn-quick-confirm'), false);
+  await oldConfirm();
+  assert.deepEqual(requests.map(r => r.type), ['collab.getSession', 'collab.preview', 'collab.getSession']);
+  nodes.get('select:change')('A');
+  requests[3].resolve(inboxResponse('A'));
+  await setImmediate();
+  requests[2].resolve(inboxResponse('B'));
+  requests[1].resolve({ ok: true, stateRevision: 7, data: { groupId: 'G', membershipId: 'A' } });
+  await preview;
+  assert.equal(nodes.has('btn-confirm-receipt'), false);
+  assert.equal(state.stack[0].page.receiver.inbox.membershipId, 'A');
+  assert.equal(state.stack[0].page.receiver.selectedSeqs.size, 0);
+  nodes.get('input:change')();
+  state.stateRevision = 12;
+  const confirm = nodes.get('btn-quick-confirm')();
+  assert.equal(requests[4].payload.membershipId, 'A');
+  assert.deepEqual([...requests[4].payload.seqs], [1]);
+  assert.equal(requests[4].options.expectedStateRevision, 7);
+  requests[4].resolve({ ok: false, error: { code: 'CONFLICT' } });
+  await confirm;
+});
+
+test('M04-R1 preview confirmation uses the reviewed member and version, even after a refresh', async () => {
+  const { state, nodes, requests, renderWorkspace } = sessionUi();
+  state.stack.push({ page: { groupId: 'G' } });
+  renderWorkspace();
+  requests[0].resolve(inboxResponse('B'));
+  await setImmediate();
+  assert.equal(nodes.has('btn-quick-confirm'), false);
+  nodes.get('select:change')('B');
+  requests[1].resolve(inboxResponse('B'));
+  await setImmediate();
+  nodes.get('input:change')();
+  const preview = nodes.get('btn-gen-preview')();
+  assert.equal(requests[2].payload.membershipId, 'B');
+  requests[2].resolve({ ok: true, stateRevision: 8, data: {
+    membershipId: 'B', groupId: 'G', seqs: [1], stateRevision: 8
+  } });
+  await preview;
+  state.stateRevision = 12;
+  const confirm = nodes.get('btn-confirm-receipt')();
+  assert.equal(requests[3].type, 'collab.confirmReceipt');
+  assert.equal(requests[3].payload.membershipId, 'B');
+  assert.equal(requests[3].options.expectedStateRevision, 8);
+  nodes.get('select:change')('A');
+  requests[3].resolve({ ok: true, stateRevision: 9 });
+  await confirm;
+  assert.equal(state.stateRevision, 12);
+  assert.equal(state.stack[0].page.receiver.membershipId, 'A');
+  assert.equal(requests.length, 5);
+});
 
 test('concurrent Webview retries keep the original waiter and reject changed payloads', async () => {
   const sent = [];

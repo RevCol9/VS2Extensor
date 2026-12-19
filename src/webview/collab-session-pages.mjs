@@ -269,6 +269,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       state.stateRevision = res.stateRevision;
       pushPage({
         kind: 'sessionDetail',
+        revision: res.stateRevision,
         detail: res.data.detail,
         inbox: res.data.inbox,
         contextState: res.data.contextState,
@@ -278,6 +279,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
 
     function renderSessionDetailPage(page, focusHeading) {
       const { session, membership } = page.detail;
+      const revision = page.revision;
       collabMain.append(pageHeader(session.name + ' #' + shortId(session.id), focusHeading));
 
       const idBanner = element('div', 'banner');
@@ -395,12 +397,15 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         };
         const res = await sendCollab('collab.saveProfile', payload, {
           requestId: saveReqId,
-          expectedStateRevision: state.stateRevision
+          expectedStateRevision: revision
         });
-        saveBtn.disabled = false;
+        if (state.stack.at(-1)?.page !== page) return;
         if (!res.ok) {
+          saveBtn.disabled = false;
           if (res.error?.outcome !== 'unknown') saveReqId = nextRequestId('prof');
-          setNotice('error', '保存失败', res.error?.message || '');
+          setNotice('error', '保存失败', res.error?.code === 'CONFLICT'
+            ? '档案打开后协作数据已变化。请保留未保存的内容，返回并重新打开会话后再核对。'
+            : res.error?.message || '');
           return;
         }
         saveReqId = nextRequestId('prof');
@@ -408,7 +413,9 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         state.stateRevision = res.stateRevision;
         setNotice('ok', '已保存会话档案', '私有角色与订阅已更新。');
         const reloaded = await sendCollab('collab.getSession', { sessionId: session.id });
+        if (state.stack.at(-1)?.page !== page) return;
         if (reloaded.ok) {
+          page.revision = reloaded.stateRevision;
           page.detail = reloaded.data.detail;
           page.inbox = reloaded.data.inbox;
           page.contextState = reloaded.data.contextState;
@@ -446,7 +453,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
               sessionId: session.id,
               groupId: targetSel.value,
               topics: ['model', 'api']
-            });
+            }, { expectedStateRevision: page.revision });
             if (!res.ok) {
               setNotice('error', '加入失败', res.error?.message || '');
               return;
@@ -478,7 +485,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             confirmBtn.disabled = true;
             const res = await sendCollab('collab.deleteSession', {
               sessionId: session.id
-            }, { requestId: delSessReqId, expectedStateRevision: state.stateRevision });
+            }, { requestId: delSessReqId, expectedStateRevision: page.revision });
             confirmBtn.disabled = false;
             if (!res.ok) {
               if (res.error?.outcome !== 'unknown') delSessReqId = nextRequestId('dels');
@@ -517,7 +524,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
               membershipId: membership.membershipId,
               targetGroupId: switchSel.value,
               topics: membership.topics
-            }, { expectedStateRevision: state.stateRevision });
+            }, { expectedStateRevision: page.revision });
             if (!res.ok) {
               setNotice('error', '换组失败', res.error?.message || '');
               return;
@@ -548,7 +555,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             const res = await sendCollab('collab.leave', {
               groupId: membership.groupId,
               membershipId: membership.membershipId
-            }, { expectedStateRevision: state.stateRevision });
+            }, { expectedStateRevision: page.revision });
             if (!res.ok) {
               setNotice('error', '移出失败', res.error?.message || '');
               return;

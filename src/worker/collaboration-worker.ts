@@ -139,6 +139,9 @@ function handleQuery(
     case 'getSessionDetail':
       if (!matches(payload, { sessionId: string })) break;
       return current.getSessionDetail(payload.sessionId);
+    case 'getSessionPage':
+      if (!matches(payload, { sessionId: string, beforeSeq: optional(integer), limit: optional(integer) })) break;
+      return current.getSessionPage(payload.sessionId, payload.beforeSeq, payload.limit);
     case 'projectGroupOverview':
       if (!matches(payload, { ...namePage, groupId: string })) break;
       return current.projectGroupOverview(payload.groupId, payload.after, payload.limit);

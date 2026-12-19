@@ -9,12 +9,10 @@ import type {
   CompactionOutcome,
   GroupOverviewPage,
   GroupRecord,
-  InboxPage,
   MemberSummary,
   RevisionDetail,
   RevisionSummary,
-  SessionContextState,
-  SessionDetail,
+  SessionPage,
   SessionSummary,
   StoredOpenBlocker
 } from '../storage/types';
@@ -106,11 +104,7 @@ export interface CollabConfirmReceiptData {
   replayed: boolean;
 }
 
-export interface CollabSessionDetailData {
-  detail: SessionDetail;
-  inbox?: InboxPage;
-  contextState?: SessionContextState;
-}
+export type CollabSessionDetailData = SessionPage;
 
 export interface CollabRestorePreviewData {
   previewId: string;

@@ -8,6 +8,7 @@ export type CollaborationQueryOperation =
   | 'listIndependentSessions'
   | 'getSession'
   | 'getSessionDetail'
+  | 'getSessionPage'
   | 'projectGroupOverview'
   | 'projectInbox'
   | 'listRevisions'

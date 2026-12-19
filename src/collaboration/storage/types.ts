@@ -114,6 +114,12 @@ export interface SessionDetail {
   membership?: ActiveMembershipDetail;
 }
 
+export interface SessionPage {
+  detail: SessionDetail;
+  inbox?: InboxPage;
+  contextState: SessionContextState;
+}
+
 export interface MemberOverview extends MemberSummary {
   topics: string[];
   counts: InboxCounts;

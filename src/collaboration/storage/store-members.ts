@@ -192,36 +192,38 @@ export function getSessionDetail(
   sessionId: string
 ): StorageResult<SessionDetail> {
   if (!isOpaqueId(sessionId)) return invalidInput('Invalid session id.');
-  return ctx.read(() => {
-    const row = ctx.database.prepare(`
-      SELECT id, agent, name, role, rules, file_label, work_note, mode
-      FROM sessions WHERE id = ?
-    `).get(sessionId);
-    if (!row) throw storeFailure('NOT_FOUND', 'Session not found.');
-    const active = ctx.database.prepare(`
-      SELECT m.group_id, g.name AS group_name, m.id AS membership_id, m.joined_ms
-      FROM memberships m
-      JOIN groups g ON g.id = m.group_id
-      WHERE m.session_id = ? AND m.left_ms IS NULL
-    `).get(sessionId);
-    if (!active) return { session: sessionRecord(row) };
-    const groupId = text(active.group_id);
-    const membershipId = text(active.membership_id);
-    const topics = ctx.database.prepare(`
-      SELECT topic FROM subscriptions
-      WHERE group_id = ? AND member_id = ? ORDER BY topic
-    `).all(groupId, membershipId).map(entry => text(entry.topic));
-    return {
-      session: sessionRecord(row),
-      membership: {
-        groupId,
-        groupName: text(active.group_name),
-        membershipId,
-        joinedAtMs: integer(active.joined_ms),
-        topics
-      }
-    };
-  });
+  return ctx.read(() => readSessionDetail(ctx, sessionId));
+}
+
+export function readSessionDetail(ctx: StoreContext, sessionId: string): SessionDetail {
+  const row = ctx.database.prepare(`
+    SELECT id, agent, name, role, rules, file_label, work_note, mode
+    FROM sessions WHERE id = ?
+  `).get(sessionId);
+  if (!row) throw storeFailure('NOT_FOUND', 'Session not found.');
+  const active = ctx.database.prepare(`
+    SELECT m.group_id, g.name AS group_name, m.id AS membership_id, m.joined_ms
+    FROM memberships m
+    JOIN groups g ON g.id = m.group_id
+    WHERE m.session_id = ? AND m.left_ms IS NULL
+  `).get(sessionId);
+  if (!active) return { session: sessionRecord(row) };
+  const groupId = text(active.group_id);
+  const membershipId = text(active.membership_id);
+  const topics = ctx.database.prepare(`
+    SELECT topic FROM subscriptions
+    WHERE group_id = ? AND member_id = ? ORDER BY topic
+  `).all(groupId, membershipId).map(entry => text(entry.topic));
+  return {
+    session: sessionRecord(row),
+    membership: {
+      groupId,
+      groupName: text(active.group_name),
+      membershipId,
+      joinedAtMs: integer(active.joined_ms),
+      topics
+    }
+  };
 }
 
 export function createGroup(ctx: StoreContext, input: CreateGroupInput): StorageResult<string> {

@@ -74,6 +74,70 @@ test('R2 reads inbox counts, rows and revision from the same WAL snapshot', asyn
   }
 });
 
+test('M04-R1 session page keeps the original WAL revision during concurrent edits', async t => {
+  const root = await temporaryRoot(t);
+  const writer = requireOpen(await openCollaborationStore({ dataRoot: root, projectId: PROJECT_ID }));
+  const db = new DatabaseSync(writer.databasePath);
+  const reader = new CollaborationStore(db, PROJECT_ID, writer.databasePath);
+  try {
+    seedGroupAndMember(writer);
+    const before = assertResult(writer.publishRevision(revision)).stateRevision;
+    const prepare = db.prepare.bind(db);
+    let injected = false;
+    db.prepare = sql => {
+      if (!injected && sql.includes('FROM memberships m')) {
+        injected = true;
+        assertResult(writer.saveProfile({
+          id: 'session-a', requestId: 'other-window', workNote: 'preserve me',
+          subscriptions: { groupId: 'group-main', membershipId: 'member-a', topics: [] }
+        }));
+        assertResult(writer.recordCompactionEvent({
+          sessionId: 'session-a', requestId: 'compact', eventId: 'one', source: 'manual',
+          outcome: 'completed', occurredAtMs: 10
+        }));
+      }
+      return prepare(sql);
+    };
+    const snapshot = assertResult(reader.getSessionPage('session-a'));
+    assert.ok(injected);
+    assert.equal(snapshot.stateRevision, before);
+    assert.deepEqual(snapshot.data.detail.membership?.topics, ['api']);
+    assert.equal(snapshot.data.inbox?.counts.total, 1);
+    assert.equal(snapshot.data.contextState.epoch, 0);
+    const stale = reader.saveProfile({
+      id: 'session-a', requestId: 'stale', expectedStateRevision: snapshot.stateRevision,
+      role: 'Changed', workNote: snapshot.data.detail.session.workNote
+    });
+    assert.ok(!stale.ok && stale.code === 'CONFLICT');
+    const next = assertResult(reader.getSessionPage('session-a'));
+    assert.equal(next.stateRevision, before + 2);
+    assert.equal(next.data.detail.session.workNote, 'preserve me');
+    assert.equal(next.data.inbox?.counts.total, 0);
+    assert.equal(next.data.contextState.epoch, 1);
+  } finally {
+    reader.close();
+    writer.close();
+  }
+});
+
+test('M04-R1 session pages respect cursors, independent sessions and read failures', t => {
+  const { db, store } = memoryStore(t);
+  assertResult(store.publishRevision(revision));
+  assertResult(store.publishRevision({ ...revision, requestId: 'second', subject: 'two' }));
+  const page = assertResult(store.getSessionPage('session-a', undefined, 1)).data;
+  assert.equal(page.inbox?.nextCursor, 2);
+  const next = assertResult(store.getSessionPage('session-a', page.inbox?.nextCursor, 1)).data;
+  assert.equal(next.inbox?.items[0].seq, 1);
+  assert.equal(store.getSessionPage('session-a', undefined, 0).ok, false);
+  assertResult(store.createSession({ requestId: 'ind', id: 'ind', name: 'solo', role: 'dev', agent: 'Codex' }));
+  const independent = assertResult(store.getSessionPage('ind')).data;
+  assert.equal(independent.inbox, undefined);
+  assert.equal(independent.contextState.epoch, 0);
+  db.exec('DROP TABLE restore_records');
+  assert.equal(store.getSessionPage('ind').ok, false);
+  assert.equal(db.isTransaction, false);
+});
+
 test('R2 initializes a shared storage directory concurrently without EEXIST', async t => {
   const dataRoot = await temporaryRoot(t);
   const paths = await Promise.all(Array.from({ length: 8 }, () =>

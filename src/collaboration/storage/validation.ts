@@ -42,8 +42,8 @@ export function isPageSize(value: unknown): value is number {
   return isSequence(value) && value <= 100;
 }
 
-export function validPage(groupId: string, beforeSeq: number | undefined, limit: number): boolean {
-  return isOpaqueId(groupId) && (beforeSeq === undefined || isSequence(beforeSeq)) &&
+export function validPage(id: string, beforeSeq: number | undefined, limit: number): boolean {
+  return isOpaqueId(id) && (beforeSeq === undefined || isSequence(beforeSeq)) &&
     isPageSize(limit);
 }
 
