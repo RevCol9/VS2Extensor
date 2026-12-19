@@ -17,6 +17,7 @@ function sessionUi() {
   function element(tag) {
     return {
       id: '', value: '', checked: true, firstChild: { append() {} }, append() {}, setAttribute() {},
+      isConnected: true, replaceWith() {},
       addEventListener(/** @type {string} */ event, /** @type {Function} */ callback) {
         nodes.set(this.id || tag + ':' + event, (/** @type {any} */ event) => {
           if (tag === 'select') this.value = event;
@@ -27,15 +28,16 @@ function sessionUi() {
     };
   }
   const members = ['A', 'B'].map(id => ({
-    membershipId: id, sessionId: id, counts: { approval: 1, ready: 0 }
+    groupId: 'G', membershipId: id, sessionId: id, counts: { approval: 1, ready: 0 }
   }));
   const state = { groups: [], activeGroup: { group: { id: 'G' }, members }, stack: /** @type {any[]} */ ([]), stateRevision: 0 };
   const script = new Script(COLLAB_SESSION_PAGES_SCRIPT + COLLAB_HANDOFF_PAGES_SCRIPT +
     '\n({ renderSyncChecklistPage, renderSessionDetailPage, openSessionDetail })');
   const ui = script.runInNewContext({
     state, element, section: element, pageHeader: element, collabMain: element('main'),
-    shortId: String, topicLabel: String, inboxStateLabel: String, nextRequestId: () => 'req',
-    setNotice() {}, renderSessionContextCard() {},
+    TOPICS: [], mergePage: new Script(COLLAB_CORE_SCRIPT + '\nmergePage').runInNewContext(),
+    shortId: String, topicLabel: String, modeLabel: String, inboxStateLabel: String, nextRequestId: () => 'req',
+    setNotice() {}, renderSessionContextCard() {}, refreshCollaboration() {},
     pushPage(/** @type {object} */ page) { state.stack.push({ page }); renderWorkspace(); },
     renderWorkspace,
     sendCollab(/** @type {string} */ type, /** @type {unknown} */ payload, /** @type {unknown} */ options) {
@@ -70,7 +72,8 @@ test('M04-R1 unrelated snapshots cannot advance the version of an open profile',
 function inboxResponse(id) {
   return { ok: true, stateRevision: 7, data: {
     detail: { membership: { groupId: 'G', membershipId: id }, session: { id, mode: 'confirm' } },
-    inbox: { membershipId: id, items: [{ seq: 1, state: 'approval', risk: 'normal' }] }
+    inbox: { membershipId: id, counts: { total: 1, received: 0, approval: 1, ready: 0 },
+      items: [{ seq: 1, state: 'approval', risk: 'normal' }] }
   } };
 }
 
@@ -135,6 +138,131 @@ test('M04-R1 preview confirmation uses the reviewed member and version, even aft
   assert.equal(state.stateRevision, 12);
   assert.equal(state.stack[0].page.receiver.membershipId, 'A');
   assert.equal(requests.length, 5);
+});
+
+test('M04-R3 a receipt refreshes the parent history separately from the pending list', async () => {
+  const { state, nodes, requests, ui, renderWorkspace } = sessionUi();
+  const opening = ui.openSessionDetail('A');
+  requests[0].resolve(inboxResponse('A'));
+  await opening;
+  const parent = state.stack[0].page;
+  state.stack.push({ page: { groupId: 'G', initialMemberId: 'A' } });
+  renderWorkspace();
+  requests[1].resolve(inboxResponse('A'));
+  await setImmediate();
+  nodes.get('input:change')();
+  const receipt = nodes.get('btn-quick-confirm')();
+  requests[2].resolve({ ok: true, stateRevision: 8 });
+  await receipt;
+  assert.equal(requests[3].payload.pendingOnly, true);
+  assert.equal(requests[4].payload.pendingOnly, undefined);
+  const history = inboxResponse('A');
+  history.stateRevision = 8;
+  history.data.inbox.counts.received = 1;
+  history.data.inbox.counts.approval = 0;
+  history.data.inbox.items[0].state = 'received';
+  requests[4].resolve(history);
+  requests[3].resolve({ ...history, data: { ...history.data, inbox: { ...history.data.inbox, items: [] } } });
+  await setImmediate();
+  assert.equal(parent.revision, 8);
+  assert.equal(parent.inbox.items[0].state, 'received');
+  assert.equal(state.stack[1].page.receiver.inbox.items.length, 0);
+});
+
+test('M04-R3 bulk selection respects the 100 receipt limit and excludes critical items', async () => {
+  const { state, nodes, requests, renderWorkspace } = sessionUi();
+  state.stack.push({ page: { groupId: 'G' } });
+  renderWorkspace();
+  const response = inboxResponse('A');
+  response.data.inbox.counts.total = 102;
+  response.data.inbox.items = Array.from({ length: 102 }, (_, i) => ({
+    seq: 102 - i, state: 'approval', risk: i === 0 ? 'critical' : 'normal'
+  }));
+  requests[0].resolve(response);
+  await setImmediate();
+  nodes.get('btn-select-normal')();
+  const selected = state.stack[0].page.receiver.selectedSeqs;
+  assert.equal(selected.size, 100);
+  assert.equal(selected.has(102), false);
+  nodes.get('input:change')();
+  assert.equal(state.stack[0].page.receiver.selectedSeqs.size, 100);
+  assert.equal(state.stack[0].page.receiver.selectedSeqs.has(1), false);
+});
+
+test('M04-R3 pending pages retain selections and discard them on revision drift', async () => {
+  const { state, nodes, requests, renderWorkspace } = sessionUi();
+  state.stack.push({ page: { groupId: 'G' } });
+  renderWorkspace();
+  assert.equal(requests[0].payload.pendingOnly, true);
+  /** @param {number} seq */
+  function reply(seq) {
+    const response = inboxResponse('A');
+    const inbox = response.data.inbox;
+    inbox.counts.total = 3;
+    inbox.items[0].seq = seq;
+    if (seq > 1) Object.assign(inbox, { nextCursor: seq });
+    return response;
+  }
+  requests[0].resolve(reply(3));
+  await setImmediate();
+  nodes.get('input:change')();
+  const load = nodes.get('btn-more-pending')();
+  assert.equal(requests[1].payload.beforeSeq, 3);
+  assert.equal(requests[1].payload.pendingOnly, true);
+  requests[1].resolve(reply(2));
+  await load;
+  nodes.get('input:change')();
+  const page = state.stack[0].page;
+  assert.deepEqual([...page.receiver.selectedSeqs], [3, 2]);
+  const stale = nodes.get('btn-more-pending')();
+  requests[2].resolve({ ...reply(1), stateRevision: 8 });
+  await setImmediate();
+  assert.equal(requests[3].payload.beforeSeq, undefined);
+  assert.equal(page.receiver.selectedSeqs.size, 0);
+  requests[3].resolve({ ...reply(3), stateRevision: 8 });
+  await stale;
+  assert.equal(page.receiver.inbox.items.length, 1);
+  assert.equal(page.receiver.revision, 8);
+});
+
+test('M04-R3 delayed pending page cannot transfer selections to another receiver', async () => {
+  const { state, nodes, requests, renderWorkspace } = sessionUi();
+  state.stack.push({ page: { groupId: 'G' } });
+  renderWorkspace();
+  const first = inboxResponse('A');
+  Object.assign(first.data.inbox, { nextCursor: 2 });
+  requests[0].resolve(first);
+  await setImmediate();
+  nodes.get('input:change')();
+  const loading = nodes.get('btn-more-pending')();
+  nodes.get('select:change')('B');
+  requests[2].resolve(inboxResponse('B'));
+  requests[1].resolve(inboxResponse('A'));
+  await loading;
+  const receiver = state.stack[0].page.receiver;
+  assert.equal(receiver.inbox.membershipId, 'B');
+  assert.equal(receiver.selectedSeqs.size, 0);
+});
+
+test('M04-R3 history pagination updates only the inbox and rejects mismatched versions', async () => {
+  const { state, nodes, requests, ui } = sessionUi();
+  const opening = ui.openSessionDetail('A');
+  const response = inboxResponse('A');
+  Object.assign(response.data.inbox, { nextCursor: 2, items: [{ seq: 2, state: 'received' }] });
+  requests[0].resolve(response);
+  await opening;
+  const original = nodes.get('form:submit');
+  const loading = nodes.get('btn-more-inbox')();
+  assert.equal(requests[1].payload.beforeSeq, 2);
+  assert.equal(requests[1].payload.pendingOnly, undefined);
+  requests[1].resolve({ ...inboxResponse('A'), stateRevision: 8 });
+  await loading;
+  assert.equal(state.stack[0].page.inbox.items.length, 1);
+  const retry = nodes.get('btn-more-inbox')();
+  requests[2].resolve(inboxResponse('A'));
+  await retry;
+  assert.deepEqual(Array.from(state.stack[0].page.inbox.items, (/** @type {any} */ i) => i.seq), [2, 1]);
+  assert.equal(nodes.get('form:submit'), original);
 });
 
 test('concurrent Webview retries keep the original waiter and reject changed payloads', async () => {
@@ -271,6 +399,25 @@ function scopeUi() {
   ui.applySnapshotData(snapshot('A'));
   return { ...ui, events, renders, snapshot, getSaved: () => persisted };
 }
+
+test('M04-R3 a pinned group never duplicates and each list keeps its own cursor', () => {
+  const ui = scopeUi();
+  const data = ui.snapshot('Z');
+  const first = ui.snapshot('A').groups;
+  ui.applySnapshotData({ ...data, groups: first, nextGroupCursor: first[0],
+    activeGroup: { ...data.activeGroup, members: [{ membershipId: 'm1' }] },
+    independentSessions: [{ id: 's1' }], nextIndependentCursor: { id: 's1' } });
+  assert.equal(ui.state.groups[1].id, 'Z');
+  ui.applySnapshotData({ ...data, activeGroup: { ...data.activeGroup, members: [{ membershipId: 'm2' }] } },
+    { appendMembers: true });
+  assert.equal(ui.state.nextGroupCursor.id, 'A');
+  ui.applySnapshotData(data, { appendGroups: true });
+  assert.equal(ui.state.activeGroup.members.length, 2);
+  assert.equal(ui.state.nextIndependentCursor.id, 's1');
+  assert.equal(ui.state.groups.length, 2);
+  assert.equal(ui.state.nextGroupCursor, undefined);
+  assert.equal(ui.state.activeGroupId, 'Z');
+});
 
 test('M04-R2 snapshot-driven group changes evict cached revisions and discard late A responses after A-B-A', async () => {
   const ui = scopeUi();

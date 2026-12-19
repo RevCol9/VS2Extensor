@@ -341,6 +341,12 @@ export const COLLAB_CORE_SCRIPT = `
       if (context.status === 'ready') void refreshCollaboration();
     }
 
+    function mergePage(previous, incoming, key) {
+      const byId = new Map(previous.map(item => [item[key], item]));
+      for (const item of incoming) byId.set(item[key], item);
+      return Array.from(byId.values());
+    }
+
     function applySnapshotData(data, options) {
       const nextGroup = data.activeGroup?.group.id || data.groups[0]?.id;
       const changed = state.context.selectedRootId !== data.context.selectedRootId ||
@@ -350,19 +356,35 @@ export const COLLAB_CORE_SCRIPT = `
         options = undefined;
       }
       state.context = data.context;
-      state.groups = options?.appendGroups ? state.groups.concat(data.groups) : data.groups;
-      state.nextGroupCursor = data.nextGroupCursor;
-      state.independentSessions = options?.appendIndependent
-        ? state.independentSessions.concat(data.independentSessions)
-        : data.independentSessions;
-      state.nextIndependentCursor = data.nextIndependentCursor;
-      if (options?.appendMembers && state.activeGroup && data.activeGroup &&
-        state.activeGroup.group.id === data.activeGroup.group.id) {
+      // A snapshot includes all lists even when only one cursor advanced.
+      const paging = options?.appendGroups || options?.appendMembers || options?.appendIndependent || options?.receipt;
+      if (!paging || options.appendGroups) {
+        state.groups = mergePage(paging ? state.groups : [], data.groups, 'id');
+        state.nextGroupCursor = data.nextGroupCursor;
+        // An explicitly requested group may be outside the returned page.
+        if (data.activeGroup && !state.groups.some(group => group.id === nextGroup)) {
+          state.groups.push(data.activeGroup.group);
+        }
+      }
+      if (!paging || options.appendIndependent) {
+        state.independentSessions = paging
+          ? mergePage(state.independentSessions, data.independentSessions, 'id')
+          : data.independentSessions;
+        state.nextIndependentCursor = data.nextIndependentCursor;
+      }
+      if (options?.receipt && state.activeGroup && data.activeGroup) {
+        const fresh = new Map(data.activeGroup.members.map(member => [member.membershipId, member]));
         state.activeGroup = {
           ...data.activeGroup,
-          members: state.activeGroup.members.concat(data.activeGroup.members)
+          members: state.activeGroup.members.map(member => fresh.get(member.membershipId) || member),
+          nextMemberCursor: state.activeGroup.nextMemberCursor
         };
-      } else {
+      } else if (options?.appendMembers && state.activeGroup && data.activeGroup) {
+        state.activeGroup = {
+          ...data.activeGroup,
+          members: mergePage(state.activeGroup.members, data.activeGroup.members, 'membershipId')
+        };
+      } else if (!paging) {
         state.activeGroup = data.activeGroup;
       }
       state.activeGroupId = nextGroup;
@@ -407,8 +429,15 @@ export const COLLAB_CORE_SCRIPT = `
         if (!hasDraft()) renderWorkspace();
         return;
       }
+      const sameGroup = state.activeGroupId === res.data.activeGroup?.group.id;
       applySnapshotData(res.data, options);
       state.stateRevision = res.stateRevision;
+      if (options?.appendGroups && state.context.status === 'ready' && sameGroup) {
+        const target = document.getElementById('session-group-target');
+        if (target) fillGroupOptions(target, target.value, state.stack.at(-1)?.page.detail?.membership?.groupId);
+        renderContextBar();
+        return;
+      }
       if (hasDraft() || (options?.preserveEditing && isEditingInCollabMain())) {
         renderContextBar();
         renderCollabStats();
@@ -461,6 +490,28 @@ export const COLLAB_CORE_SCRIPT = `
       memoryTab.textContent = activeRevs > 0 ? '共享记忆 ' + activeRevs : '共享记忆';
     }
 
+    function fillGroupOptions(select, selectedId, excludedId) {
+      select.replaceChildren();
+      for (const group of state.groups) {
+        if (group.id === excludedId) continue;
+        const opt = element('option', undefined, group.name);
+        opt.value = group.id;
+        opt.selected = group.id === selectedId;
+        select.append(opt);
+      }
+    }
+
+    function memberPageButton(overview) {
+      const more = element('button', 'secondary-button', '加载更多成员');
+      more.type = 'button';
+      more.id = 'btn-more-members';
+      more.addEventListener('click', () => void refreshCollaboration({
+        groupId: overview.group.id, memberAfter: overview.nextMemberCursor,
+        appendMembers: true, skipRevisions: true
+      }));
+      return more;
+    }
+
     function renderContextBar() {
       contextBar.replaceChildren();
       const ctx = state.context;
@@ -494,18 +545,22 @@ export const COLLAB_CORE_SCRIPT = `
         if (state.groups.length > 0) {
           const groupSelect = element('select', 'select-input');
           groupSelect.setAttribute('aria-label', '选择协作组');
-          for (const group of state.groups) {
-            const opt = element('option', undefined, group.name);
-            opt.value = group.id;
-            if (group.id === state.activeGroupId) opt.selected = true;
-            groupSelect.append(opt);
-          }
+          fillGroupOptions(groupSelect, state.activeGroupId);
           groupSelect.addEventListener('change', () => {
             const nextGroupId = groupSelect.value;
             if (!nextGroupId || nextGroupId === state.activeGroupId) return;
             requestContextChange(() => refreshCollaboration({ groupId: nextGroupId }));
           });
           row.append(groupSelect);
+          if (state.nextGroupCursor) {
+            const more = element('button', 'link-button', '加载更多协作组');
+            more.id = 'btn-more-groups';
+            more.type = 'button';
+            more.addEventListener('click', () => void refreshCollaboration({
+              groupAfter: state.nextGroupCursor, appendGroups: true, skipRevisions: true
+            }));
+            row.append(more);
+          }
         }
         if (state.activeGroup) {
           const manageBtn = element('button', 'secondary-button', '管理');

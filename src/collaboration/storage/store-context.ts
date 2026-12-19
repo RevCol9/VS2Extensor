@@ -154,13 +154,16 @@ export function getSessionPage(
   ctx: StoreContext,
   sessionId: string,
   beforeSeq?: number,
-  limit = 30
+  limit = 30,
+  pendingOnly = false
 ): StorageResult<SessionPage> {
-  if (!validPage(sessionId, beforeSeq, limit)) return invalidInput('Invalid session page.');
+  if (!validPage(sessionId, beforeSeq, limit) || typeof pendingOnly !== 'boolean') {
+    return invalidInput('Invalid session page.');
+  }
   return ctx.read(() => {
     const detail = readSessionDetail(ctx, sessionId);
     const member = detail.membership;
-    const inbox = member && readInbox(ctx, member.groupId, member.membershipId, beforeSeq, limit);
+    const inbox = member && readInbox(ctx, member.groupId, member.membershipId, beforeSeq, limit, pendingOnly);
     return { detail, ...(inbox ? { inbox } : {}), contextState: readContextStateInternal(ctx, sessionId) };
   });
 }

@@ -259,7 +259,8 @@ export function readInbox(
   groupId: string,
   membershipId: string,
   beforeSeq: number | undefined,
-  limit: number
+  limit: number,
+  pendingOnly = false
 ): InboxPage {
   const visible = `
     FROM memberships m
@@ -288,6 +289,7 @@ export function readInbox(
   const rows = ctx.database.prepare(`
     SELECT r.seq, r.title, r.topic, r.critical, s.mode, rc.received_ms
     ${visible} ${beforeSeq === undefined ? '' : 'AND r.seq < ?'}
+    ${pendingOnly ? 'AND rc.received_ms IS NULL' : ''}
     ORDER BY r.seq DESC
     LIMIT ?
   `).all(groupId, membershipId, ...(beforeSeq === undefined ? [] : [beforeSeq]), limit + 1);

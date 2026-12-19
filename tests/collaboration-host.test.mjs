@@ -136,6 +136,31 @@ async function setupHost(t, options = {}) {
   };
 }
 
+test('M04-R3 group 101 remains selectable after a maximum-size page and refresh', async t => {
+  const env = await setupHost(t);
+  const view = 'many';
+  env.controller.bindView(view);
+  for (let i = 1; i <= 101; i++) {
+    assert.ok((await env.send(view, 'collab.createGroup', { name: 'G' + String(i).padStart(3, '0') })).ok);
+  }
+  /** @param {Record<string, unknown>} payload */
+  async function snapshot(payload) {
+    const res = await env.send(view, 'collab.snapshot', payload);
+    assert.ok(res.ok && res.data && 'groups' in res.data);
+    return res.data;
+  }
+  const first = await snapshot({ limit: 100 });
+  assert.equal(first.groups.length, 100);
+  assert.equal(first.nextGroupCursor?.name, 'G100');
+  const last = await snapshot({ limit: 100, groupAfter: first.nextGroupCursor });
+  assert.deepEqual(last.groups.map(g => g.name), ['G101']);
+  assert.equal(last.nextGroupCursor, undefined);
+  const refreshed = await snapshot({ groupId: last.groups[0].id });
+  assert.equal(refreshed.groups.length, 30);
+  assert.equal(refreshed.activeGroup?.group.name, 'G101');
+  assert.equal((await env.send(view, 'collab.getSession', { sessionId: 's', pendingOnly: 'true' })).ok, false);
+});
+
 test('host retries reuse the committed identities and timestamps across concurrent calls and restart', async t => {
   const env = await setupHost(t);
   const viewId = 'retry-view';

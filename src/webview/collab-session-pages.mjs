@@ -433,7 +433,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
 
       renderSessionMembershipCard(page, session, membership);
       renderSessionContextCard(page, session, membership);
-      renderSessionInboxCard(session, membership, page.inbox);
+      if (membership && page.inbox) collabMain.append(renderSessionInboxCard(page));
     }
 
     function renderSessionMembershipCard(page, session, membership) {
@@ -445,11 +445,8 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         } else {
           const targetSel = element('select', 'select-input');
           targetSel.setAttribute('aria-label', '选择目标协作组');
-          for (const g of state.groups) {
-            const opt = element('option', undefined, g.name);
-            opt.value = g.id;
-            targetSel.append(opt);
-          }
+          targetSel.id = 'session-group-target';
+          fillGroupOptions(targetSel);
           const joinBtn = element('button', 'secondary-button', '加入所选协作组');
           joinBtn.type = 'button';
           joinBtn.addEventListener('click', () => requestNavigation(async () => {
@@ -515,11 +512,8 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           const switchRow = element('div', 'btn-row');
           const switchSel = element('select', 'select-input');
           switchSel.setAttribute('aria-label', '切换目标组');
-          for (const g of otherGroups) {
-            const opt = element('option', undefined, g.name);
-            opt.value = g.id;
-            switchSel.append(opt);
-          }
+          switchSel.id = 'session-group-target';
+          fillGroupOptions(switchSel, undefined, membership.groupId);
           const switchBtn = element('button', 'secondary-button', '换组');
           switchBtn.type = 'button';
           switchBtn.addEventListener('click', () => requestNavigation(async () => {
@@ -580,11 +574,29 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       collabMain.append(memSec);
     }
 
-    function renderSessionInboxCard(session, membership, inbox) {
-      if (!membership || !inbox) return;
+    function matchesInbox(data, sessionId, groupId, membershipId) {
+      return data?.detail?.session?.id === sessionId && data.detail.membership?.groupId === groupId &&
+        data.detail.membership.membershipId === membershipId && data.inbox?.membershipId === membershipId;
+    }
+
+    async function refreshReceiptParent(parent, member) {
+      const res = await sendCollab('collab.getSession', { sessionId: member.sessionId });
+      if (!state.stack.some(entry => entry.page === parent)) return;
+      const visible = state.stack.at(-1)?.page === parent;
+      if (visible && hasDraft()) return;
+      if (!res.ok || !matchesInbox(res.data, member.sessionId, member.groupId, member.membershipId)) {
+        setNotice('warn', '已接收，未能刷新会话详情', '请重新打开详情查看最新记录。');
+        return;
+      }
+      Object.assign(parent, res.data, { revision: res.stateRevision });
+      if (visible) renderWorkspace();
+    }
+
+    function renderSessionInboxCard(page) {
+      const { session, membership } = page.detail;
+      const inbox = page.inbox;
       const inboxSec = section('接收记录', inbox.counts.received + '/' + inbox.counts.total + ' 已接收');
-      const pendingItems = inbox.items.filter(item => item.state !== 'received');
-      if (pendingItems.length > 0 && session.mode !== 'paused') {
+      if (inbox.counts.total > inbox.counts.received && session.mode !== 'paused') {
         const previewBtn = element('button', 'link-button', '预览交接');
         previewBtn.type = 'button';
         previewBtn.addEventListener('click', () => pushPage({
@@ -615,6 +627,25 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         }
       }
       inboxSec.append(list);
-      collabMain.append(inboxSec);
+      if (inbox.nextCursor) {
+        const more = element('button', 'secondary-button', '加载更早接收记录');
+        more.id = 'btn-more-inbox';
+        more.type = 'button';
+        more.addEventListener('click', async () => {
+          more.disabled = true;
+          const res = await sendCollab('collab.getSession', { sessionId: session.id, beforeSeq: inbox.nextCursor });
+          if (state.stack.at(-1)?.page !== page || page.inbox !== inbox || !more.isConnected) return;
+          more.disabled = false;
+          if (!res.ok || res.stateRevision !== page.revision ||
+              !matchesInbox(res.data, session.id, membership.groupId, membership.membershipId)) {
+            setNotice('error', '读取接收记录失败', res.error?.message || '会话已更新，请重新打开详情。');
+            return;
+          }
+          page.inbox = { ...res.data.inbox, items: mergePage(inbox.items, res.data.inbox.items, 'seq') };
+          inboxSec.replaceWith(renderSessionInboxCard(page));
+        });
+        inboxSec.append(more);
+      }
+      return inboxSec;
     }
 `;

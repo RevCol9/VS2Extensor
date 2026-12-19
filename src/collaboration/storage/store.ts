@@ -207,8 +207,8 @@ export class CollaborationStore {
     return members.getSessionDetail(this.ctx, sessionId);
   }
 
-  getSessionPage(sessionId: string, beforeSeq?: number, limit?: number): StorageResult<SessionPage> {
-    return contextStore.getSessionPage(this.ctx, sessionId, beforeSeq, limit);
+  getSessionPage(sessionId: string, beforeSeq?: number, limit?: number, pendingOnly = false): StorageResult<SessionPage> {
+    return contextStore.getSessionPage(this.ctx, sessionId, beforeSeq, limit, pendingOnly);
   }
 
   createGroup(input: members.CreateGroupInput): StorageResult<string> {

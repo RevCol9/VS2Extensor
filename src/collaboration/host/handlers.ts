@@ -6,6 +6,7 @@ import type {
   SessionPage,
   SessionSummary
 } from '../storage/types';
+import { MAX_PAGE_SIZE, type NameCursor } from '../storage/validation';
 import type { ProjectConnection } from '../storage/worker-client';
 import type { WorkerQueryResult } from '../storage/worker-protocol';
 import {
@@ -45,6 +46,30 @@ export interface CommandRuntime {
   readonly clipboard: ClipboardRequests;
 }
 
+// Request one extra row where possible. Only a full maximum-size page needs a second probe.
+async function readPage<T, C>(
+  limit: number,
+  after: C | undefined,
+  cursor: (item: T) => C,
+  query: (after: C | undefined, size: number) => Promise<WorkerQueryResult<T[]>>
+): Promise<WorkerQueryResult<{ items: T[]; next?: C }>> {
+  const result = await query(after, Math.min(MAX_PAGE_SIZE, limit + 1));
+  if (!result.ok) return result;
+  const items = result.data.slice(0, limit);
+  const last = items.at(-1);
+  let more = result.data.length > limit;
+  if (last && items.length === MAX_PAGE_SIZE) {
+    const probe = await query(cursor(last), 1);
+    if (!probe.ok) return probe;
+    more = probe.data.length > 0;
+  }
+  return { ...result, data: { items, ...(more && last ? { next: cursor(last) } : {}) } };
+}
+
+function byName({ name, id }: NameCursor): NameCursor {
+  return { name, id };
+}
+
 export async function buildSnapshot(
   requestId: string,
   viewId: string,
@@ -53,37 +78,24 @@ export async function buildSnapshot(
   params: Extract<CollabRequest, { type: 'collab.snapshot' }>['payload']
 ): Promise<CollabResponseMessage> {
   const limit = params.limit ?? DEFAULT_PAGE_LIMIT;
-  const queryLimit = Math.min(100, limit + 1);
-  const groupsResult = await active.connection.query('listGroups', {
-    ...(params.groupAfter ? { after: params.groupAfter } : {}),
-    limit: queryLimit
-  }) as WorkerQueryResult<GroupRecord[]>;
+  const groupsResult = await readPage<GroupRecord, NameCursor>(limit, params.groupAfter, byName,
+    (after, size) => active.connection.query('listGroups', {
+      ...(after && { after }), limit: size
+    }) as Promise<WorkerQueryResult<GroupRecord[]>>);
   if (!groupsResult.ok) {
     return failureResponse(requestId, viewId, 0, sanitizeStorageError(groupsResult));
   }
-
-  const groups = groupsResult.data.slice();
-  const hasMoreGroups = groups.length > limit;
-  if (hasMoreGroups) groups.pop();
-  const lastGroup = groups.at(-1);
-
-  const independentResult = await active.connection.query('listIndependentSessions', {
-    ...(params.independentAfter ? { after: params.independentAfter } : {}),
-    limit: queryLimit
-  }) as WorkerQueryResult<SessionSummary[]>;
+  const independentResult = await readPage<SessionSummary, NameCursor>(limit, params.independentAfter, byName,
+    (after, size) => active.connection.query('listIndependentSessions', {
+      ...(after && { after }), limit: size
+    }) as Promise<WorkerQueryResult<SessionSummary[]>>);
   if (!independentResult.ok) {
     return failureResponse(requestId, viewId, 0, sanitizeStorageError(independentResult));
   }
-  const independentSessions = independentResult.data.slice();
-  const hasMoreIndependent = independentSessions.length > limit;
-  if (hasMoreIndependent) independentSessions.pop();
-  const lastIndependent = independentSessions.at(-1);
-
+  const groups = groupsResult.data.items;
   let stateRevision = independentResult.stateRevision;
   let activeGroup: GroupOverviewPage | undefined;
-  let targetGroupId = params.groupId && groups.some(group => group.id === params.groupId)
-    ? params.groupId
-    : params.groupId ?? groups[0]?.id;
+  let targetGroupId = params.groupId ?? groups[0]?.id;
 
   if (targetGroupId) {
     let overviewResult = await active.connection.query('projectGroupOverview', {
@@ -114,11 +126,9 @@ export async function buildSnapshot(
       projectLabel: active.rootLabel
     },
     groups,
-    ...(hasMoreGroups && lastGroup ? { nextGroupCursor: { name: lastGroup.name, id: lastGroup.id } } : {}),
-    independentSessions,
-    ...(hasMoreIndependent && lastIndependent
-      ? { nextIndependentCursor: { name: lastIndependent.name, id: lastIndependent.id } }
-      : {}),
+    ...(groupsResult.data.next && { nextGroupCursor: groupsResult.data.next }),
+    independentSessions: independentResult.data.items,
+    ...(independentResult.data.next && { nextIndependentCursor: independentResult.data.next }),
     ...(activeGroup ? { activeGroup } : {})
   };
   return successResponse(requestId, viewId, stateRevision, data);
@@ -144,18 +154,14 @@ export async function dispatchCollabCommand(
 
     case 'collab.listRevisions': {
       const limit = request.payload.limit ?? DEFAULT_PAGE_LIMIT;
-      const result = await connection.query('listRevisions', {
-        groupId: request.payload.groupId,
-        ...(request.payload.beforeSeq === undefined ? {} : { beforeSeq: request.payload.beforeSeq }),
-        limit: Math.min(100, limit + 1)
-      }) as WorkerQueryResult<RevisionSummary[]>;
+      const result = await readPage<RevisionSummary, number>(limit, request.payload.beforeSeq, item => item.seq,
+        (beforeSeq, size) => connection.query('listRevisions', {
+          groupId: request.payload.groupId, ...(beforeSeq && { beforeSeq }), limit: size
+        }) as Promise<WorkerQueryResult<RevisionSummary[]>>);
       if (!result.ok) return mapFailure(request, result);
-      const items = result.data.slice();
-      const hasMore = items.length > limit;
-      if (hasMore) items.pop();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
-        revisions: items,
-        ...(hasMore && items.length ? { nextCursor: items.at(-1)?.seq } : {})
+        revisions: result.data.items,
+        ...(result.data.next && { nextCursor: result.data.next })
       });
     }
 

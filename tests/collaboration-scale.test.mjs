@@ -19,6 +19,43 @@ function setup(t, sample) {
   return { db, store: new CollaborationStore(db, projectId, ':memory:') };
 }
 
+test('M04-R3 pending filtering precedes the limit even when the latest 30 are received', t => {
+  const { store } = setup(t, { name: 'gap', members: 2, revisions: 31, active: 31 });
+  success(store.confirmReceipts({ ...recipient, requestId: 'latest', receivedAtMs: 20,
+    seqs: Array.from({ length: 30 }, (_, i) => i + 2) }));
+  const history = success(store.getSessionPage('s0')).data.inbox;
+  assert.equal(history?.nextCursor, 2);
+  assert.ok(history?.items.every(item => item.state === 'received'));
+  const gap = success(store.getSessionPage('s0', undefined, 30, true)).data.inbox;
+  assert.deepEqual(gap?.counts, { total: 31, received: 30, approval: 1, ready: 0, paused: 0 });
+  assert.deepEqual(gap?.items.map(item => item.seq), [1]);
+  assert.equal(gap?.nextCursor, undefined);
+  success(store.confirmReceipts({ ...recipient, requestId: 'gap', receivedAtMs: 21, seqs: [1] }));
+  assert.deepEqual(success(store.getSessionPage('s0', undefined, 30, true)).data.inbox?.items, []);
+  assert.equal(success(store.getSessionPage('s1', undefined, 30, true)).data.inbox?.counts.received, 0);
+});
+
+test('M04-R3 scans 10k history in bounded pending pages with sparse receipts and no gaps', t => {
+  const sample = samples[1];
+  const { store } = setup(t, sample);
+  const active = Array.from({ length: sample.active }, (_, i) => sample.revisions - i);
+  const received = active.filter(seq => seq % 5 === 0);
+  success(store.confirmReceipts({ ...recipient, requestId: 'sparse', receivedAtMs: 30, seqs: received }));
+  const seen = [];
+  /** @type {number | undefined} */
+  let cursor;
+  do {
+    const page = success(store.getSessionPage('s0', cursor, 30, true)).data.inbox;
+    assert.ok(page && page.items.length <= 30 && page.items.every(item => item.state !== 'received'));
+    assert.equal(page.counts.received, received.length);
+    assert.equal(page.counts.total, active.length);
+    seen.push(...page.items.map(item => item.seq));
+    assert.ok(seen.length <= active.length);
+    cursor = page.nextCursor;
+  } while (cursor);
+  assert.deepEqual(seen, active.filter(seq => seq % 5 !== 0));
+});
+
 for (const sample of samples) {
   test(`R3 ${sample.name} bounds first pages, query counts and messages without fetching bodies`, t => {
     const { store, db } = setup(t, sample);

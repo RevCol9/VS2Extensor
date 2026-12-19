@@ -170,7 +170,8 @@ function decodePayload(
       return { ok: true, request: { ...envelope, type, payload: { groupId: payload.groupId, seq: payload.seq } } };
 
     case 'collab.getSession':
-      if (!hasOnlyKeys(payload, ['sessionId', 'beforeSeq', 'limit']) ||
+      if (!hasOnlyKeys(payload, ['sessionId', 'beforeSeq', 'limit', 'pendingOnly']) ||
+        (payload.pendingOnly !== undefined && typeof payload.pendingOnly !== 'boolean') ||
         !isOpaqueId(payload.sessionId) || !optionalSeq(payload.beforeSeq) || !optionalLimit(payload.limit)) {
         return invalid(requestId, viewId, 'Invalid session lookup.');
       }
@@ -181,6 +182,7 @@ function decodePayload(
           type: 'collab.getSession',
           payload: {
             sessionId: payload.sessionId,
+            ...(payload.pendingOnly ? { pendingOnly: true } : {}),
             ...(payload.beforeSeq === undefined ? {} : { beforeSeq: payload.beforeSeq }),
             ...(payload.limit === undefined ? {} : { limit: payload.limit })
           }

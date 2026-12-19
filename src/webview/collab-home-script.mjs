@@ -106,15 +106,7 @@ export const COLLAB_HOME_SCRIPT = `
         membersSec.append(list);
         if (overview.nextMemberCursor) {
           const moreWrap = element('div', 'card-body');
-          const moreBtn = element('button', 'secondary-button', '加载更多成员');
-          moreBtn.type = 'button';
-          moreBtn.addEventListener('click', () => void refreshCollaboration({
-            groupId: overview.group.id,
-            memberAfter: overview.nextMemberCursor,
-            appendMembers: true,
-            skipRevisions: true
-          }));
-          moreWrap.append(moreBtn);
+          moreWrap.append(memberPageButton(overview));
           membersSec.append(moreWrap);
         }
         collabMain.append(membersSec);

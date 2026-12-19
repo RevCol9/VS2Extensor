@@ -38,8 +38,10 @@ export function isNameCursor(value: unknown): value is NameCursor {
     normalizeLabel(value.name, limits.session) === value.name && isOpaqueId(value.id);
 }
 
+export const MAX_PAGE_SIZE = 100;
+
 export function isPageSize(value: unknown): value is number {
-  return isSequence(value) && value <= 100;
+  return isSequence(value) && value <= MAX_PAGE_SIZE;
 }
 
 export function validPage(id: string, beforeSeq: number | undefined, limit: number): boolean {
