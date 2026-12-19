@@ -83,6 +83,8 @@ export interface RevisionDetail extends RevisionSummary {
   body: string;
   activeHeadSeq?: number;
   deliveries?: RevisionDeliveryStatus[];
+  deliveryCounts?: { total: number; received: number };
+  nextDeliveryCursor?: { name: string; id: string };
 }
 
 export interface InboxCounts {
@@ -131,6 +133,8 @@ export interface GroupOverviewPage {
   group: GroupRecord;
   counts: InboxCounts;
   activeRevisionCount: number;
+  memberCount: number;
+  subscribersByTopic: Record<string, number>;
   members: MemberOverview[];
   nextMemberCursor?: { name: string; id: string };
   recentRevisions: RevisionSummary[];

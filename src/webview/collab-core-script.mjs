@@ -438,6 +438,11 @@ export const COLLAB_CORE_SCRIPT = `
         renderContextBar();
         return;
       }
+      // Only these two forms mirror every field into the page as the user types.
+      if (options?.pickerPage && options.pickerPage === state.stack.at(-1)?.page) {
+        renderWorkspace();
+        return;
+      }
       if (hasDraft() || (options?.preserveEditing && isEditingInCollabMain())) {
         renderContextBar();
         renderCollabStats();
@@ -484,7 +489,7 @@ export const COLLAB_CORE_SCRIPT = `
     function updateTabCounts() {
       const sessionsTab = document.getElementById('tab-sessions');
       const memoryTab = document.getElementById('tab-memory');
-      const memberCount = state.activeGroup ? state.activeGroup.members.length : 0;
+      const memberCount = state.activeGroup?.memberCount || 0;
       const activeRevs = state.activeGroup ? state.activeGroup.activeRevisionCount : 0;
       sessionsTab.textContent = memberCount > 0 ? '会话 ' + memberCount : '会话';
       memoryTab.textContent = activeRevs > 0 ? '共享记忆 ' + activeRevs : '共享记忆';
@@ -501,13 +506,23 @@ export const COLLAB_CORE_SCRIPT = `
       }
     }
 
-    function memberPageButton(overview) {
+    function memberPageButton(overview, pickerPage) {
       const more = element('button', 'secondary-button', '加载更多成员');
       more.type = 'button';
       more.id = 'btn-more-members';
       more.addEventListener('click', () => void refreshCollaboration({
         groupId: overview.group.id, memberAfter: overview.nextMemberCursor,
-        appendMembers: true, skipRevisions: true
+        appendMembers: true, skipRevisions: true, pickerPage
+      }));
+      return more;
+    }
+
+    function independentPageButton(pickerPage) {
+      const more = element('button', 'secondary-button', '加载更多独立会话');
+      more.id = 'btn-more-independent';
+      more.type = 'button';
+      more.addEventListener('click', () => void refreshCollaboration({
+        independentAfter: state.nextIndependentCursor, appendIndependent: true, skipRevisions: true, pickerPage
       }));
       return more;
     }

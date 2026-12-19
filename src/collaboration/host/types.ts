@@ -191,7 +191,7 @@ export type CollabRequest =
   })
   | (CollabEnvelopeBase & {
     type: 'collab.getRevision';
-    payload: { groupId: string; seq: number };
+    payload: { groupId: string; seq: number; after?: NameCursor; limit?: number };
   })
   | (CollabEnvelopeBase & {
     type: 'collab.getSession';

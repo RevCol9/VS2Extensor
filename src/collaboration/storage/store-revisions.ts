@@ -343,6 +343,7 @@ export function projectGroupOverview(
     const hasMoreMembers = memberRows.length > limit;
     if (hasMoreMembers) memberRows.pop();
 
+    const pageIds = new Set(memberRows.map(row => text(row.id)));
     const aggRows = ctx.database.prepare(`
       SELECT
         m.id AS member_id,
@@ -383,6 +384,7 @@ export function projectGroupOverview(
       groupCounts.paused += counts.paused;
       groupCounts.approval += counts.approval;
       groupCounts.ready += counts.ready;
+      if (!pageIds.has(text(row.member_id))) continue;
       const maxReceived = row.max_received === null ? undefined : integer(row.max_received);
       const minUnreceived = row.min_unreceived === null ? undefined : integer(row.min_unreceived);
       byMember.set(text(row.member_id), {
@@ -392,19 +394,26 @@ export function projectGroupOverview(
       });
     }
 
-    const activeRow = ctx.database.prepare(
-      "SELECT COUNT(*) AS count FROM revisions WHERE group_id = ? AND status = 'active'"
-    ).get(groupId);
+    const totals = ctx.database.prepare(`
+      SELECT (SELECT COUNT(*) FROM revisions WHERE group_id = ? AND status = 'active') AS active,
+             (SELECT COUNT(*) FROM memberships WHERE group_id = ? AND left_ms IS NULL) AS members
+    `).get(groupId, groupId);
     const recentRows = ctx.database.prepare(`
       SELECT group_id, seq, subject, topic, title, critical, status, published_ms
       FROM revisions WHERE group_id = ?
       ORDER BY seq DESC LIMIT 5
     `).all(groupId);
 
-    const subRows = ctx.database.prepare(`
-      SELECT member_id, topic FROM subscriptions
-      WHERE group_id = ? ORDER BY topic
+    // Count the full audience, but materialize subscription lists only for this page.
+    const subscribers = ctx.database.prepare(`
+      SELECT t.topic, COUNT(*) AS n
+      FROM subscriptions t JOIN memberships m ON m.group_id = t.group_id AND m.id = t.member_id
+      WHERE t.group_id = ? AND m.left_ms IS NULL GROUP BY t.topic
     `).all(groupId);
+    const subRows = pageIds.size ? ctx.database.prepare(`
+      SELECT member_id, topic FROM subscriptions
+      WHERE group_id = ? AND member_id IN (${Array.from(pageIds, () => '?').join(',')}) ORDER BY topic
+    `).all(groupId, ...pageIds) : [];
     const topicsByMember = new Map<string, string[]>();
     for (const row of subRows) {
       const mId = text(row.member_id);
@@ -436,7 +445,9 @@ export function projectGroupOverview(
     return {
       group: { id: text(groupRow.id), name: text(groupRow.name) },
       counts: groupCounts,
-      activeRevisionCount: integer(activeRow?.count),
+      activeRevisionCount: integer(totals?.active),
+      memberCount: integer(totals?.members),
+      subscribersByTopic: Object.fromEntries(subscribers.map(row => [text(row.topic), integer(row.n)])),
       members,
       ...(hasMoreMembers && lastMember
         ? { nextMemberCursor: { name: lastMember.name, id: lastMember.membershipId } }
@@ -472,9 +483,12 @@ export function listRevisions(
 export function getRevision(
   ctx: StoreContext,
   groupId: string,
-  seq: number
+  seq: number,
+  after?: NameCursor,
+  limit = 30
 ): StorageResult<RevisionDetail> {
-  if (!isOpaqueId(groupId) || !isSequence(seq)) return invalidInput('Invalid revision reference.');
+  if (!isOpaqueId(groupId) || !isSequence(seq) || !isPageSize(limit) ||
+      (after !== undefined && !isNameCursor(after))) return invalidInput('Invalid revision page.');
   return ctx.read(() => {
     const row = ctx.database.prepare(`
       SELECT group_id, seq, subject, base_seq, author_member, topic,
@@ -492,40 +506,58 @@ export function getRevision(
       `).get(groupId, summary.subject);
       if (head) activeHeadSeq = integer(head.seq);
     }
-    const deliveries = summary.status === 'active'
-      ? ctx.database.prepare(`
-        SELECT m.id AS membership_id, m.session_id, s.name, s.role, s.agent, s.mode,
-          rc.received_ms, r.critical
-        FROM revisions r
-        JOIN memberships m ON m.group_id = r.group_id AND m.left_ms IS NULL
-        JOIN sessions s ON s.id = m.session_id
-        JOIN subscriptions t ON t.group_id = r.group_id
-          AND t.member_id = m.id AND t.topic = r.topic
-        LEFT JOIN receipts rc ON rc.group_id = r.group_id
-          AND rc.member_id = m.id AND rc.seq = r.seq
-        WHERE r.group_id = ? AND r.seq = ?
-          AND (r.author_member IS NULL OR r.author_member <> m.id)
-        ORDER BY s.name, m.id
-      `).all(groupId, seq).map(entry => ({
-        membershipId: text(entry.membership_id),
-        sessionId: text(entry.session_id),
-        name: text(entry.name),
-        role: text(entry.role),
-        agent: text(entry.agent),
-        mode: mode(entry.mode),
-        state: inboxState(entry),
-        ...(entry.received_ms === null ? {} : { receivedAtMs: integer(entry.received_ms) })
-      }))
-      : undefined;
     return {
       ...summary,
       ...(row.base_seq === null ? {} : { baseSeq: integer(row.base_seq) }),
       ...(row.author_member === null ? {} : { authorMembershipId: text(row.author_member) }),
       body: text(row.body),
       ...(activeHeadSeq === undefined ? {} : { activeHeadSeq }),
-      ...(deliveries === undefined ? {} : { deliveries })
+      ...(summary.status === 'active' ? readDeliveries(ctx, groupId, seq, after, limit) : {})
     };
   });
+}
+
+function readDeliveries(
+  ctx: StoreContext, groupId: string, seq: number, after: NameCursor | undefined, limit: number
+) {
+  const eligible = `
+    FROM revisions r
+    JOIN memberships m ON m.group_id = r.group_id AND m.left_ms IS NULL
+    JOIN sessions s ON s.id = m.session_id
+    JOIN subscriptions t ON t.group_id = r.group_id
+      AND t.member_id = m.id AND t.topic = r.topic
+    LEFT JOIN receipts rc ON rc.group_id = r.group_id
+      AND rc.member_id = m.id AND rc.seq = r.seq
+    WHERE r.group_id = ? AND r.seq = ?
+      AND (r.author_member IS NULL OR r.author_member <> m.id)
+  `;
+  const counts = ctx.database.prepare(`
+    SELECT COUNT(*) AS total, COUNT(rc.received_ms) AS received ${eligible}
+  `).get(groupId, seq);
+  const rows = ctx.database.prepare(`
+    SELECT m.id AS membership_id, m.session_id, s.name, s.role, s.agent, s.mode,
+      rc.received_ms, r.critical
+    ${eligible} ${after ? 'AND (s.name, m.id) > (?, ?)' : ''}
+    ORDER BY s.name, m.id LIMIT ?
+  `).all(groupId, seq, ...(after ? [after.name, after.id] : []), limit + 1);
+  const more = rows.length > limit;
+  if (more) rows.pop();
+  const deliveries = rows.map(entry => ({
+    membershipId: text(entry.membership_id),
+    sessionId: text(entry.session_id),
+    name: text(entry.name),
+    role: text(entry.role),
+    agent: text(entry.agent),
+    mode: mode(entry.mode),
+    state: inboxState(entry),
+    ...(entry.received_ms === null ? {} : { receivedAtMs: integer(entry.received_ms) })
+  }));
+  const last = deliveries.at(-1);
+  return {
+    deliveries,
+    deliveryCounts: { total: integer(counts?.total), received: integer(counts?.received) },
+    ...(more && last ? { nextDeliveryCursor: { name: last.name, id: last.membershipId } } : {})
+  };
 }
 
 export function getDeliverableRevisions(

@@ -292,8 +292,8 @@ export class CollaborationStore {
     return revisions.listRevisions(this.ctx, groupId, beforeSeq, limit);
   }
 
-  getRevision(groupId: string, seq: number): StorageResult<RevisionDetail> {
-    return revisions.getRevision(this.ctx, groupId, seq);
+  getRevision(groupId: string, seq: number, after?: NameCursor, limit = 30): StorageResult<RevisionDetail> {
+    return revisions.getRevision(this.ctx, groupId, seq, after, limit);
   }
 
   getDeliverableRevisions(

@@ -19,6 +19,44 @@ function setup(t, sample) {
   return { db, store: new CollaborationStore(db, projectId, ':memory:') };
 }
 
+test('M04-R3 delivery pages keep global counts and disambiguate duplicate member names', t => {
+  const { store, db } = setup(t, { name: 'deliveries', members: 105, revisions: 2, active: 2 });
+  db.exec(`
+    UPDATE revisions SET author_member = 'm1' WHERE seq = 2;
+    UPDATE memberships SET left_ms = 5 WHERE id = 'm2';
+    DELETE FROM subscriptions WHERE member_id = 'm3';
+    UPDATE sessions SET mode = 'paused' WHERE id = 's4';
+    INSERT INTO subscriptions VALUES ('main', 'm103', 'model');
+  `);
+  success(store.confirmReceipts({ ...recipient, requestId: 'one', receivedAtMs: 20, seqs: [2] }));
+  const overview = success(store.projectGroupOverview('main')).data;
+  assert.equal(overview.memberCount, 104);
+  assert.equal(overview.members.length, 30);
+  assert.deepEqual(overview.subscribersByTopic, { api: 103, model: 1 });
+  assert.ok(overview.members.every(m => !m.topics.includes('model')));
+  const ids = new Set();
+  /** @type {import('../src/collaboration/storage/validation').NameCursor | undefined} */
+  let cursor;
+  do {
+    const detail = success(store.getRevision('main', 2, cursor)).data;
+    assert.deepEqual(detail.deliveryCounts, { total: 102, received: 1 });
+    assert.ok(detail.deliveries && detail.deliveries.length > 0 && detail.deliveries.length <= 30);
+    for (const delivery of detail.deliveries) {
+      assert.equal(ids.has(delivery.membershipId), false);
+      ids.add(delivery.membershipId);
+      if (delivery.membershipId === 'm4') assert.equal(delivery.state, 'paused');
+      if (delivery.membershipId === 'm0') assert.equal(delivery.state, 'received');
+    }
+    cursor = detail.nextDeliveryCursor;
+  } while (cursor);
+  assert.equal(ids.size, 102);
+  assert.ok(['m1', 'm2', 'm3'].every(id => !ids.has(id)));
+  const max = success(store.getRevision('main', 2, undefined, 100)).data;
+  assert.equal(max.deliveries?.length, 100);
+  assert.equal(success(store.getRevision('main', 2, max.nextDeliveryCursor, 100)).data.deliveries?.length, 2);
+  assert.equal(store.getRevision('main', 2, undefined, 101).ok, false);
+});
+
 test('M04-R3 pending filtering precedes the limit even when the latest 30 are received', t => {
   const { store } = setup(t, { name: 'gap', members: 2, revisions: 31, active: 31 });
   success(store.confirmReceipts({ ...recipient, requestId: 'latest', receivedAtMs: 20,

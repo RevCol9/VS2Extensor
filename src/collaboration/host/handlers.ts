@@ -166,10 +166,7 @@ export async function dispatchCollabCommand(
     }
 
     case 'collab.getRevision': {
-      const result = await connection.query('getRevision', {
-        groupId: request.payload.groupId,
-        seq: request.payload.seq
-      }) as WorkerQueryResult<RevisionDetail>;
+      const result = await connection.query('getRevision', request.payload) as WorkerQueryResult<RevisionDetail>;
       if (!result.ok) return mapFailure(request, result);
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
         revision: result.data

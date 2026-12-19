@@ -432,22 +432,32 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       } else {
         const candidates = [];
         for (const m of (state.activeGroup?.members || [])) {
-          if (m.sessionId !== src.id) candidates.push({ id: m.sessionId, label: m.name + ' · ' + m.agent + '（组内）', agent: m.agent });
+          if (m.sessionId !== src.id) candidates.push({ id: m.sessionId, label: m.name + ' #' + shortId(m.sessionId) + ' · ' + m.agent + '（组内）', agent: m.agent });
         }
         for (const s of (state.independentSessions || [])) {
-          if (s.id !== src.id) candidates.push({ id: s.id, label: s.name + ' · ' + s.agent + '（独立）', agent: s.agent });
+          if (s.id !== src.id) candidates.push({ id: s.id, label: s.name + ' #' + shortId(s.id) + ' · ' + s.agent + '（独立）', agent: s.agent });
         }
         const targetField = element('label', 'field');
         targetField.append(element('span', 'field-label', '选择已有目标会话'));
+        const missing = page.targetSessionId && !candidates.some(c => c.id === page.targetSessionId);
+        if (missing) {
+          page.preview = null;
+          page.loadingRequest = null;
+        }
         if (candidates.length === 0) {
-          targetField.append(element('div', 'field-hint', '当前没有其他可选会话，请切换为「新建独立目标身份」。'));
+          targetField.append(element('div', 'field-hint', '当前列表没有其他可选会话。'));
         } else {
-          if (!page.targetSessionId || !candidates.some(c => c.id === page.targetSessionId)) {
+          if (!page.targetSessionId) {
             page.targetSessionId = candidates[0].id;
             page.targetAgent = candidates[0].agent;
           }
           const tSel = element('select', 'select-input');
           tSel.id = 'select-handoff-existing';
+          if (missing) {
+            const placeholder = element('option', undefined, '原目标未加载，请继续加载或重新选择');
+            placeholder.disabled = placeholder.selected = true;
+            tSel.append(placeholder);
+          }
           for (const c of candidates) {
             const opt = element('option', undefined, c.label);
             opt.value = c.id;
@@ -464,6 +474,13 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
           targetField.append(tSel);
         }
         body.append(targetField);
+        if (state.activeGroup?.nextMemberCursor) body.append(memberPageButton(state.activeGroup, page));
+        if (state.nextIndependentCursor) body.append(independentPageButton(page));
+        if (missing || !candidates.length) {
+          card.append(body);
+          collabMain.append(card);
+          return;
+        }
       }
 
       // Step 2: Explicit inclusion toggles (private workNote OFF by default per M05-07.1)

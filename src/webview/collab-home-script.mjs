@@ -34,7 +34,8 @@ export const COLLAB_HOME_SCRIPT = `
         const heroBody = element('div', 'card-body');
         const heroHead = element('div', 'row-head');
         heroHead.append(
-          element('div', 'row-title', latestActive ? latestActive.title : '当前组尚无生效更新'),
+          element('div', 'row-title', latestActive?.title ||
+            (overview.activeRevisionCount ? '仍有 ' + overview.activeRevisionCount + ' 条生效更新' : '当前组尚无生效更新')),
           element('span', 'tag' + (latestActive?.risk === 'critical' ? ' critical' : ''), latestActive ? 'v' + latestActive.seq : overview.group.name)
         );
         const summaryParts = [];
@@ -61,7 +62,7 @@ export const COLLAB_HOME_SCRIPT = `
         hero.append(heroBody);
         collabMain.append(hero);
 
-        const membersSec = section('组内会话', overview.members.length + ' 个成员');
+        const membersSec = section('组内会话', overview.memberCount + ' 个成员');
         const addBtn = element('button', 'link-button', '+ 添加会话');
         addBtn.id = 'btn-add-member';
         addBtn.type = 'button';
@@ -141,7 +142,7 @@ export const COLLAB_HOME_SCRIPT = `
       }
 
       if (state.independentSessions.length > 0 || state.activeGroup) {
-        const indSec = section('独立会话', state.independentSessions.length + ' 个');
+        const indSec = section('独立会话', (state.nextIndependentCursor ? '已加载 ' : '') + state.independentSessions.length + ' 个');
         const addInd = element('button', 'link-button', '+ 独立档案');
         addInd.id = 'btn-add-independent';
         addInd.type = 'button';
@@ -167,14 +168,7 @@ export const COLLAB_HOME_SCRIPT = `
         indSec.append(list);
         if (state.nextIndependentCursor) {
           const moreWrap = element('div', 'card-body');
-          const moreBtn = element('button', 'secondary-button', '加载更多独立会话');
-          moreBtn.type = 'button';
-          moreBtn.addEventListener('click', () => void refreshCollaboration({
-            independentAfter: state.nextIndependentCursor,
-            appendIndependent: true,
-            skipRevisions: true
-          }));
-          moreWrap.append(moreBtn);
+          moreWrap.append(independentPageButton());
           indSec.append(moreWrap);
         }
         collabMain.append(indSec);
@@ -262,7 +256,9 @@ export const COLLAB_HOME_SCRIPT = `
         list.replaceChildren();
         if (filtered.length === 0) {
           const note = element('div', 'card-body');
-          note.append(element('div', 'field-hint', query ? '没有匹配「' + state.revisionsQuery.trim() + '」的修订。' : '当前筛选条件下没有修订。'));
+          const hint = state.revisionsCursor ? '已加载的修订中没有匹配项，可继续加载更早的修订。'
+            : query ? '没有匹配「' + state.revisionsQuery.trim() + '」的修订。' : '当前筛选条件下没有修订。';
+          note.append(element('div', 'field-hint', hint));
           list.append(note);
         } else {
           for (const rev of filtered) {

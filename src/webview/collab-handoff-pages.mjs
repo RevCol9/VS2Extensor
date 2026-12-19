@@ -82,17 +82,24 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         form.append(conflict);
       }
 
+      const overview = state.activeGroup;
       const sourceField = element('label', 'field');
       sourceField.append(element('span', 'field-label', '内容来源'));
       const sourceSel = element('select', 'select-input');
       const mgrOpt = element('option', undefined, '项目管理者直接发布');
       mgrOpt.value = '';
       sourceSel.append(mgrOpt);
-      for (const m of (state.activeGroup?.members || [])) {
-        const opt = element('option', undefined, '代表会话：' + m.name + ' (' + m.role + ')');
+      for (const m of overview.members) {
+        const opt = element('option', undefined, '代表会话：' + m.name + ' #' + shortId(m.sessionId) + ' (' + m.role + ')');
         opt.value = m.membershipId;
         if (page.draft.sourceMemberId === m.membershipId) opt.selected = true;
         sourceSel.append(opt);
+      }
+      if (page.draft.sourceMemberId && sourceSel.value !== page.draft.sourceMemberId) {
+        const missing = element('option', undefined, '原来源未加载，请继续加载或重新选择');
+        missing.value = '';
+        missing.disabled = missing.selected = true;
+        sourceSel.append(missing);
       }
       sourceSel.addEventListener('change', () => { page.draft.sourceMemberId = sourceSel.value; state.draftDirty = true; });
       sourceField.append(sourceSel, element('span', 'field-hint', '发起会话不会收到自己发布的待收项。'));
@@ -164,25 +171,30 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         impactBox.replaceChildren();
         const topic = topicSel.value;
         const sourceId = sourceSel.value;
-        const members = state.activeGroup?.members || [];
-        const subscribed = members.filter(m =>
-          m.membershipId !== sourceId &&
-          Array.isArray(m.topics) &&
-          m.topics.includes(topic)
-        );
-        const activeTargets = subscribed.filter(m => m.mode !== 'paused');
-        const pausedTargets = subscribed.filter(m => m.mode === 'paused');
-        const titleText = subscribed.length > 0
-          ? '预计分发给 ' + subscribed.length + ' 位订阅「' + topicLabel(topic) + '」的成员'
+        if (sourceId !== page.draft.sourceMemberId) {
+          impactBox.append(element('div', 'field-hint', '请先确认发布者，再核对订阅成员。'));
+          return;
+        }
+        const subscribed = overview.members.filter(m => m.topics.includes(topic));
+        const targets = subscribed.filter(m => m.membershipId !== sourceId);
+        const activeTargets = targets.filter(m => m.mode !== 'paused');
+        const pausedTargets = targets.filter(m => m.mode === 'paused');
+        const hidden = Math.max(0, (overview.subscribersByTopic[topic] || 0) - subscribed.length);
+        const total = targets.length + hidden;
+        const titleText = total > 0
+          ? '共 ' + total + ' 位成员订阅「' + topicLabel(topic) + '」（不含发布者，含暂停接收）'
           : '当前「' + topicLabel(topic) + '」主题暂无其他订阅成员';
         impactBox.append(element('div', 'banner-title', titleText));
+        if (hidden) {
+          impactBox.append(element('div', 'field-hint', '还有 ' + hidden + ' 位订阅成员未加载。'));
+        }
         if (activeTargets.length > 0) {
           impactBox.append(element('div', 'field-hint', '待交接：' + activeTargets.map(m => m.name).join('、')));
         }
         if (pausedTargets.length > 0) {
           impactBox.append(element('div', 'field-hint', '已暂停接收：' + pausedTargets.map(m => m.name).join('、')));
         }
-        if (subscribed.length === 0) {
+        if (total === 0) {
           impactBox.append(element('div', 'field-hint', '发布后仍会记录在共享记忆中，后续订阅该主题的成员可见。'));
         }
       }
@@ -197,6 +209,10 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
 
       form.addEventListener('submit', async event => {
         event.preventDefault();
+        if (sourceSel.value !== page.draft.sourceMemberId) {
+          setNotice('warn', '请确认内容来源', '请继续加载成员，或重新选择发布者。');
+          return;
+        }
         submit.disabled = true;
         const res = await sendCollab('collab.publish', {
           groupId: page.groupId,
@@ -227,7 +243,9 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         await refreshCollaboration({ groupId: page.groupId });
       });
 
-      form.append(sourceField, topicField, subjectField, riskField, titleField, bodyField, impactBox, submit);
+      form.append(sourceField);
+      if (overview.nextMemberCursor) form.append(memberPageButton(overview, page));
+      form.append(topicField, subjectField, riskField, titleField, bodyField, impactBox, submit);
       card.append(form);
       collabMain.append(card);
     }
@@ -294,6 +312,8 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         const parent = state.stack.at(-2)?.page;
         if (parent?.kind === 'sessionDetail' && parent.detail.membership?.membershipId === member.membershipId) {
           void refreshReceiptParent(parent, member);
+        } else if (parent?.kind === 'revisionDetail') {
+          void loadDeliveryPage(parent, []);
         }
         // Refresh the receiver's counts and gap flag even if it was beyond the first page.
         const previous = members[index - 1];
@@ -351,7 +371,13 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       });
       label.append(select);
       selBody.append(label);
-      if (state.activeGroup.nextMemberCursor) selBody.append(memberPageButton(state.activeGroup));
+      if (state.activeGroup.nextMemberCursor) {
+        const totals = state.activeGroup.counts;
+        const loaded = members.reduce((n, m) => n + m.counts.approval + m.counts.ready, 0);
+        const remaining = totals.approval + totals.ready - loaded;
+        if (remaining > 0) selBody.append(element('div', 'field-hint', '未加载的成员还有 ' + remaining + ' 项待处理。'));
+        selBody.append(memberPageButton(state.activeGroup));
+      }
       if (pausedReceivers.length > 0) {
         selBody.append(element('div', 'field-hint', '已暂停接收：' + pausedReceivers.map(m => m.name).join('、') + '（暂停期间不生成自动传递）。'));
       }
@@ -557,7 +583,33 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         return;
       }
       state.stateRevision = res.stateRevision;
-      pushPage({ kind: 'revisionDetail', revision: res.data.revision, confirmAction: null }, triggerEl);
+      pushPage({ kind: 'revisionDetail', revision: res.data.revision, version: res.stateRevision,
+        cursors: [], confirmAction: null }, triggerEl);
+    }
+
+    async function loadDeliveryPage(page, cursors) {
+      const { groupId, seq } = page.revision;
+      const after = cursors.at(-1);
+      const request = {};
+      page.loadingRequest = request;
+      const res = await sendCollab('collab.getRevision', { groupId, seq, ...(after && { after }) });
+      if (page.loadingRequest !== request || !state.stack.some(entry => entry.page === page)) return;
+      const next = res.data?.revision;
+      if (!res.ok || next?.groupId !== groupId || next.seq !== seq) {
+        setNotice('error', '读取接收明细失败', res.error?.message || '请重新打开修订。');
+        return;
+      }
+      if (res.stateRevision !== page.version) {
+        page.confirmAction = null;
+        if (after) {
+          setNotice('warn', '接收明细已更新', '已返回首页，请重新核对。');
+          return loadDeliveryPage(page, []);
+        }
+      }
+      page.cursors = cursors;
+      page.version = res.stateRevision;
+      page.revision = next;
+      if (state.stack.at(-1)?.page === page) renderWorkspace();
     }
 
     function renderRevisionDetailPage(page, focusHeading) {
@@ -630,7 +682,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           const res = await sendCollab(isDelete ? 'collab.deleteContent' : 'collab.withdraw', {
             groupId: rev.groupId,
             seq: rev.seq
-          }, { expectedStateRevision: state.stateRevision });
+          }, { expectedStateRevision: page.version });
           if (!res.ok) {
             setNotice('error', '操作失败', res.error?.message || '');
             return;
@@ -652,8 +704,8 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       collabMain.append(card);
 
       if (rev.status === 'active' && Array.isArray(rev.deliveries)) {
-        const receivedCount = rev.deliveries.filter(d => d.state === 'received').length;
-        const delSec = section('成员接收明细', receivedCount + ' / ' + rev.deliveries.length + ' 已接收');
+        const counts = rev.deliveryCounts;
+        const delSec = section('成员接收明细', counts.received + ' / ' + counts.total + ' 已接收');
         const list = element('div', 'row-list');
         if (rev.deliveries.length === 0) {
           const note = element('div', 'card-body');
@@ -664,7 +716,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
             const row = element('div', 'static-row');
             const head = element('div', 'row-head');
             head.append(
-              element('span', 'row-title', item.name + ' · ' + item.agent),
+              element('span', 'row-title', item.name + ' #' + shortId(item.sessionId) + ' · ' + item.agent),
               element('span', 'tag' + (item.state === 'received' ? ' ok' : item.state === 'paused' ? '' : ' critical'), inboxStateLabel(item.state))
             );
             const sub = element('div', 'row-sub');
@@ -687,6 +739,20 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           }
         }
         delSec.append(list);
+        if (page.cursors.length || rev.nextDeliveryCursor) {
+          const nav = element('div', 'btn-row');
+          function addPageButton(id, text, cursors) {
+            const button = element('button', 'secondary-button', text);
+            button.id = id;
+            button.type = 'button';
+            button.addEventListener('click', () => loadDeliveryPage(page, cursors));
+            nav.append(button);
+          }
+          if (page.cursors.length) addPageButton('btn-prev-deliveries', '上一页', page.cursors.slice(0, -1));
+          nav.append(element('span', 'field-hint', '第 ' + (page.cursors.length + 1) + ' 页'));
+          if (rev.nextDeliveryCursor) addPageButton('btn-next-deliveries', '下一页', [...page.cursors, rev.nextDeliveryCursor]);
+          delSec.append(nav);
+        }
         collabMain.append(delSec);
       }
     }

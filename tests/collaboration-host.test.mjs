@@ -136,6 +136,20 @@ async function setupHost(t, options = {}) {
   };
 }
 
+test('M04-R3 only detail reads accept validated delivery cursors', () => {
+  const payload = { groupId: 'g', seq: 1, after: { name: 'Dev', id: 'm' }, limit: 30 };
+  const request = { type: 'collab.getRevision', protocol: 1, requestId: 'req', viewId: 'v', payload };
+  const decoded = decodeCollabRequest(request);
+  assert.ok(decoded.ok);
+  assert.deepEqual(decoded.request.payload, payload);
+  for (const invalid of [{ limit: 101 }, { limit: 0 }, { after: { name: 'Dev' } }]) {
+    assert.equal(decodeCollabRequest({ ...request, payload: { ...payload, ...invalid } }).ok, false);
+  }
+  for (const type of ['collab.withdraw', 'collab.deleteContent']) {
+    assert.equal(decodeCollabRequest({ ...request, type }).ok, false);
+  }
+});
+
 test('M04-R3 group 101 remains selectable after a maximum-size page and refresh', async t => {
   const env = await setupHost(t);
   const view = 'many';

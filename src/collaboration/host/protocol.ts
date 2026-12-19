@@ -161,6 +161,22 @@ function decodePayload(
       };
 
     case 'collab.getRevision':
+      if (!hasOnlyKeys(payload, ['groupId', 'seq', 'after', 'limit']) ||
+        !isOpaqueId(payload.groupId) || !isSequence(payload.seq) ||
+        !optionalCursor(payload.after) || !optionalLimit(payload.limit)) {
+        return invalid(requestId, viewId, 'Invalid revision page.');
+      }
+      return {
+        ok: true,
+        request: {
+          ...envelope, type, payload: {
+            groupId: payload.groupId, seq: payload.seq,
+            ...(payload.after === undefined ? {} : { after: payload.after }),
+            ...(payload.limit === undefined ? {} : { limit: payload.limit })
+          }
+        }
+      };
+
     case 'collab.withdraw':
     case 'collab.deleteContent':
       if (!hasOnlyKeys(payload, ['groupId', 'seq']) ||

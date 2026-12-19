@@ -32,11 +32,12 @@ function sessionUi() {
   }));
   const state = { groups: [], activeGroup: { group: { id: 'G' }, members }, stack: /** @type {any[]} */ ([]), stateRevision: 0 };
   const script = new Script(COLLAB_SESSION_PAGES_SCRIPT + COLLAB_HANDOFF_PAGES_SCRIPT +
-    '\n({ renderSyncChecklistPage, renderSessionDetailPage, openSessionDetail })');
+    '\n({ renderSyncChecklistPage, renderSessionDetailPage, openSessionDetail, renderRevisionDetailPage, openRevisionDetail })');
   const ui = script.runInNewContext({
     state, element, section: element, pageHeader: element, collabMain: element('main'),
     TOPICS: [], mergePage: new Script(COLLAB_CORE_SCRIPT + '\nmergePage').runInNewContext(),
     shortId: String, topicLabel: String, modeLabel: String, inboxStateLabel: String, nextRequestId: () => 'req',
+    revisionStatusLabel: String, formatTime: String,
     setNotice() {}, renderSessionContextCard() {}, refreshCollaboration() {},
     pushPage(/** @type {object} */ page) { state.stack.push({ page }); renderWorkspace(); },
     renderWorkspace,
@@ -48,6 +49,7 @@ function sessionUi() {
     nodes.clear();
     const page = state.stack.at(-1).page;
     if (page.kind === 'sessionDetail') ui.renderSessionDetailPage(page);
+    else if (page.kind === 'revisionDetail') ui.renderRevisionDetailPage(page);
     else ui.renderSyncChecklistPage(page);
   }
   return { state, nodes, requests, renderWorkspace, ui };
@@ -138,6 +140,71 @@ test('M04-R1 preview confirmation uses the reviewed member and version, even aft
   assert.equal(state.stateRevision, 12);
   assert.equal(state.stack[0].page.receiver.membershipId, 'A');
   assert.equal(requests.length, 5);
+});
+
+test('M04-R3 delivery navigation commits only successful pages and reloads when receipts change', async () => {
+  const { state, nodes, requests, ui } = sessionUi();
+  Object.assign(state, { activeGroupId: 'G' });
+  const cursor = { name: 'Dev', id: 'A' };
+  /** @param {string} id @param {number} stateRevision */
+  const reply = (id, stateRevision) => ({
+    ok: true, stateRevision, data: { revision: {
+      groupId: 'G', seq: 1, status: 'active', deliveries: [{ membershipId: id, sessionId: id, state: 'received' }],
+      deliveryCounts: { total: 2, received: 2 }, nextDeliveryCursor: id === 'A' ? cursor : undefined
+    } }
+  });
+  const opening = ui.openRevisionDetail('G', 1);
+  requests[0].resolve(reply('A', 3));
+  await opening;
+  const page = state.stack[0].page;
+  const failed = nodes.get('btn-next-deliveries')();
+  requests[1].resolve({ ok: false });
+  await failed;
+  assert.equal(page.cursors.length, 0);
+  const next = nodes.get('btn-next-deliveries')();
+  assert.equal(requests[2].payload.after, cursor);
+  requests[2].resolve(reply('B', 3));
+  await next;
+  assert.equal(page.revision.deliveries[0].membershipId, 'B');
+  const back = nodes.get('btn-prev-deliveries')();
+  assert.equal(requests[3].payload.after, undefined);
+  requests[3].resolve(reply('A', 3));
+  await back;
+  const drift = nodes.get('btn-next-deliveries')();
+  requests[4].resolve(reply('B', 4));
+  await setImmediate();
+  assert.equal(requests[5].payload.after, undefined);
+  requests[5].resolve(reply('A', 4));
+  await drift;
+  assert.equal(page.version, 4);
+  assert.equal(page.cursors.length, 0);
+  assert.equal(page.revision.deliveries[0].membershipId, 'A');
+});
+
+test('M04-R3 confirming from a revision reloads its delivery totals without overwriting the checklist', async () => {
+  const { state, nodes, requests, renderWorkspace } = sessionUi();
+  const parent = { kind: 'revisionDetail', version: 7, revision: { groupId: 'G', seq: 1 } };
+  state.stack.push({ page: parent }, { page: { groupId: 'G', initialMemberId: 'A' } });
+  renderWorkspace();
+  requests[0].resolve(inboxResponse('A'));
+  await setImmediate();
+  nodes.get('input:change')();
+  const receipt = nodes.get('btn-quick-confirm')();
+  requests[1].resolve({ ok: true, stateRevision: 8 });
+  await receipt;
+  assert.equal(requests[2].payload.pendingOnly, true);
+  assert.equal(requests[3].type, 'collab.getRevision');
+  assert.equal(requests[3].payload.seq, 1);
+  const revision = { groupId: 'G', seq: 1, deliveryCounts: { received: 1, total: 1 } };
+  requests[3].resolve({ ok: true, stateRevision: 8, data: { revision } });
+  const pending = inboxResponse('A');
+  pending.data.inbox.counts.received = 1;
+  pending.data.inbox.items = [];
+  requests[2].resolve({ ...pending, stateRevision: 8 });
+  await setImmediate();
+  assert.equal(parent.version, 8);
+  assert.equal(parent.revision, revision);
+  assert.equal(state.stack[1].page.receiver.inbox.items.length, 0);
 });
 
 test('M04-R3 a receipt refreshes the parent history separately from the pending list', async () => {

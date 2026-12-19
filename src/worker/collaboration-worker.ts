@@ -155,8 +155,8 @@ function handleQuery(
       if (!matches(payload, page)) break;
       return current.listRevisions(payload.groupId, payload.beforeSeq, payload.limit);
     case 'getRevision':
-      if (!matches(payload, { groupId: string, seq: integer })) break;
-      return current.getRevision(payload.groupId, payload.seq);
+      if (!matches(payload, { ...namePage, groupId: string, seq: integer })) break;
+      return current.getRevision(payload.groupId, payload.seq, payload.after, payload.limit);
     case 'getDeliverableRevisions':
       if (!matches(payload, { groupId: string, membershipId: string, seqs })) break;
       return current.getDeliverableRevisions(payload.groupId, payload.membershipId, payload.seqs);
