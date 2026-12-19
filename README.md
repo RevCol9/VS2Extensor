@@ -136,6 +136,7 @@ code --extensionDevelopmentPath="."
 | `npm run package` | 执行 `vscode:prepublish` 并通过本地锁定的 `@vscode/vsce` 打出 `.vsix` 安装包 |
 | `npm run test:host -- "<VS Code 可执行文件路径>"` | 基于 `puppeteer-core` 启动真实 VS Code 沙箱环境运行宿主端到端测试（也支持环境变量 `VSCODE_EXECUTABLE_PATH`） |
 | `npm run bench:collaboration` | 运行协作存储性能基准脚本 |
+| `node --import tsx --test tests/agent-probe.test.mjs` | 验证合成会话识别样本。可选的隔离实机实验见[各工具能力矩阵](src/collaboration/adapters/README.md)，扩展仍使用手工交接 |
 | `npm run verify:real` | 针对本机真实数据目录校验用量扫描输出 |
 
 ### 持续集成（CI）
