@@ -91,7 +91,7 @@ export class PreviewStore {
   ): Promise<CollabResponseMessage> {
     const preview = this.entries.get(request.payload.previewId);
     if (!preview || preview.viewId !== request.viewId || preview.projectId !== ctx.projectId ||
-      this.now() > preview.expiresAtMs) {
+      this.now() >= preview.expiresAtMs) {
       if (preview) this.entries.delete(preview.previewId);
       return failureResponse(request.requestId, request.viewId, 0, {
         code: 'PREVIEW_STALE',
@@ -114,7 +114,10 @@ export class PreviewStore {
     }
 
     const currentFormatted = formatHandoffPayload(verify.data, verify.stateRevision);
-    if (verify.stateRevision !== preview.stateRevision || currentFormatted.digest !== preview.digest) {
+    // clear() can run while the worker verifies eligibility. Check the exact entry
+    // immediately before the side effect, including expiry during the await.
+    if (this.entries.get(preview.previewId) !== preview || this.now() >= preview.expiresAtMs ||
+        verify.stateRevision !== preview.stateRevision || currentFormatted.digest !== preview.digest) {
       this.entries.delete(preview.previewId);
       return failureResponse(request.requestId, request.viewId, verify.stateRevision, {
         code: 'PREVIEW_STALE',

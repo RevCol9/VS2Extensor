@@ -375,6 +375,11 @@ class UsageViewProvider implements vscode.Disposable {
       this.configureWatchers();
     }
     if (affectsCollabDataRoot) {
+      // A different data directory can have the same workspace folder and group IDs.
+      if (this.activeViewId) {
+        this.activeViewId = 'view-' + randomUUID();
+        this.collab.bindView(this.activeViewId);
+      }
       this.workspaceChanged();
       return;
     }

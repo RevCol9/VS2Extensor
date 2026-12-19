@@ -239,6 +239,119 @@ test('an uncertain record write warns that the clipboard already changed', async
   assert.equal(clicks.has('btn-confirm-restore'), false);
 });
 
+function scopeUi() {
+  const events = new Map();
+  const node = () => ({
+    id: '', childNodes: [], replaceChildren() {}, append() {}, setAttribute() {}, focus() {},
+    addEventListener(/** @type {string} */ event, /** @type {Function} */ callback) {
+      if (event === 'click') events.set(this.id, callback);
+    }
+  });
+  const renders = { count: 0 };
+  /** @type {object | undefined} */
+  let persisted;
+  const ui = new Script(COLLAB_CORE_SCRIPT + `
+    currentViewId = 'view';
+    renderWorkspace = () => { renders.count++; };
+    renderCollabStats = () => {};
+    updateTabCounts = () => {};
+    ({ state, applySnapshotData, loadRevisions, refreshCollaboration, initCollaboration, pendingRequests,
+       switchTab, pushPage, popPage, persistUiState })
+  `).runInNewContext({
+    renders, setTimeout, clearTimeout, crypto, tabButtons: [], window: { scrollTo() {} },
+    document: { createElement: node, getElementById: node },
+    collabMain: node(), contextBar: node(), noticeSlot: node(), liveStatus: node(),
+    vscode: { postMessage() {}, setState(/** @type {object} */ value) { persisted = value; } }
+  });
+  const context = { selectedRootId: 'root', status: 'ready', roots: [] };
+  function snapshot(/** @type {string} */ id) {
+    const group = { id, name: id };
+    return { context, groups: [group], activeGroup: { group }, independentSessions: [] };
+  }
+  ui.applySnapshotData(snapshot('A'));
+  return { ...ui, events, renders, snapshot, getSaved: () => persisted };
+}
+
+test('M04-R2 snapshot-driven group changes evict cached revisions and discard late A responses after A-B-A', async () => {
+  const ui = scopeUi();
+  ui.state.revisions = [{ groupId: 'A', seq: 2 }];
+  ui.state.revisionsCursor = 2;
+  ui.state.stack = [{ page: { preview: 'old' } }];
+  const loading = ui.loadRevisions(true);
+  const late = ui.pendingRequests.values().next().value;
+  ui.applySnapshotData(ui.snapshot('B'));
+  assert.equal(ui.state.stack.length, 0);
+  assert.equal(ui.state.revisions.length, 0);
+  assert.equal(ui.state.revisionsCursor, undefined);
+  ui.applySnapshotData(ui.snapshot('A'));
+  late.resolve({ ok: true, data: { revisions: [{ groupId: 'A', seq: 1 }] } });
+  await loading;
+  assert.equal(ui.state.revisions.length, 0);
+  ui.switchTab('memory');
+  assert.equal(ui.pendingRequests.size, 1);
+});
+
+test('M04-R2 refresh retains the form and tab, back and preview navigation require explicit discard', async () => {
+  const ui = scopeUi();
+  const page = { kind: 'sessionDetail', revision: 2, draft: 'private note' };
+  ui.state.stack = [{ page }];
+  ui.state.draftDirty = true;
+  for (const reply of [
+    { ok: true, stateRevision: 3, data: ui.snapshot('A') },
+    { ok: false },
+    { ok: true, stateRevision: 0, data: { context: { status: 'unavailable', selectedRootId: 'root' } } }
+  ]) {
+    const refresh = ui.refreshCollaboration();
+    const [key, request] = ui.pendingRequests.entries().next().value;
+    ui.pendingRequests.delete(key);
+    request.resolve(reply);
+    await refresh;
+    assert.equal(ui.renders.count, 0);
+    assert.equal(ui.state.stack[0].page, page);
+  }
+  ui.persistUiState();
+  assert.ok(!JSON.stringify(ui.getSaved()).includes('private note'));
+  for (const leave of [() => ui.switchTab('stats'), () => ui.pushPage({ kind: 'restorePreview' }), ui.popPage]) {
+    leave();
+    ui.events.get('btn-keep-draft')();
+    assert.equal(ui.state.tab, 'sessions');
+    assert.equal(ui.state.stack.at(-1).page, page);
+    assert.equal(ui.state.draftDirty, true);
+    assert.equal(ui.renders.count, 0);
+  }
+  ui.switchTab('memory');
+  ui.events.get('btn-discard-draft')();
+  assert.equal(ui.state.tab, 'memory');
+  assert.equal(ui.state.stack.length, 0);
+  assert.equal(ui.state.draftDirty, false);
+});
+
+test('M04-R2 manual refresh cannot supersede a pending group selection', async () => {
+  const ui = scopeUi();
+  const changing = ui.refreshCollaboration({ groupId: 'B' });
+  await ui.refreshCollaboration();
+  assert.equal(ui.pendingRequests.size, 1);
+  const pending = ui.pendingRequests.values().next().value;
+  pending.resolve({ ok: true, stateRevision: 9, data: ui.snapshot('B') });
+  await changing;
+  assert.equal(ui.state.activeGroupId, 'B');
+  assert.equal(ui.state.switching, false);
+});
+
+test('M04-R2 a new view or untrusted context cannot reuse a draft even with an identical root ID', () => {
+  const ui = scopeUi();
+  for (const status of ['ready', 'untrusted']) {
+    ui.state.stack = [{ page: { kind: 'publish', draft: 'private' } }];
+    ui.state.draftDirty = true;
+    ui.state.revisions = [{ groupId: 'A' }];
+    ui.initCollaboration({ viewId: 'new-view', context: { ...ui.snapshot('A').context, status } });
+    assert.equal(ui.state.stack.length, 0);
+    assert.equal(ui.state.revisions.length, 0);
+    assert.equal(ui.state.draftDirty, false);
+    assert.equal(ui.state.activeGroup, undefined);
+  }
+});
+
 test('generates a webview with a syntactically valid inline client', () => {
   const html = getWebviewHtml('testNonce');
   const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)];

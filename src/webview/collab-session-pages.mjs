@@ -28,10 +28,9 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         }
         state.draftDirty = false;
         requestId = nextRequestId('grp');
-        state.activeGroupId = res.data.groupId;
         state.stack = [];
-        setNotice('ok', '已创建协作组', input.value.trim());
         await refreshCollaboration({ groupId: res.data.groupId });
+        setNotice('ok', '已创建协作组', input.value.trim());
       });
 
       form.append(field, submit);
@@ -94,7 +93,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         const delBtn = element('button', 'secondary-button danger', '删除当前协作组');
         delBtn.id = 'btn-delete-group';
         delBtn.type = 'button';
-        delBtn.addEventListener('click', () => { page.confirmDelete = true; renderWorkspace(); });
+        delBtn.addEventListener('click', () => requestNavigation(() => { page.confirmDelete = true; renderWorkspace(); }));
         dangerBody.append(delBtn);
       } else {
         const warn = element('div', 'banner warn');
@@ -107,7 +106,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         confirmBtn.id = 'btn-confirm-delete-group';
         confirmBtn.type = 'button';
         let delReqId = nextRequestId('delg');
-        confirmBtn.addEventListener('click', async () => {
+        confirmBtn.addEventListener('click', () => requestNavigation(async () => {
           confirmBtn.disabled = true;
           const res = await sendCollab('collab.deleteGroup', {
             groupId: group.id
@@ -122,11 +121,10 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           state.draftDirty = false;
           state.stack = [];
           state.activeGroupId = undefined;
-          state.revisions = [];
-          state.revisionsCursor = undefined;
+          clearRevisions();
           setNotice('ok', '已删除协作组', group.name + '（原成员已保留为独立会话）');
           await refreshCollaboration();
-        });
+        }));
         const cancelBtn = element('button', 'secondary-button', '取消');
         cancelBtn.type = 'button';
         cancelBtn.addEventListener('click', () => { page.confirmDelete = false; renderWorkspace(); });
@@ -158,6 +156,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         opt.value = agent;
         agentSel.append(opt);
       }
+      agentSel.addEventListener('change', () => { state.draftDirty = true; });
       agentField.append(agentSel);
 
       const nameField = element('label', 'field');
@@ -190,6 +189,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         node.value = opt.v;
         modeSel.append(node);
       }
+      modeSel.addEventListener('change', () => { state.draftDirty = true; });
       modeField.append(modeSel);
 
       form.append(agentField, nameField, roleField, modeField);
@@ -205,6 +205,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           box.type = 'checkbox';
           box.value = topic.id;
           box.checked = topic.id === 'model' || topic.id === 'api';
+          box.addEventListener('change', () => { state.draftDirty = true; });
           topicChecks.push(box);
           label.append(box, element('span', undefined, topic.label));
           grid.append(label);
@@ -261,7 +262,9 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
     }
 
     async function openSessionDetail(sessionId, triggerEl) {
+      const origin = state.stack.at(-1);
       const res = await sendCollab('collab.getSession', { sessionId });
+      if (state.stack.at(-1) !== origin || (triggerEl && !triggerEl.isConnected)) return;
       if (!res.ok) {
         setNotice('error', '读取会话详情失败', res.error?.message || '');
         return;
@@ -420,6 +423,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           page.inbox = reloaded.data.inbox;
           page.contextState = reloaded.data.contextState;
         }
+        if (page.blockerDraft) renderWorkspace();
         await refreshCollaboration({ skipRevisions: true });
       });
 
@@ -448,7 +452,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           }
           const joinBtn = element('button', 'secondary-button', '加入所选协作组');
           joinBtn.type = 'button';
-          joinBtn.addEventListener('click', async () => {
+          joinBtn.addEventListener('click', () => requestNavigation(async () => {
             const res = await sendCollab('collab.join', {
               sessionId: session.id,
               groupId: targetSel.value,
@@ -458,17 +462,17 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
               setNotice('error', '加入失败', res.error?.message || '');
               return;
             }
-            setNotice('ok', '已加入协作组', '默认订阅模型设计与接口协议。');
             state.stack = [];
             await refreshCollaboration({ groupId: targetSel.value });
-          });
+            setNotice('ok', '已加入协作组', '默认订阅模型设计与接口协议。');
+          }));
           memBody.append(targetSel, joinBtn);
         }
         if (!page.confirmDeleteSession) {
           const delSessBtn = element('button', 'secondary-button danger', '删除独立会话');
           delSessBtn.id = 'btn-delete-session';
           delSessBtn.type = 'button';
-          delSessBtn.addEventListener('click', () => { page.confirmDeleteSession = true; renderWorkspace(); });
+          delSessBtn.addEventListener('click', () => requestNavigation(() => { page.confirmDeleteSession = true; renderWorkspace(); }));
           memBody.append(delSessBtn);
         } else {
           const warn = element('div', 'banner warn');
@@ -481,7 +485,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           confirmBtn.id = 'btn-confirm-delete-session';
           confirmBtn.type = 'button';
           let delSessReqId = nextRequestId('dels');
-          confirmBtn.addEventListener('click', async () => {
+          confirmBtn.addEventListener('click', () => requestNavigation(async () => {
             confirmBtn.disabled = true;
             const res = await sendCollab('collab.deleteSession', {
               sessionId: session.id
@@ -497,10 +501,10 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             state.stack = [];
             setNotice('ok', '已删除独立会话', session.name);
             await refreshCollaboration();
-          });
+          }));
           const cancelBtn = element('button', 'secondary-button', '取消');
           cancelBtn.type = 'button';
-          cancelBtn.addEventListener('click', () => { page.confirmDeleteSession = false; renderWorkspace(); });
+          cancelBtn.addEventListener('click', () => requestNavigation(() => { page.confirmDeleteSession = false; renderWorkspace(); }));
           row.append(confirmBtn, cancelBtn);
           warn.append(row);
           memBody.append(warn);
@@ -518,7 +522,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           }
           const switchBtn = element('button', 'secondary-button', '换组');
           switchBtn.type = 'button';
-          switchBtn.addEventListener('click', async () => {
+          switchBtn.addEventListener('click', () => requestNavigation(async () => {
             const res = await sendCollab('collab.switchGroup', {
               groupId: membership.groupId,
               membershipId: membership.membershipId,
@@ -529,10 +533,10 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
               setNotice('error', '换组失败', res.error?.message || '');
               return;
             }
-            setNotice('ok', '已完成换组', '旧组许可已失效，新组成员已建立。');
             state.stack = [];
             await refreshCollaboration({ groupId: switchSel.value });
-          });
+            setNotice('ok', '已完成换组', '旧组许可已失效，新组成员已建立。');
+          }));
           switchRow.append(switchSel, switchBtn);
           memBody.append(switchRow);
         }
@@ -540,7 +544,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         if (!page.confirmLeave) {
           const leaveBtn = element('button', 'secondary-button danger', '移出当前组');
           leaveBtn.type = 'button';
-          leaveBtn.addEventListener('click', () => { page.confirmLeave = true; renderWorkspace(); });
+          leaveBtn.addEventListener('click', () => requestNavigation(() => { page.confirmLeave = true; renderWorkspace(); }));
           memBody.append(leaveBtn);
         } else {
           const warn = element('div', 'banner warn');
@@ -551,7 +555,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           const row = element('div', 'btn-row');
           const confirmBtn = element('button', 'secondary-button danger', '确认移出');
           confirmBtn.type = 'button';
-          confirmBtn.addEventListener('click', async () => {
+          confirmBtn.addEventListener('click', () => requestNavigation(async () => {
             const res = await sendCollab('collab.leave', {
               groupId: membership.groupId,
               membershipId: membership.membershipId
@@ -563,10 +567,10 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             setNotice('ok', '已移出协作组', '会话转为独立档案，私有职责已保留。');
             state.stack = [];
             await refreshCollaboration();
-          });
+          }));
           const cancelBtn = element('button', 'secondary-button', '取消');
           cancelBtn.type = 'button';
-          cancelBtn.addEventListener('click', () => { page.confirmLeave = false; renderWorkspace(); });
+          cancelBtn.addEventListener('click', () => requestNavigation(() => { page.confirmLeave = false; renderWorkspace(); }));
           row.append(confirmBtn, cancelBtn);
           warn.append(row);
           memBody.append(warn);

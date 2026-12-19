@@ -142,25 +142,7 @@ export function getWebviewHtml(nonce) {
         return;
       }
       if (message.type === 'collab.init' && message.protocol === 1) {
-        currentViewId = message.viewId;
-        state.context = message.context;
-        if (message.context.status !== 'ready') {
-          state.stack = [];
-          state.draftDirty = false;
-          state.pendingSwitch = null;
-          state.groups = [];
-          state.independentSessions = [];
-          state.activeGroup = undefined;
-          state.activeGroupId = undefined;
-          state.revisions = [];
-          updateTabCounts();
-          renderWorkspace();
-          return;
-        }
-        const savedGroup = state.activeGroupByRoot[message.context.selectedRootId || 'default'];
-        if (savedGroup) state.activeGroupId = savedGroup;
-        if (!state.draftDirty) state.stack = [];
-        void refreshCollaboration({ preserveEditing: true });
+        initCollaboration(message);
         return;
       }
       if (message.type === 'collab.response' && message.protocol === 1) {

@@ -33,7 +33,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
           const closeBtn = element('button', 'link-button', '关闭');
           closeBtn.type = 'button';
           closeBtn.setAttribute('aria-label', '关闭阻塞项：' + item.text);
-          closeBtn.addEventListener('click', async () => {
+          closeBtn.addEventListener('click', () => requestNavigation(async () => {
             const nextBlockers = (ctxState.openBlockers || []).map(entry =>
               entry.id === item.id
                 ? { ...entry, status: 'closed', lastTouchedEpoch: ctxState.epoch }
@@ -52,7 +52,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
             page.contextState = ctxState;
             setNotice('ok', '已关闭阻塞项', item.text);
             renderWorkspace();
-          });
+          }));
           head.append(closeBtn);
           row.append(head, element('div', 'field-hint', '创建于代次 #' + item.createdEpoch));
           bList.append(row);
@@ -63,6 +63,8 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       const addRow = element('div', 'search-row');
       const blockerInput = element('input', 'text-input');
       blockerInput.id = 'input-new-blocker';
+      blockerInput.value = page.blockerDraft || '';
+      blockerInput.addEventListener('input', () => { page.blockerDraft = blockerInput.value; });
       blockerInput.maxLength = 200;
       blockerInput.placeholder = '记录待确认阻塞（跨代保留）...';
       blockerInput.setAttribute('aria-label', '新增未关闭阻塞');
@@ -70,6 +72,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       addBlockerBtn.id = 'btn-add-blocker';
       addBlockerBtn.type = 'button';
       addBlockerBtn.addEventListener('click', async () => {
+        if (state.draftDirty) return requestNavigation(() => addBlockerBtn.click());
         const textVal = blockerInput.value.trim();
         if (!textVal) return;
         const currentList = (ctxState.openBlockers || []).filter(entry => entry.status === 'open');
@@ -97,7 +100,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         page.revision = state.stateRevision = res.stateRevision;
         ctxState.openBlockers = nextBlockers;
         page.contextState = ctxState;
-        blockerInput.value = '';
+        if (page.blockerDraft?.trim() === textVal) delete page.blockerDraft;
         setNotice('ok', '已登记未关闭阻塞', textVal);
         renderWorkspace();
       });
@@ -382,8 +385,8 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         modeSel.append(node);
       }
       modeSel.addEventListener('change', () => {
+        invalidateHandoff();
         page.targetMode = modeSel.value;
-        page.preview = null;
         renderWorkspace();
       });
       modeField.append(modeSel);
@@ -401,8 +404,8 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
           agentSel.append(opt);
         }
         agentSel.addEventListener('change', () => {
+          invalidateHandoff();
           page.targetAgent = agentSel.value;
-          page.preview = null;
           renderWorkspace();
         });
         agentField.append(agentSel);
@@ -413,7 +416,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         nameInput.id = 'input-handoff-name';
         nameInput.maxLength = 36;
         nameInput.value = page.targetName || '';
-        nameInput.addEventListener('input', () => { page.targetName = nameInput.value; page.preview = null; });
+        nameInput.addEventListener('input', () => { page.targetName = nameInput.value; invalidateHandoff(); });
         nameField.append(nameInput);
 
         const roleField = element('label', 'field');
@@ -422,7 +425,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         roleInput.id = 'input-handoff-role';
         roleInput.maxLength = 28;
         roleInput.value = page.targetRole || '';
-        roleInput.addEventListener('input', () => { page.targetRole = roleInput.value; page.preview = null; });
+        roleInput.addEventListener('input', () => { page.targetRole = roleInput.value; invalidateHandoff(); });
         roleField.append(roleInput);
 
         body.append(agentField, nameField, roleField);
@@ -452,10 +455,10 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
             tSel.append(opt);
           }
           tSel.addEventListener('change', () => {
+            invalidateHandoff();
             page.targetSessionId = tSel.value;
             const found = candidates.find(c => c.id === tSel.value);
             if (found) page.targetAgent = found.agent;
-            page.preview = null;
             renderWorkspace();
           });
           targetField.append(tSel);
@@ -478,8 +481,8 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         box.type = 'checkbox';
         box.checked = Boolean(page[item.key]);
         box.addEventListener('change', () => {
+          invalidateHandoff();
           page[item.key] = box.checked;
-          page.preview = null;
           renderWorkspace();
         });
         lbl.append(box, element('span', undefined, item.label));
@@ -488,10 +491,20 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       optField.append(grid);
       body.append(optField);
 
+      function invalidateHandoff() {
+        state.draftDirty = true;
+        page.preview = null;
+        collabMain.querySelector('#handoff-preview')?.remove();
+        genBtn.disabled = false;
+        page.loadingRequest = null;
+      }
+
       const genBtn = element('button', 'primary-button full', '生成受限接续预览');
       genBtn.id = 'btn-gen-handoff';
       genBtn.type = 'button';
       genBtn.addEventListener('click', async () => {
+        const request = {};
+        page.loadingRequest = request;
         genBtn.disabled = true;
         const res = await sendCollab('collab.handoffPreview', {
           sourceSessionId: src.id,
@@ -504,6 +517,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
           includeAgreements: page.includeAgreements,
           includeWorkNote: page.includeWorkNote
         });
+        if (state.stack.at(-1)?.page !== page || page.loadingRequest !== request) return;
         genBtn.disabled = false;
         if (!res.ok) {
           setNotice('error', '生成接续预览失败', res.error?.message || '');
@@ -520,6 +534,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       if (page.preview) {
         const pv = page.preview;
         const pSec = section('受限接续预览 · 目标 ' + pv.targetName + ' (' + pv.targetAgent + ')', pv.byteLength + ' B');
+        pSec.id = 'handoff-preview';
         const pBody = element('div', 'card-body');
         pBody.append(
           element('div', 'field-hint', '目标职责：' + pv.targetRole + ' · 指纹 ' + pv.digest.slice(0, 16)),
@@ -531,10 +546,12 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         execBtn.type = 'button';
         pv.execReqId ??= nextRequestId('hnd');
         execBtn.addEventListener('click', async () => {
+          if (page.preview !== pv || state.stack.at(-1)?.page !== page) return;
           execBtn.disabled = true;
           const res = await sendCollab('collab.executeHandoff', {
             previewId: pv.previewId
           }, { requestId: pv.execReqId });
+          if (page.preview !== pv || state.stack.at(-1)?.page !== page) return;
           execBtn.disabled = false;
           if (!res.ok) {
             if (res.error?.code === 'PREVIEW_STALE') {
@@ -547,6 +564,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
             return;
           }
           state.stateRevision = res.stateRevision;
+          state.draftDirty = false;
           state.stack = [];
           setNotice('ok', res.data.createdNewSession ? '已创建独立目标会话并复制接续包' : '已复制跨工具接续包', res.data.targetName + ' (' + res.data.targetAgent + ')');
           await refreshCollaboration();

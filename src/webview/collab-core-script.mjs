@@ -15,6 +15,9 @@ export const COLLAB_CORE_SCRIPT = `
     let collapsedSections = { models: false, recent: false };
     let currentViewId = '';
     const pendingRequests = new Map();
+    let snapshotSerial = 0;
+    let revisionSerial = 0;
+    let announcementTimer;
 
     const state = {
       tab: 'sessions',
@@ -32,7 +35,7 @@ export const COLLAB_CORE_SCRIPT = `
       revisionsFilter: 'active',
       revisionsTopic: 'all',
       revisionsQuery: '',
-      collabLoading: false,
+      switching: false,
       notice: null,
       stack: [],
       draftDirty: false,
@@ -111,8 +114,9 @@ export const COLLAB_CORE_SCRIPT = `
     }
 
     function announce(text) {
+      clearTimeout(announcementTimer);
       liveStatus.textContent = '';
-      setTimeout(() => { liveStatus.textContent = text; }, 10);
+      announcementTimer = setTimeout(() => { liveStatus.textContent = text; }, 10);
     }
 
     function setNotice(kind, title, message) {
@@ -220,27 +224,27 @@ export const COLLAB_CORE_SCRIPT = `
     }
 
     function switchTab(nextTab) {
-      state.tab = nextTab;
-      state.stack = [];
-      state.draftDirty = false;
-      state.pendingSwitch = null;
-      persistUiState();
-      for (const button of tabButtons) {
-        button.setAttribute('aria-selected', button.dataset.tab === nextTab ? 'true' : 'false');
-      }
-      if (nextTab === 'memory' && state.activeGroupId && state.revisions.length === 0) {
-        void loadRevisions(false);
-      }
-      renderWorkspace();
+      requestContextChange(() => {
+        state.tab = nextTab;
+        persistUiState();
+        for (const button of tabButtons) {
+          button.setAttribute('aria-selected', button.dataset.tab === nextTab ? 'true' : 'false');
+        }
+        if (nextTab === 'memory' && state.activeGroupId && state.revisions.length === 0) {
+          void loadRevisions(false);
+        }
+        renderWorkspace();
+      });
     }
 
     function pushPage(page, triggerEl) {
+      if (hasDraft()) return requestNavigation(() => pushPage(page, triggerEl));
       state.stack.push({ page, scrollY: window.scrollY, triggerId: triggerEl?.id || '' });
-      state.draftDirty = false;
       renderWorkspace(true);
     }
 
     function popPage() {
+      if (hasDraft()) return requestNavigation(popPage);
       const popped = state.stack.pop();
       state.draftDirty = false;
       state.pendingSwitch = null;
@@ -268,18 +272,83 @@ export const COLLAB_CORE_SCRIPT = `
       return wrap;
     }
 
+    function hasDraft() {
+      return state.draftDirty || Boolean(state.stack.at(-1)?.page.blockerDraft);
+    }
+
+    function requestNavigation(action) {
+      if (!hasDraft()) return action();
+      state.pendingSwitch = action;
+      renderContextBar();
+      document.getElementById('btn-keep-draft')?.focus();
+    }
+
     function requestContextChange(action) {
-      if (!state.draftDirty) {
+      requestNavigation(() => {
         state.stack = [];
         state.pendingSwitch = null;
         action();
-        return;
+      });
+    }
+
+    function clearRevisions() {
+      revisionSerial++;
+      state.revisions = [];
+      state.revisionsCursor = undefined;
+    }
+
+    function resetCollaboration(context) {
+      // Detach continuations owned by the previous scope, including open-detail actions.
+      pendingRequests.clear();
+      snapshotSerial++;
+      clearRevisions();
+      state.context = context;
+      state.stateRevision = 0;
+      state.stack = [];
+      state.draftDirty = false;
+      state.pendingSwitch = null;
+      state.groups = [];
+      state.independentSessions = [];
+      state.nextGroupCursor = state.nextIndependentCursor = undefined;
+      state.activeGroup = state.activeGroupId = undefined;
+      state.switching = false;
+      state.revisionsQuery = '';
+      state.notice = null;
+      clearTimeout(announcementTimer);
+      liveStatus.textContent = '';
+      collabMain.replaceChildren();
+      updateTabCounts();
+    }
+
+    function initCollaboration(message) {
+      const context = message.context;
+      const changed = currentViewId !== message.viewId || context.status !== 'ready' ||
+        context.selectedRootId !== state.context.selectedRootId;
+      currentViewId = message.viewId;
+      if (changed) {
+        resetCollaboration(context);
+        if (context.status === 'ready') state.activeGroupId = state.activeGroupByRoot[context.selectedRootId];
+        if (context.status !== 'ready') renderWorkspace();
+        else {
+          renderContextBar();
+          renderNotice();
+          renderCollabStats();
+        }
+      } else {
+        state.context = context;
+        if (!hasDraft()) state.stack = [];
       }
-      state.pendingSwitch = action;
-      renderContextBar();
+      if (context.status === 'ready') void refreshCollaboration();
     }
 
     function applySnapshotData(data, options) {
+      const nextGroup = data.activeGroup?.group.id || data.groups[0]?.id;
+      const changed = state.context.selectedRootId !== data.context.selectedRootId ||
+        (state.activeGroupId && state.activeGroupId !== nextGroup);
+      if (changed || data.context.status !== 'ready') {
+        resetCollaboration(data.context);
+        options = undefined;
+      }
       state.context = data.context;
       state.groups = options?.appendGroups ? state.groups.concat(data.groups) : data.groups;
       state.nextGroupCursor = data.nextGroupCursor;
@@ -296,7 +365,7 @@ export const COLLAB_CORE_SCRIPT = `
       } else {
         state.activeGroup = data.activeGroup;
       }
-      state.activeGroupId = data.activeGroup?.group.id || state.groups[0]?.id;
+      state.activeGroupId = nextGroup;
       const rootKey = data.context?.selectedRootId || 'default';
       if (state.activeGroupId) {
         state.activeGroupByRoot[rootKey] = state.activeGroupId;
@@ -309,22 +378,38 @@ export const COLLAB_CORE_SCRIPT = `
 
     async function refreshCollaboration(options) {
       if (!currentViewId) return;
-      state.collabLoading = true;
-      const res = await sendCollab('collab.snapshot', {
+      const rootId = options?.rootId;
+      const groupId = options?.groupId;
+      const switching = rootId || (groupId && groupId !== state.activeGroupId);
+      if (state.switching && !switching) return;
+      if (switching) {
+        resetCollaboration({ ...state.context, selectedRootId: rootId || state.context.selectedRootId });
+        state.switching = true;
+        renderContextBar();
+        renderNotice();
+        renderCollabStats();
+        collabMain.append(element('div', 'loading', '正在切换协作范围…'));
+      }
+      const serial = ++snapshotSerial;
+      const res = rootId ? await sendCollab('collab.selectRoot', { rootId }) : await sendCollab('collab.snapshot', {
         ...(options?.groupId !== undefined ? { groupId: options.groupId } : state.activeGroupId ? { groupId: state.activeGroupId } : {}),
         ...(options?.groupAfter ? { groupAfter: options.groupAfter } : {}),
         ...(options?.memberAfter ? { memberAfter: options.memberAfter } : {}),
         ...(options?.independentAfter ? { independentAfter: options.independentAfter } : {})
       });
-      state.collabLoading = false;
-      if (!res.ok) {
-        setNotice('error', '协作状态读取失败', res.error?.message || '请重试。');
-        renderWorkspace();
+      if (serial !== snapshotSerial) return;
+      state.switching = false;
+      const context = res.data?.context;
+      if (!res.ok || (hasDraft() && context?.status === 'unavailable' &&
+          context.selectedRootId === state.context.selectedRootId)) {
+        setNotice('error', '协作状态读取失败', res.error?.message || context?.error?.message || '请重试。');
+        if (switching) return refreshCollaboration();
+        if (!hasDraft()) renderWorkspace();
         return;
       }
-      state.stateRevision = res.stateRevision;
       applySnapshotData(res.data, options);
-      if (options?.preserveEditing && isEditingInCollabMain()) {
+      state.stateRevision = res.stateRevision;
+      if (hasDraft() || (options?.preserveEditing && isEditingInCollabMain())) {
         renderContextBar();
         renderCollabStats();
         return;
@@ -338,7 +423,6 @@ export const COLLAB_CORE_SCRIPT = `
 
     function isEditingInCollabMain() {
       if (state.stack.length === 0) return false;
-      if (state.draftDirty) return true;
       const active = document.activeElement;
       if (!active || !collabMain.contains(active)) return false;
       return active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT';
@@ -346,23 +430,26 @@ export const COLLAB_CORE_SCRIPT = `
 
     async function loadRevisions(append) {
       if (!state.activeGroupId) {
-        state.revisions = [];
-        state.revisionsCursor = undefined;
+        clearRevisions();
         renderWorkspace();
         return;
       }
+      const groupId = state.activeGroupId;
+      const serial = ++revisionSerial;
       const res = await sendCollab('collab.listRevisions', {
-        groupId: state.activeGroupId,
+        groupId,
         ...(append && state.revisionsCursor ? { beforeSeq: state.revisionsCursor } : {})
       });
+      if (serial !== revisionSerial || groupId !== state.activeGroupId) return;
       if (!res.ok) {
         setNotice('error', '读取共享记忆失败', res.error?.message || '');
+        if (state.tab === 'memory' && !state.stack.length) renderWorkspace();
         return;
       }
-      state.stateRevision = res.stateRevision;
+      if (res.data.revisions.some(rev => rev.groupId !== groupId)) return;
       state.revisions = append ? state.revisions.concat(res.data.revisions) : res.data.revisions;
       state.revisionsCursor = res.data.nextCursor;
-      renderWorkspace();
+      if (state.tab === 'memory' && !state.stack.length) renderWorkspace();
     }
 
     function updateTabCounts() {
@@ -396,26 +483,14 @@ export const COLLAB_CORE_SCRIPT = `
         rootSelect.addEventListener('change', () => {
           const nextRoot = rootSelect.value;
           if (!nextRoot || nextRoot === state.context.selectedRootId) return;
-          requestContextChange(async () => {
-            const res = await sendCollab('collab.selectRoot', { rootId: nextRoot });
-            if (!res.ok) {
-              setNotice('error', '切换项目失败', res.error?.message || '');
-              return;
-            }
-            state.stateRevision = res.stateRevision;
-            applySnapshotData(res.data);
-            state.revisions = [];
-            state.revisionsCursor = undefined;
-            setNotice(null);
-            renderWorkspace();
-          });
+          requestContextChange(() => refreshCollaboration({ rootId: nextRoot }));
         });
         row.append(rootSelect);
       } else if (ctx.projectLabel) {
         row.append(element('span', 'tag', ctx.projectLabel));
       }
 
-      if (ctx.status === 'ready') {
+      if (ctx.status === 'ready' && !state.switching) {
         if (state.groups.length > 0) {
           const groupSelect = element('select', 'select-input');
           groupSelect.setAttribute('aria-label', '选择协作组');
@@ -428,14 +503,7 @@ export const COLLAB_CORE_SCRIPT = `
           groupSelect.addEventListener('change', () => {
             const nextGroupId = groupSelect.value;
             if (!nextGroupId || nextGroupId === state.activeGroupId) return;
-            requestContextChange(async () => {
-              state.activeGroupId = nextGroupId;
-              state.activeGroupByRoot[state.context.selectedRootId || 'default'] = nextGroupId;
-              persistUiState();
-              state.revisions = [];
-              state.revisionsCursor = undefined;
-              await refreshCollaboration({ groupId: nextGroupId });
-            });
+            requestContextChange(() => refreshCollaboration({ groupId: nextGroupId }));
           });
           row.append(groupSelect);
         }
@@ -467,19 +535,27 @@ export const COLLAB_CORE_SCRIPT = `
         const confirmBox = element('div', 'banner warn');
         confirmBox.append(
           element('div', 'banner-title', '当前表单有未保存草稿'),
-          element('div', undefined, '切换项目或协作组会丢弃未提交草稿，并清空旧预览。')
+          element('div', undefined, '离开会丢弃未保存的修改。可继续编辑并保存后再离开。')
         );
         const actions = element('div', 'btn-row');
-        const discard = element('button', 'secondary-button danger', '放弃草稿并切换');
+        const discard = element('button', 'secondary-button danger', '放弃草稿并继续');
+        discard.id = 'btn-discard-draft';
         discard.type = 'button';
         discard.addEventListener('click', () => {
           const run = state.pendingSwitch;
           state.pendingSwitch = null;
           state.draftDirty = false;
-          state.stack = [];
+          const page = state.stack.at(-1)?.page;
+          if (page) {
+            delete page.blockerDraft;
+            delete page.draftName;
+            delete page.draft;
+          }
+          renderContextBar();
           if (run) run();
         });
-        const keep = element('button', 'secondary-button', '留在当前编辑');
+        const keep = element('button', 'secondary-button', '继续编辑');
+        keep.id = 'btn-keep-draft';
         keep.type = 'button';
         keep.addEventListener('click', () => {
           state.pendingSwitch = null;
@@ -513,16 +589,7 @@ export const COLLAB_CORE_SCRIPT = `
         for (const root of ctx.roots) {
           const btn = element('button', 'primary-button', root.label);
           btn.type = 'button';
-          btn.addEventListener('click', async () => {
-            const res = await sendCollab('collab.selectRoot', { rootId: root.id });
-            if (!res.ok) {
-              setNotice('error', '无法打开所选项目', res.error?.message || '');
-              return;
-            }
-            state.stateRevision = res.stateRevision;
-            applySnapshotData(res.data);
-            renderWorkspace();
-          });
+          btn.addEventListener('click', () => void refreshCollaboration({ rootId: root.id }));
           list.append(btn);
         }
         empty.append(list);
@@ -568,6 +635,7 @@ export const COLLAB_CORE_SCRIPT = `
     }
 
     function renderWorkspace(focusHeading) {
+      if (!hasDraft()) state.pendingSwitch = null;
       renderContextBar();
       renderNotice();
       renderCollabStats();

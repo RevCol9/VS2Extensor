@@ -121,6 +121,7 @@ async function setupHost(t, options = {}) {
 
   return {
     controller,
+    workerClient,
     dataRoot,
     rootA,
     rootB,
@@ -297,6 +298,67 @@ test('restore copy requests share one clipboard write and expire with their view
   const stale = await env.controller.handleRawMessage({ ...request, viewId: 'next-view' });
   assert.ok(stale && !stale.ok && stale.error.code === 'PREVIEW_STALE');
   assert.equal(env.clipboardWrites.length, 1);
+});
+
+test('M04-R2 invalidation between Worker verification and clipboard commit cancels all copy paths', async t => {
+  const env = await setupHost(t);
+  const open = env.workerClient.open.bind(env.workerClient);
+  let interrupt = '';
+  function invalidate(/** @type {string} */ operation) {
+    if (operation !== interrupt) return;
+    interrupt = '';
+    env.controller.unbindView('old');
+  }
+  env.workerClient.open = async (...args) => {
+    const result = await open(...args);
+    if (!result.ok) return result;
+    const { query, mutate } = result.data;
+    return { ...result, data: { ...result.data,
+      query: async (...args) => {
+        const reply = await query(...args);
+        invalidate(args[0]);
+        return reply;
+      },
+      mutate: async (...args) => {
+        const reply = await mutate(...args);
+        invalidate(args[0]);
+        return reply;
+      }
+    } };
+  };
+  env.controller.bindView('old');
+  /** @param {string} type @param {Record<string, unknown>} payload */
+  async function run(type, payload) {
+    const res = await env.send('old', type, payload);
+    if (!res.ok) assert.fail(type + ': ' + res.error.code);
+    return /** @type {any} */ (res.data);
+  }
+  const { groupId } = await run('collab.createGroup', { name: 'Group' });
+  const { sessionId } = await run('collab.createSession', { agent: 'Codex', name: 'A', role: 'Dev' });
+  const { membershipId } = await run('collab.join', { sessionId, groupId, topics: ['api'] });
+  await run('collab.publish', { groupId, subject: 'api', topic: 'api', title: 'v1', body: 'body', risk: 'normal' });
+  const target = { sourceSessionId: sessionId, targetMode: 'new', targetAgent: 'Codex', targetName: 'B', targetRole: 'Dev' };
+  for (const [preview, payload, action, operation] of /** @type {const} */ ([
+    ['preview', { groupId, membershipId, seqs: [1] }, 'copy', 'getDeliverableRevisions'],
+    ['restorePreview', { sessionId }, 'copyRestore', 'getRestoreBundle'],
+    ['handoffPreview', target, 'executeHandoff', 'getRestoreBundle'],
+    ['handoffPreview', target, 'executeHandoff', 'createSession']
+  ])) {
+    env.controller.bindView('old');
+    const { previewId } = await run('collab.' + preview, payload);
+    interrupt = operation;
+    const res = await env.send('old', 'collab.' + action, { previewId });
+    assert.equal(interrupt, '');
+    assert.ok(!res.ok && res.error.code === 'INVALID_VIEW');
+    assert.equal(env.clipboardWrites.length, 0);
+  }
+  env.controller.bindView('after');
+  const snapshot = await env.send('after', 'collab.snapshot');
+  assert.ok(snapshot.ok && snapshot.data && 'independentSessions' in snapshot.data);
+  assert.equal(snapshot.data.independentSessions.length, 1, 'only the already committed target survives');
+  const detail = await env.send('after', 'collab.getSession', { sessionId });
+  assert.ok(detail.ok && detail.data && 'contextState' in detail.data);
+  assert.equal(detail.data.contextState.latestRestore, undefined);
 });
 
 test('restore copy distinguishes clipboard failure from a conflicting write during copy', async t => {

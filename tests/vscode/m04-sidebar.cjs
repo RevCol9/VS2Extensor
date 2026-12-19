@@ -400,7 +400,12 @@ exports.exerciseMain = async (puppeteer, root, child) => {
     // Restore usage sources, discard draft via back, switch to Stats tab and verify sync progress independence
     await h.hostCall('updateSetting', { key: 'extensor.includeCodex', value: true });
     await h.hostCall('updateSetting', { key: 'extensor.includeClaude', value: true });
+    await frame.click('#refresh');
+    await frame.click('#tab-stats');
+    await frame.click('#btn-keep-draft');
+    assert.equal(await draftTitleInput.evaluate(el => el.value), 'UNSAVED_DRAFT_TITLE_U09');
     await frame.click('#btn-page-back');
+    await frame.click('#btn-discard-draft');
     await frame.click('#tab-stats');
     await waitText(h.wait, frame, '0 / 1 已手工核实接收', 'collab stats shown');
     await frame.click('[data-scope="all"]');

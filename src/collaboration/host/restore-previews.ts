@@ -319,7 +319,7 @@ export class RestorePreviewStore {
   ): Promise<CollabResponseMessage> {
     const preview = this.restoreEntries.get(request.payload.previewId);
     if (!preview || preview.viewId !== request.viewId || preview.projectId !== ctx.projectId ||
-      this.now() > preview.expiresAtMs || !preview.text) {
+      this.now() >= preview.expiresAtMs || !preview.text) {
       if (preview) this.restoreEntries.delete(preview.previewId);
       return failureResponse(request.requestId, request.viewId, 0, {
         code: 'PREVIEW_STALE',
@@ -355,7 +355,8 @@ export class RestorePreviewStore {
     }));
 
     const currentMemberId = verify.data.detail.membership?.membershipId;
-    if (verify.stateRevision !== preview.stateRevision ||
+    if (this.restoreEntries.get(preview.previewId) !== preview || this.now() >= preview.expiresAtMs ||
+      verify.stateRevision !== preview.stateRevision ||
       verify.data.contextState.epoch !== preview.epoch ||
       currentMemberId !== preview.membershipId ||
       rebuilt.status !== 'ready' ||
@@ -536,7 +537,7 @@ export class RestorePreviewStore {
   ): Promise<CollabResponseMessage> {
     const preview = this.handoffEntries.get(request.payload.previewId);
     if (!preview || preview.viewId !== request.viewId || preview.projectId !== ctx.projectId ||
-      this.now() > preview.expiresAtMs || !preview.text) {
+      this.now() >= preview.expiresAtMs || !preview.text) {
       if (preview) this.handoffEntries.delete(preview.previewId);
       return failureResponse(request.requestId, request.viewId, 0, {
         code: 'PREVIEW_STALE',
@@ -616,7 +617,8 @@ export class RestorePreviewStore {
       }
     ));
 
-    if ((!retryCreation && sourceVerify.stateRevision !== preview.stateRevision) ||
+    if (this.handoffEntries.get(preview.previewId) !== preview || this.now() >= preview.expiresAtMs ||
+      (!retryCreation && sourceVerify.stateRevision !== preview.stateRevision) ||
       sourceVerify.data.detail.membership?.membershipId !== preview.sourceMembershipId ||
       rebuilt.status !== 'ready' ||
       rebuilt.digest !== preview.digest) {
@@ -644,7 +646,9 @@ export class RestorePreviewStore {
         mode: 'confirm'
       }, request.requestId) as WorkerQueryResult<string>;
       if (!created.ok) return mapFailure(request, created);
-      if ((retryCreation && !created.replayed) || created.stateRevision !== preview.stateRevision + 1) {
+      // Target creation can commit after the original view was invalidated.
+      if (this.handoffEntries.get(preview.previewId) !== preview || this.now() >= preview.expiresAtMs ||
+          (retryCreation && !created.replayed) || created.stateRevision !== preview.stateRevision + 1) {
         this.handoffEntries.delete(preview.previewId);
         return failureResponse(request.requestId, request.viewId, created.stateRevision, {
           code: 'PREVIEW_STALE', message: '目标会话创建后协作状态已变化，请重新预览。'

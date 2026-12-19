@@ -222,8 +222,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         publishReqId = nextRequestId('pub');
         state.draftDirty = false;
         state.stack = [];
-        state.revisions = [];
-        state.revisionsCursor = undefined;
+        clearRevisions();
         setNotice('ok', '已发布 v' + res.data.seq, titleInput.value.trim());
         await refreshCollaboration({ groupId: page.groupId });
       });
@@ -500,6 +499,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
 
     async function openRevisionDetail(groupId, seq, triggerEl) {
       const res = await sendCollab('collab.getRevision', { groupId, seq });
+      if (groupId !== state.activeGroupId || (triggerEl && !triggerEl.isConnected)) return;
       if (!res.ok) {
         setNotice('error', '读取修订详情失败', res.error?.message || '');
         return;
@@ -584,8 +584,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
             return;
           }
           state.stack = [];
-          state.revisions = [];
-          state.revisionsCursor = undefined;
+          clearRevisions();
           setNotice('ok', isDelete ? '已清除正文' : '已撤回修订', 'v' + rev.seq + ' 已停止分发。');
           await refreshCollaboration({ groupId: rev.groupId });
         });
