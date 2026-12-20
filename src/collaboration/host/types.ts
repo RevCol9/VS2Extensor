@@ -105,7 +105,7 @@ export interface CollabConfirmReceiptData {
   replayed: boolean;
 }
 
-export type CollabSessionDetailData = SessionPage;
+export type CollabSessionDetailData = SessionPage & { pullAvailable?: boolean };
 
 export interface CollabRestorePreviewData {
   previewId: string;

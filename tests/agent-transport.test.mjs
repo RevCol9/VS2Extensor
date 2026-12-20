@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { frameReader, openPullChannel, toolList } from '../src/collaboration/adapters/context-mcp';
+import { frameReader, matchesCodexThread, openPullChannel, toolList } from '../src/collaboration/adapters/context-mcp';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile, readFile, link, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -11,6 +11,19 @@ import { exchange, pairCodexFile } from '../src/collaboration/adapters/local-pip
 import { currentUser } from '../src/collaboration/adapters/codex-file';
 
 const worker = resolve('dist/pairing-worker.cjs');
+test('M06-07 CLI metadata must identify one root across all envelopes', () => {
+  const turn = { session_id: 'A', thread_id: 'A', turn_id: 'turn', turn_trigger: 'user', sandbox_mode: 'read-only' };
+  const meta = { threadId: 'A', sessionId: 'A', callId: 'call', itemId: 'item', windowId: 'window',
+    progressToken: 1, 'x-codex-turn-metadata': turn };
+  assert.equal(matchesCodexThread(meta, 'A'), true);
+  assert.equal(matchesCodexThread({ threadId: 'A' }, 'A'), true);
+  for (const other of [{ sessionId: 'B' }, { threadId: 'B' }, { agentId: 'child' },
+    ...[{ thread_id: 'B' }, { session_id: 'B' }, { agent_id: 'child' }, { parent_thread_id: 'A' }].map(
+      extra => ({ 'x-codex-turn-metadata': { ...turn, ...extra } }))]) {
+    assert.equal(matchesCodexThread({ ...meta, ...other }, 'A'), false);
+  }
+});
+
 test('M06-05 Windows relay checks launcher, thread, strict arguments, and disconnect before sending',
   { skip: process.platform !== 'win32', timeout: 15000 }, async t => {
     for (const wrongParent of [true, false]) {
@@ -23,7 +36,9 @@ test('M06-05 Windows relay checks launcher, thread, strict arguments, and discon
       const actions = [];
       /** @type {import('node:child_process').ChildProcessWithoutNullStreams[]} */
       const peers = [];
+      let closed = 0;
       const connected = await openPullChannel({
+        onClose() { closed++; },
         signal: abort.signal, current: async () => valid, bindingId: 'bound', threadId: 'expected-thread',
         connection: {
           projectId: 'project', databasePath: '', isActive: () => true,
@@ -99,6 +114,7 @@ test('M06-05 Windows relay checks launcher, thread, strict arguments, and discon
       assert.deepEqual(reports[2], { action: 'settle', ...common, owner, outcome: 'failed', seqs: [1, 2] });
       abort.abort();
       assert.equal(actions.at(-1), 'disconnect');
+      assert.equal(closed, 1);
     }
   });
 

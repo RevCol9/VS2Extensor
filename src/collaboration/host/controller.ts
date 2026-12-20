@@ -45,8 +45,9 @@ export interface CollaborationHostDependencies {
   getDataRoot(): string;
   writeClipboard(text: string): Promise<void>;
   approvePairing?: ApprovePairing;
+  codexAvailable?(): Promise<boolean>;
   openPull?(active: ActiveProjectBinding, binding: NativeSource & { id: string },
-    signal: AbortSignal, current: () => Promise<boolean>): Promise<boolean>;
+    signal: AbortSignal, current: () => Promise<boolean>, onClose: () => void): Promise<boolean>;
   resolveRealPath?(path: string): Promise<string>;
   now?(): number;
   newId?(): string;
@@ -235,7 +236,7 @@ export class CollaborationHostController {
         return successResponse(requestId, viewId, expectedStateRevision, null);
       }
       const unavailable = () => failureResponse(requestId, viewId, 0, {
-        code: 'NOT_AUTHORIZED', message: '连接未建立。请核对本机 Codex 安装、绑定与成员状态，或使用手工交接。'
+        code: 'NOT_AUTHORIZED', message: '连接未建立。请检查终端内是否有待处理的提示，核对绑定后重试或手工交接。'
       });
       const open = this.deps.openPull;
       if (!open || this.deps.getWorkspaceState().environmentId !== 'local:win32') return unavailable();
@@ -246,8 +247,11 @@ export class CollaborationHostController {
       this.stopPull(sessionId);
       const controller = new AbortController();
       this.channels.set(sessionId, controller);
-      const connected = await open(resolved.active, result.data, controller.signal, stillCurrent).catch(() => false);
-      if (!connected || controller.signal.aborted) {
+      const closed = () => {
+        if (this.channels.get(sessionId) === controller) this.channels.delete(sessionId);
+      };
+      const connected = await open(resolved.active, result.data, controller.signal, stillCurrent, closed).catch(() => false);
+      if (!connected || this.channels.get(sessionId) !== controller) {
         if (this.channels.get(sessionId) === controller) this.stopPull(sessionId);
         return unavailable();
       }
@@ -320,6 +324,15 @@ export class CollaborationHostController {
           this.activeProject = undefined;
         }
       }
+    }
+    if (request.type === 'collab.getSession' && response.ok && response.data && 'detail' in response.data &&
+        response.data.bindingSuffix && !request.payload.pendingOnly && !request.payload.beforeSeq) {
+      const available = this.deps.getWorkspaceState().environmentId === 'local:win32' &&
+        !!this.deps.openPull && await this.deps.codexAvailable?.();
+      if (!this.isStillCurrent(request.viewId, versionAtStart)) {
+        return failureResponse(request.requestId, request.viewId, 0, { code: 'INVALID_VIEW', message: '项目已切换。' });
+      }
+      response.data.pullAvailable = available === true;
     }
     if (response.ok && (request.type === 'collab.leave' || request.type === 'collab.switchGroup' ||
         request.type === 'collab.deleteSession' || request.type === 'collab.deleteGroup')) {

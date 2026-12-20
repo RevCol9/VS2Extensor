@@ -277,6 +277,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         inbox: res.data.inbox,
         contextState: res.data.contextState,
         bindingSuffix: res.data.bindingSuffix,
+        pullAvailable: res.data.pullAvailable,
         confirmLeave: false
       }, triggerEl);
     }
@@ -324,7 +325,10 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           });
           controls.append(button);
         }
-        if (page.bindingSuffix && membership && session.mode !== 'paused') {
+        if (page.bindingSuffix && membership && session.mode !== 'paused' && !page.pullAvailable) {
+          idBanner.append(element('div', 'field-hint', '当前环境不支持 Codex 终端拉取，可使用手工交接。'));
+        }
+        if (page.pullAvailable && page.bindingSuffix && membership && session.mode !== 'paused') {
           for (const start of [true, false]) {
             const button = element('button', 'link-button', start ? '启动 Codex 拉取' : '停止拉取');
             button.type = 'button';
@@ -332,6 +336,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             button.addEventListener('click', async () => {
               if (state.stack.at(-1)?.page !== page || button.disabled) return;
               button.disabled = true;
+              if (start) setNotice('warn', '等待 Codex 连接', '请检查终端提示。连接后仍需主动读取和确认。');
               const res = await sendCollab(start ? 'collab.openPull' : 'collab.stopPull',
                 { sessionId: session.id }, { expectedStateRevision: page.revision });
               button.disabled = false;
@@ -476,6 +481,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           page.inbox = reloaded.data.inbox;
           page.contextState = reloaded.data.contextState;
           page.bindingSuffix = reloaded.data.bindingSuffix;
+          page.pullAvailable = reloaded.data.pullAvailable;
         }
         if (page.blockerDraft) renderWorkspace();
         await refreshCollaboration({ skipRevisions: true });

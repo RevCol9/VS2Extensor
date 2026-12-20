@@ -1,0 +1,206 @@
+import * as vscode from 'vscode';
+import { strict as assert } from 'node:assert';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { openPullChannel } from '../../src/collaboration/adapters/context-mcp';
+import { pairCodexFile } from '../../src/collaboration/adapters/local-pipe';
+import { codexTerminalOptions } from '../../src/collaboration/host/codex-terminal';
+import { CollaborationHostController } from '../../src/collaboration/host/controller';
+import { CollaborationWorkerClient } from '../../src/collaboration/storage/worker-client';
+import type { CollabSessionDetailData } from '../../src/collaboration/host/types';
+import { scriptedModel } from './codex-model';
+
+const cwd = join(__dirname, 'workspace');
+const home = join(__dirname, 'codex');
+const worker = (name: string) => join(process.env.EXTENSOR_TEST_DIST!, name + '.cjs');
+
+function rollout() {
+  const id = randomUUID();
+  const dir = join(home, 'sessions', '2026', '12', '20');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, 'rollout-2026-12-20T03-45-00-' + id + '.jsonl');
+  const timestamp = '2026-12-20T03:45:00.000Z';
+  writeFileSync(file, JSON.stringify({ timestamp, type: 'session_meta', payload: {
+    id, timestamp, cwd, originator: 'codex_vscode', cli_version: '0.179.0', source: 'vscode',
+    model_provider: 'fixture', base_instructions: { text: 'Synthetic integration test.' }
+  } }) + '\n', { flag: 'wx' });
+  return { id, file };
+}
+
+function plan(text: string, seq: number) {
+  assert.ok(text.includes('DECISION_' + seq) && !text.includes('PRIVATE_'), 'Wrong content or leaked role');
+  assert.equal(text.match(/DECISION_\d+/g)?.length, 1);
+  const header = JSON.parse(text.split('\n')[0]);
+  assert.deepEqual(header.seqs, [seq]);
+  assert.equal(typeof header.planId, 'string');
+  return header as { planId: string; seqs: number[] };
+}
+
+export async function run() {
+  assert.equal(relative(home, process.env.CODEX_HOME ?? ''), '');
+  const signal = AbortSignal.timeout(135_000);
+  const report: Record<string, unknown> = { vscode: vscode.version, node: process.version };
+  const terminals: vscode.Terminal[] = [];
+  const a = await scriptedModel(signal);
+  const b = await scriptedModel(signal);
+  const first = rollout(), second = rollout();
+  const files = new Map<string, string>();
+  let stage = 'setup';
+  let calls = 0, channels = 0;
+  function host() {
+    const controller = new CollaborationHostController({
+      workerClient: new CollaborationWorkerClient(worker('collaboration-worker')),
+      getDataRoot: () => join(__dirname, 'data'),
+      getWorkspaceState: () => ({ trusted: vscode.workspace.isTrusted, environmentId: 'local:win32',
+        roots: [{ id: 'test', label: 'test', fsPath: cwd, scheme: 'file' }] }),
+      async writeClipboard() { throw Error('Unexpected clipboard access'); },
+      async codexAvailable() { return true; },
+      async approvePairing({ sessionId, revoke }, cancel) {
+        return revoke ? 'revoke' : pairCodexFile(worker('pairing-worker'), cwd, home, files.get(sessionId)!, cancel);
+      },
+      async openPull(active, binding, cancel, current, closed) {
+        const threadId = binding.nativeSessionId;
+        assert.ok(threadId === first.id || threadId === second.id);
+        const model = threadId === first.id ? a : b;
+        channels++;
+        return openPullChannel({
+          signal: cancel, current, threadId, bindingId: binding.id,
+          onClose() { channels--; closed(); },
+          connection: { ...active.connection, mutate(...args) { calls++; return active.connection.mutate(...args); } },
+          async launch(env) {
+            const options = codexTerminalOptions(process.env.EXTENSOR_TEST_CODEX!, cwd, home,
+              worker('context-mcp'), threadId, env);
+            assert.ok(Array.isArray(options.shellArgs));
+            // Scoped only to the disposable CLI processes. No account, model key or config file.
+            const overrides = ['model_provider="fixture"', 'model_providers.fixture={name="fixture",base_url="' +
+              model.url + '",wire_api="responses"}', 'sandbox_mode="read-only"', 'check_for_update_on_startup=false',
+              'analytics.enabled=false', 'feedback.enabled=false', 'projects={' + JSON.stringify(cwd) +
+              '={trust_level="trusted"}}', 'mcp_servers.extensor.default_tools_approval_mode="approve"'];
+            options.shellArgs.splice(-2, 0, ...overrides.flatMap(v => ['-c', v]));
+            options.shellArgs.push('Extensor synthetic test');
+            const terminal = vscode.window.createTerminal(options);
+            terminals.push(terminal);
+            terminal.show(true);
+            return terminal.processId;
+          }
+        });
+      }
+    });
+    const viewId = randomUUID();
+    controller.bindView(viewId);
+    async function send<T = unknown>(op: string, payload: object, revision?: number) {
+      const result = await controller.handleRawMessage({ type: 'collab.' + op, protocol: 1, viewId,
+        requestId: randomUUID(), payload, ...(revision === undefined ? {} : { expectedStateRevision: revision }) });
+      if (!result?.ok) throw Error(op + ': ' + result?.error.code);
+      return { data: result.data as T, revision: result.stateRevision };
+    }
+    const session = (sessionId: string) => send<CollabSessionDetailData>('getSession', { sessionId });
+    return { controller, send, session, async change(op: string, sessionId: string) {
+      await send(op, { sessionId }, (await session(sessionId)).revision);
+    } };
+  }
+  const main = host(), other = host();
+  try {
+    const { groupId } = (await main.send<{groupId: string}>('createGroup', { name: 'test' })).data;
+    async function create(role: string, file: string) {
+      const { sessionId } = (await main.send<{sessionId: string}>('createSession',
+        { agent: 'Codex', name: 'Same name', role })).data;
+      const { membershipId } = (await main.send<{membershipId: string}>('join',
+        { sessionId, groupId, topics: ['api'] })).data;
+      files.set(sessionId, file);
+      await main.change('pairSession', sessionId);
+      return { sessionId, membershipId };
+    }
+    const left = await create('PRIVATE_ALGORITHM', first.file);
+    const right = await create('PRIVATE_BACKEND', second.file);
+    async function grant(member: typeof left, seq: number) {
+      await main.send('publish', { groupId, topic: 'api', subject: 'contract-' + seq,
+        title: 'Contract', body: 'DECISION_' + seq, risk: 'critical' });
+      const preview = await main.send<{previewId: string}>('preview', {
+        groupId, membershipId: member.membershipId, seqs: [seq]
+      });
+      await main.send('approveContext', { previewId: preview.data.previewId, criticalSeqs: [seq] });
+    }
+    const inbox = async (target: typeof left) => (await main.session(target.sessionId)).data.inbox!;
+    await grant(right, 1);
+    assert.equal(channels, 0);
+    stage = 'terminals';
+    await main.change('openPull', left.sessionId);
+    await main.change('openPull', right.sessionId);
+    await Promise.all([a.next(), b.next()]);
+    assert.equal(channels, 2);
+    assert.equal((await inbox(right)).counts.received, 0);
+    stage = 'B only';
+    assert.ok((await a.call('get_context')) === '', 'A must get empty content');
+    const one = plan(await b.call('get_context'), 1);
+    assert.equal((await inbox(right)).counts.received, 0);
+    stage = 'wrong connection';
+    assert.ok(!(await a.call('acknowledge', one)).includes('Acknowledged'));
+    assert.equal((await inbox(right)).counts.received, 0);
+    stage = 'receipt';
+    assert.ok((await b.call('acknowledge', one)).includes('Acknowledged'));
+    assert.equal((await inbox(right)).items[0].evidence, 'agent');
+    assert.equal((await inbox(left)).counts.received, 0);
+    stage = 'A only';
+    await grant(left, 2);
+    assert.ok((await b.call('get_context')) === '');
+    const two = plan(await a.call('get_context'), 2);
+    stage = 'swap';
+    for (const member of [left, right]) await other.change('unpairSession', member.sessionId);
+    files.set(left.sessionId, second.file);
+    files.set(right.sessionId, first.file);
+    for (const member of [left, right]) await other.change('pairSession', member.sessionId);
+    await grant(right, 3);
+    assert.ok(!(await a.call('acknowledge', two)).includes('Acknowledged'));
+    for (const model of [a, b]) assert.ok((await model.call('get_context')) === '');
+    assert.equal((await inbox(left)).counts.received, 0);
+    assert.equal((await inbox(right)).counts.received, 1);
+    report.staleRejected = true;
+    stage = 'offline';
+    await main.change('stopPull', left.sessionId);
+    const beforeOffline = calls;
+    const start = performance.now();
+    const unavailable = await a.call('get_context');
+    assert.ok(!unavailable.includes('DECISION_') && performance.now() - start < 10000);
+    report.offlineMs = Math.round(performance.now() - start);
+    assert.equal(calls, beforeOffline);
+    a.finish();
+    b.finish();
+    await delay(1000);
+    stage = 'reconnect';
+    terminals[0].dispose();
+    await other.change('openPull', right.sessionId);
+    await a.next();
+    const three = plan(await a.call('get_context'), 3);
+    assert.ok((await a.call('acknowledge', three)).includes('Acknowledged'));
+    assert.equal((await inbox(right)).counts.received, 2);
+    assert.equal((await inbox(left)).counts.received, 0);
+    report.newConnection = true;
+    a.finish();
+    await delay(1000);
+    stage = 'idle';
+    const before = [calls, a.requests(), b.requests()];
+    await delay(60000);
+    assert.deepEqual([calls, a.requests(), b.requests()], before);
+    assert.equal(channels, 2);
+    report.idleSeconds = 60;
+    report.idleCalls = 0;
+    stage = 'teardown';
+    await main.change('stopPull', right.sessionId);
+    await other.change('stopPull', right.sessionId);
+    assert.equal(channels, 0);
+    report.passed = true;
+  } catch (error) {
+    report.failedStage = stage;
+    report.error = error instanceof Error ? error.message.slice(0, 150) : 'unknown';
+    throw error;
+  } finally {
+    await Promise.all([main.controller.dispose(), other.controller.dispose()]);
+    a.close();
+    b.close();
+    for (const terminal of terminals) terminal.dispose();
+    writeFileSync(join(__dirname, 'report.json'), JSON.stringify({ ...report, channels, calls }));
+  }
+}

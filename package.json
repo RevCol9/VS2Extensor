@@ -153,6 +153,7 @@
     "pretest": "npm run build",
     "test": "tsx --test tests/*.test.mjs",
     "test:host": "npm run build && node scripts/test-vscode.mjs",
+    "test:codex": "npm run build && node scripts/test-codex-dual.mjs",
     "bench:collaboration": "npm run build && tsx scripts/benchmark-collaboration.mjs",
     "typecheck": "tsc --noEmit",
     "check": "node --check dist/extension.cjs && node --check dist/scan-worker.cjs && node --check dist/collaboration-worker.cjs && node --check dist/pairing-worker.cjs && node --check dist/context-mcp.cjs",

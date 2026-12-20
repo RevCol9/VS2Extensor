@@ -45,12 +45,33 @@ export function frameReader(receive: (line: string | null) => void) {
   };
 }
 
+// App Server's direct calls carry threadId. The CLI also sends a turn envelope.
+// Treat every identity field as a constraint, never as a choice of recipient.
+const turnFields = new Set([
+  'session_id', 'thread_id', 'turn_id', 'turn_trigger', 'turn_started_at_unix_ms',
+  'model', 'reasoning_effort', 'sandbox', 'sandbox_mode', 'auto_review_enabled',
+  'node_repl_auto_review_required', 'node_repl_disabled', 'codex_version'
+]);
+
+export function matchesCodexThread(meta: unknown, expected: string): boolean {
+  if (!record(meta) || meta.threadId !== expected) return false;
+  const turn = meta['x-codex-turn-metadata'];
+  if (turn === undefined) return Object.keys(meta).every(k => k === 'threadId' || k === 'progressToken');
+  return meta.sessionId === expected && record(turn) &&
+    turn.thread_id === expected && turn.session_id === expected &&
+    Object.keys(meta).every(k => ['threadId', 'sessionId', 'callId', 'itemId', 'windowId',
+      'progressToken', 'x-codex-turn-metadata'].includes(k)) &&
+    Object.entries(turn).every(([key, value]) => turnFields.has(key) &&
+      (value === null || typeof value !== 'object'));
+}
+
 interface PullOptions {
   connection: ProjectConnection;
   bindingId: string;
   threadId: string;
   signal: AbortSignal;
   current(): Promise<boolean>;
+  onClose?(): void;
   launch(env: { EXTENSOR_PIPE: string; EXTENSOR_TICKET: string }): Promise<number | undefined>;
 }
 
@@ -83,6 +104,7 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     peer?.destroy();
     if (authenticated && connection.isActive()) void mutate('disconnect').catch(() => {});
     finish(false);
+    options.onClose?.();
   }
 
   async function pull(id: unknown, tokens: number) {
@@ -147,9 +169,8 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     if (method === 'ping') return reply(id, {});
     if (method === 'tools/list') return reply(id, toolList);
     if (method !== 'tools/call') return reply(id, null, -32601);
-    if (!record(params) || (params.name !== 'get_context' && params.name !== 'acknowledge') || !record(params._meta) ||
-        params._meta.threadId !== options.threadId ||
-        Object.keys(params._meta).some(key => key !== 'threadId' && key !== 'progressToken') ||
+    if (!record(params) || (params.name !== 'get_context' && params.name !== 'acknowledge') ||
+        !matchesCodexThread(params._meta, options.threadId) ||
         Object.keys(params).some(key => !['name', '_meta', 'arguments'].includes(key))) return reply(id, empty);
     const args = params.arguments === undefined ? {} : params.arguments;
     if (busy) return reply(id, null, -32000);

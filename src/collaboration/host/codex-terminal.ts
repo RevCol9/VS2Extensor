@@ -8,18 +8,43 @@ import { openPullChannel } from '../adapters/context-mcp';
 import type { NativeSource } from '../storage/store-bindings';
 import type { ActiveProjectBinding } from './handlers';
 
-export async function startCodexTerminal(relay: string, active: ActiveProjectBinding,
-  binding: NativeSource & { id: string }, signal: AbortSignal, current: () => Promise<boolean>) {
-  const installed = vscode.extensions.getExtension('openai.chatgpt');
+function localCodex() {
   if (process.platform !== 'win32' || process.arch !== 'x64' || vscode.env.remoteName ||
-      !installed || !vscode.workspace.isTrusted || installed.extensionUri.scheme !== 'file' ||
-      binding.environmentId !== 'local:win32' || binding.adapterId !== 'codex' || binding.nativeAgentId !== null ||
+      !vscode.workspace.isTrusted) return;
+  const installed = vscode.extensions.getExtension('openai.chatgpt');
+  if (installed?.extensionUri.scheme === 'file') {
+    return join(installed.extensionPath, 'bin', 'windows-x86_64', 'codex.exe');
+  }
+}
+
+export async function codexAvailable() {
+  const executable = localCodex();
+  return !!executable && await realpath(executable).then(path => canonical(path) === canonical(executable), () => false);
+}
+
+export function codexTerminalOptions(executable: string, root: string, home: string, relay: string,
+  threadId: string, env: Record<string, string>): vscode.TerminalOptions {
+  const quote = JSON.stringify;
+  const config = 'mcp_servers.extensor={command=' + quote(process.execPath) +
+    ',args=[' + quote(relay) + '],cwd=' + quote(root) +
+    ',env={ELECTRON_RUN_AS_NODE="1"},env_vars=["EXTENSOR_PIPE","EXTENSOR_TICKET"]}';
+  return {
+    name: 'Extensor · Codex', cwd: root, shellPath: executable,
+    shellArgs: ['-c', config, 'resume', threadId],
+    env: { ...env, CODEX_HOME: home, NODE_OPTIONS: null, NODE_PATH: null },
+    isTransient: true
+  };
+}
+
+export async function startCodexTerminal(relay: string, active: ActiveProjectBinding,
+  binding: NativeSource & { id: string }, signal: AbortSignal, current: () => Promise<boolean>, onClose: () => void) {
+  const executable = localCodex();
+  if (!executable || binding.environmentId !== 'local:win32' || binding.adapterId !== 'codex' || binding.nativeAgentId !== null ||
       !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(binding.nativeSessionId)) return false;
   const home = canonical(await realpath(process.env.CODEX_HOME || join(homedir(), '.codex')));
   if (createHash('sha256').update(JSON.stringify([currentUser(), home])).digest('hex') !== binding.installationId) {
     return false;
   }
-  const executable = join(installed.extensionPath, 'bin', 'windows-x86_64', 'codex.exe');
   if (canonical(await realpath(executable)) !== canonical(executable) || signal.aborted) return false;
   const action = '打开 Codex 终端';
   const choice = await vscode.window.showWarningMessage('允许此 Codex 根线程按需读取已批准的更新？', {
@@ -33,18 +58,10 @@ export async function startCodexTerminal(relay: string, active: ActiveProjectBin
   if (choice !== action || signal.aborted || !await current() || signal.aborted) return false;
   const root = active.rootFsPath;
   return openPullChannel({
-    connection: active.connection, bindingId: binding.id, threadId: binding.nativeSessionId, signal, current,
+    connection: active.connection, bindingId: binding.id, threadId: binding.nativeSessionId, signal, current, onClose,
     async launch(env) {
-      const quote = JSON.stringify;
-      const config = 'mcp_servers.extensor={command=' + quote(process.execPath) +
-        ',args=[' + quote(relay) + '],cwd=' + quote(root) +
-        ',env={ELECTRON_RUN_AS_NODE="1"},env_vars=["EXTENSOR_PIPE","EXTENSOR_TICKET"]}';
-      const terminal = vscode.window.createTerminal({
-        name: 'Extensor · Codex', cwd: root, shellPath: executable,
-        shellArgs: ['-c', config, 'resume', binding.nativeSessionId],
-        env: { ...env, CODEX_HOME: home, NODE_OPTIONS: null, NODE_PATH: null },
-        isTransient: true
-      });
+      const terminal = vscode.window.createTerminal(
+        codexTerminalOptions(executable, root, home, relay, binding.nativeSessionId, env));
       terminal.show();
       return terminal.processId;
     }

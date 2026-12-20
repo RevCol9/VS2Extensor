@@ -56,6 +56,20 @@ function sessionUi() {
   return { state, nodes, requests, renderWorkspace, ui };
 }
 
+test('M06-07 only an available bound Codex terminal offers pull, independent of receipt status', async () => {
+  for (const pullAvailable of [true, false]) {
+    const { nodes, requests, ui } = sessionUi();
+    const open = ui.openSessionDetail('A');
+    const data = inboxResponse('A').data;
+    Object.assign(data.detail.session, { agent: 'Codex' });
+    requests[0].resolve({ ok: true, stateRevision: 7, data: { ...data, bindingSuffix: 'abcd', pullAvailable } });
+    await open;
+    assert.equal(nodes.has('btn-open-pull'), pullAvailable);
+    assert.ok(nodes.has('session-inbox-rev-1'));
+    assert.equal(requests.length, 1);
+  }
+});
+
 test('M06-03 sidebar sends only a profile reference and keeps drafts during approval', async () => {
   const { state, nodes, requests, ui } = sessionUi();
   const opening = ui.openSessionDetail('A');

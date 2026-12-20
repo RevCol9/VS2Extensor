@@ -63,7 +63,7 @@ function createFaultWorkerEntry(base, rules) {
 
 /**
  * @param {import('node:test').TestContext} t
- * @param {{ approvePairing?: import('../src/collaboration/host/pairing').ApprovePairing, environmentId?: string, trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean, clipboardFails?: boolean, onCopy?: () => Promise<void>, workerClient?: CollaborationWorkerClient }} [options]
+ * @param {{ approvePairing?: import('../src/collaboration/host/pairing').ApprovePairing, environmentId?: string, trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean, clipboardFails?: boolean, onCopy?: () => Promise<void>, workerClient?: CollaborationWorkerClient, openPull?: import('../src/collaboration/host/controller').CollaborationHostDependencies['openPull'] }} [options]
  */
 async function setupHost(t, options = {}) {
   const base = await mkdtemp(join(tmpdir(), 'extensor-m04-'));
@@ -96,6 +96,8 @@ async function setupHost(t, options = {}) {
   const controller = new CollaborationHostController({
     workerClient,
     approvePairing: options.approvePairing,
+    openPull: options.openPull,
+    codexAvailable: async () => !!options.openPull,
     getWorkspaceState: () => ({
       trusted,
       environmentId: options.environmentId ?? 'local:test',
@@ -644,6 +646,52 @@ test('M04-08 outbound safety exit frames content, neutralizes forged tags, strip
 
   const benign = redactCredentials(`id=${uuid} digest=${sha} path=/work/models/v28.onnx`);
   assert.equal(benign.redactions, 0);
+});
+
+test('M06-07 view teardown and root switches release only the current terminal connection', async t => {
+  const environmentId = 'local:win32';
+  const channels = /** @type {{signal: AbortSignal, closed: () => void}[]} */ ([]);
+  const env = await setupHost(t, {
+    environmentId, multiRoot: true,
+    approvePairing: async () => ({ environmentId, adapterId: 'codex', installationId: 'installed',
+      nativeSessionId: 'root-thread-123456', nativeAgentId: null }),
+    async openPull(_active, _binding, signal, current, closed) {
+      assert.ok(await current());
+      channels.push({ signal, closed });
+      return true;
+    }
+  });
+  const view = 'dual';
+  env.controller.bindView(view);
+  const select = (/** @type {string} */ rootId) => env.send(view, 'collab.selectRoot', { rootId });
+  assert.ok((await select('root-0')).ok);
+  const created = await env.send(view, 'collab.createSession', { agent: 'Codex', name: 'A', role: 'dev' });
+  assert.ok(created.ok && created.data && 'sessionId' in created.data);
+  const payload = { sessionId: created.data.sessionId };
+  const pair = await env.send(view, 'collab.pairSession', payload, created.stateRevision);
+  assert.ok(pair.ok);
+  const page = await env.send(view, 'collab.getSession', payload);
+  assert.ok(page.ok && page.data && 'detail' in page.data && page.data.pullAvailable);
+  const open = async () => assert.ok((await env.send(view, 'collab.openPull', payload, pair.stateRevision)).ok);
+  await open();
+  await open();
+  channels[0].closed();
+  assert.ok(channels[0].signal.aborted);
+  assert.equal(channels[1].signal.aborted, false);
+  for (let i = 0; i < 30; i++) {
+    env.controller.unbindView(view);
+    assert.ok(channels.at(-1)?.signal.aborted);
+    env.controller.bindView(view);
+    await open();
+  }
+  for (let i = 0; i < 10; i++) {
+    assert.ok((await select('root-1')).ok);
+    assert.ok(channels.at(-1)?.signal.aborted);
+    assert.ok((await select('root-0')).ok);
+    await open();
+  }
+  env.setTrusted(false);
+  assert.ok(channels.every(c => c.signal.aborted));
 });
 
 test('M06-04 preview approval and single-item revocation are distinct from manual delivery', async t => {
