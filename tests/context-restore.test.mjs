@@ -9,6 +9,7 @@ import { MIGRATIONS, readUserVersion, runMigrations, SCHEMA_VERSION } from '../s
 import { ensureCollaborationStorage } from '../src/collaboration/storage/paths';
 import { openCollaborationStore } from '../src/collaboration/storage/store';
 import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
+import { compactionFixture } from './fixtures/compaction.mjs';
 
 const PROJECT_ID = 'c'.repeat(64);
 const WORKER_PATH = join(process.cwd(), 'dist', 'collaboration-worker.cjs');
@@ -186,7 +187,7 @@ function restoreHost() {
 
   controller.bindView(viewId);
   return {
-    send, get clipboard() { return clipboard; },
+    send, compact: compactionFixture(workerClient), get clipboard() { return clipboard; },
     async dispose() {
       await controller.dispose();
       rmSync(dir, { recursive: true, force: true });
@@ -296,10 +297,7 @@ test('M05-04.2, M05-06 & M05-07 end-to-end Sample B: restore staleness, manual n
     assert.ok(rc1?.ok);
 
     // Compaction on B with no new revisions -> still reloads role + v1, manual copy never claims pull access
-    const cmp1 = await send('collab.recordCompaction', {
-      sessionId: sesB, eventId: 'cmp-b-1', source: 'synthetic', outcome: 'completed'
-    });
-    assert.ok(cmp1?.ok);
+    await host.compact(sesB, 'cmp-b-1');
 
     const rp1 = await send('collab.restorePreview', { sessionId: sesB });
     assert.ok(rp1?.ok);

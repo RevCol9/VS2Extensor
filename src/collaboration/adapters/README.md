@@ -1,6 +1,6 @@
 # Agent 会话识别与接入可行性
 
-2026-12-20 · M06-01 至 M06-07 · Windows x64
+2026-12-20 · M06-01 至 M07-01 · Windows x64
 
 **当前支持本机 Codex 根会话档案映射与受控拉取。** 仅对用户从 Extensor 明确启动的 Windows x64 Codex 终端开放拉取。其他入口仍使用手工交接，拉取后可由同一连接逐项回执。
 
@@ -66,6 +66,18 @@ npm run test:codex -- "C:\Path\To\Code.exe" (Get-Command codex.exe).Source
 [启动脚本](../../../scripts/test-codex-dual.mjs)在临时目录运行隔离的 VS Code、Codex、工作区和数据库。只允许对无上级 Git 仓库的临时项目运行。测试专用 CLI 参数为该临时项目和测试 MCP 服务启用非交互确认，沙箱只读。两个[本地响应服务](../../../tests/vscode/codex-model.ts)仅在回环地址的随机端口上响应预设请求。测试没有外部模型密钥，结束后清理临时根目录。入口不会随扩展、构建或普通单元测试启动。
 
 [验收用例](../../../tests/vscode/codex-dual.ts)通过 Host 请求发起审批，复用终端启动参数，没有点击文件选择框和原生确认框。未验证在线模型自主调用、现有 IDE 聊天标签、子代理或其他工具。工具版本变化后应重跑，未知形态保留手工路径。
+
+## 压缩事件入口
+
+[归一函数](lifecycle.ts)只处理内部通知。[合成回放](../../../tests/agent-lifecycle.test.mjs)验证了阶段判定与绑定隔离。当前没有注册真实 Hook，拉取通道也没有上报压缩的权限。侧栏只能发起手工恢复、复制与确认，原有测试用的 `collab.recordCompaction` 消息已关闭。
+
+接入真实工具时遵守以下约束。
+
+1. Host 负责认证通知连接，固定项目、档案和绑定代次。`isCurrent()` 同步判断连接归属、信任和撤权状态。归一函数在读取当前绑定前后检查连接。后续落库或外发仍须在事务内重查绑定与权限。
+2. 工具适配器先核对版本、事件名、项目路径和根线程或子代理证据，再构造内部通知。仅传 `cwd`、`session_id`、`agent_id`、`hook_event_name`，压缩启动另传 `source=compact`。根身份须独立证实后显式填 `agent_id: null`，缺失不能补空。取消和失败使用内部名称 `CompactCancelled`、`CompactFailed`。不转发原始对话或凭据。
+3. 单次压缩的稳定标识由可信适配器单独提供。同一次的多种回调必须使用同一标识，不能用会话、轮次、投递 ID、时间窗、摘要或 Token 变化代替。关联键按项目和绑定代次隔离。没有证据就省略标识。
+4. Codex、Claude Code 的候选计数源仅限有关联键的 `PostCompact`。无键的完成通知和 `SessionStart(compact)` 都只触发检查。Antigravity App、agy 只接受 `PreInvocation` 作为继续时机，尚无可信计数源。上述规则仅供适配器验收，未开放自动恢复。
+5. 标准事件只含项目、档案、绑定、阶段和可选关联键。入口本身不写库。M05 消费者仅对 `completed` 使用稳定键去重，检查、开始、取消和失败不能占用完成键或增加代次。
 
 ## 如何解读结果
 

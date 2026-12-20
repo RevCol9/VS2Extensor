@@ -405,26 +405,6 @@ export async function dispatchCollabCommand(
       });
     }
 
-    case 'collab.recordCompaction': {
-      const result = await connection.mutate('recordCompactionEvent', {
-        sessionId: request.payload.sessionId,
-        eventId: request.payload.eventId,
-        ...(request.payload.correlationKey === undefined ? {} : { correlationKey: request.payload.correlationKey }),
-        source: request.payload.source,
-        outcome: request.payload.outcome,
-        occurredAtMs: 'now',
-        ...expected
-      }, request.requestId) as WorkerQueryResult<string>;
-      if (!result.ok) return mapFailure(request, result);
-      clearAllPreviews();
-      const ref = parseRefArray(result.data);
-      return successResponse(request.requestId, request.viewId, result.stateRevision, {
-        sessionId: request.payload.sessionId,
-        epoch: typeof ref[1] === 'number' ? ref[1] : 0,
-        outcome: request.payload.outcome
-      });
-    }
-
     case 'collab.restorePreview':
       return restorePreviews.createRestorePreview(request, active);
 

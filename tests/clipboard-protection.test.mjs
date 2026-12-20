@@ -13,6 +13,7 @@ import {
   stripBidiAndInvisible
 } from '../src/collaboration/host/sanitize';
 import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
+import { compactionFixture } from './fixtures/compaction.mjs';
 
 const WORKER_PATH = resolve('dist', 'collaboration-worker.cjs');
 
@@ -71,7 +72,7 @@ async function setupClipboardHost(t) {
     return response;
   };
 
-  return { controller, clipboardWrites, send };
+  return { controller, clipboardWrites, send, compact: compactionFixture(workerClient) };
 }
 
 test('06 synthetic credential matrix redacts provider, PEM, JWT, Bearer, URL, and KV secrets', () => {
@@ -360,9 +361,7 @@ test('06 both clipboard paths keep preview===clipboard, enforce isolation, and s
     risk: 'critical'
   });
   assert.ok(p2.ok);
-  assert.ok((await host.send(viewId, 'collab.recordCompaction', {
-    sessionId: sesB, eventId: 'cmp-1', source: 'synthetic', outcome: 'completed'
-  })).ok);
+  await host.compact(sesB, 'cmp-1');
 
   // Path 2a: Restore preview & copyRestore (keep v1 out since replaced, v2 unapproved, DTO warnings/omissions clean)
   const restorePrev = await host.send(viewId, 'collab.restorePreview', { sessionId: sesB });

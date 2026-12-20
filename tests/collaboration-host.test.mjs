@@ -9,6 +9,7 @@ import { CollaborationHostController } from '../src/collaboration/host/controlle
 import { decodeCollabRequest } from '../src/collaboration/host/protocol';
 import { formatHandoffPayload, redactCredentials } from '../src/collaboration/host/sanitize';
 import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
+import { compactionFixture } from './fixtures/compaction.mjs';
 
 const WORKER_PATH = resolve('dist', 'collaboration-worker.cjs');
 const FAULTY_WORKER_FIXTURE = fileURLToPath(
@@ -292,6 +293,7 @@ test('M04-R3 group 101 remains selectable after a maximum-size page and refresh'
 test('host retries reuse the committed identities and timestamps across concurrent calls and restart', async t => {
   const env = await setupHost(t);
   const viewId = 'retry-view';
+  const compact = compactionFixture(env.workerClient);
   env.controller.bindView(viewId);
   /** @param {string} type @param {Record<string, unknown>} payload @param {string} [requestId] */
   const message = (type, payload, requestId = type) => ({ protocol: 1, viewId, type, requestId, payload });
@@ -333,7 +335,14 @@ test('host retries reuse the committed identities and timestamps across concurre
   await twice(publish);
   await twice(message('collab.confirmReceipt', { groupId, membershipId, seqs: [1] }));
   await twice(message('collab.saveBlockers', { sessionId, blockers: [] }));
-  await twice(message('collab.recordCompaction', { sessionId, eventId: 'event', source: 'manual', outcome: 'completed' }));
+  const forged = await env.send(viewId, 'collab.recordCompaction', {
+    sessionId, eventId: 'event', source: 'manual', outcome: 'completed'
+  });
+  assert.equal(forged.ok, false);
+  const [first, replay] = await Promise.all([compact(sessionId, 'event'), compact(sessionId, 'event')]);
+  assert.equal(first.stateRevision, replay.stateRevision);
+  assert.equal(first.data, replay.data);
+  assert.notEqual(first.replayed, replay.replayed);
   await twice(message('collab.confirmRestore', {
     sessionId, epoch: 1, planDigest: 'a'.repeat(64), byteLength: 42, omittedCount: 0
   }));

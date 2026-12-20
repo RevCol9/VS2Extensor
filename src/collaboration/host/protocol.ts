@@ -415,28 +415,6 @@ function decodePayload(
       return { ok: true, request: { ...envelope, type: 'collab.saveBlockers', payload: { sessionId: payload.sessionId, blockers } } };
     }
 
-    case 'collab.recordCompaction':
-      if (!hasOnlyKeys(payload, ['sessionId', 'eventId', 'correlationKey', 'source', 'outcome']) ||
-        !isOpaqueId(payload.sessionId) || !requiredString(payload.eventId, 128) ||
-        !optionalString(payload.correlationKey, 128) || !requiredString(payload.source, 64) ||
-        (payload.outcome !== 'completed' && payload.outcome !== 'cancelled' && payload.outcome !== 'unknown')) {
-        return invalid(requestId, viewId, 'Invalid compaction event payload.');
-      }
-      return {
-        ok: true,
-        request: {
-          ...envelope,
-          type: 'collab.recordCompaction',
-          payload: {
-            sessionId: payload.sessionId,
-            eventId: payload.eventId,
-            ...(payload.correlationKey === undefined ? {} : { correlationKey: payload.correlationKey }),
-            source: payload.source,
-            outcome: payload.outcome
-          }
-        }
-      };
-
     case 'collab.restorePreview': {
       const budgetTokens = payload.budgetTokens;
       const maxUtf8Bytes = payload.maxUtf8Bytes;

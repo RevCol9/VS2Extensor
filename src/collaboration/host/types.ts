@@ -6,7 +6,6 @@ import type {
 import type { ReceiveMode, Risk } from '../domain/types';
 import type { NameCursor } from '../storage/validation';
 import type {
-  CompactionOutcome,
   GroupOverviewPage,
   GroupRecord,
   MemberSummary,
@@ -297,16 +296,6 @@ export type CollabRequest =
     payload: { sessionId: string; blockers: StoredOpenBlocker[] };
   })
   | (CollabEnvelopeBase & {
-    type: 'collab.recordCompaction';
-    payload: {
-      sessionId: string;
-      eventId: string;
-      correlationKey?: string;
-      source: string;
-      outcome: CompactionOutcome;
-    };
-  })
-  | (CollabEnvelopeBase & {
     type: 'collab.restorePreview';
     payload: {
       sessionId: string;
@@ -362,7 +351,7 @@ export type CollabResponseData =
   | CollabHandoffPreviewData
   | { copied: true; previewId: string; sessionId: string; epoch: number; digest: string }
   | { copied: true; createdNewSession: boolean; targetSessionId?: string; targetAgent: string; targetName: string; digest: string }
-  | { sessionId: string; epoch: number; outcome?: CompactionOutcome; confirmed?: boolean }
+  | { sessionId: string; epoch: number; confirmed: true }
   | { revisions: RevisionSummary[]; nextCursor?: number }
   | { revision: RevisionDetail }
   | { groupId: string }
