@@ -66,7 +66,10 @@ export interface RevisionSummary {
   publishedAtMs: number;
 }
 
+export type DeliveryEvidence = 'manual' | 'agent' | 'handedOff' | 'failed' | 'unknown';
+
 export interface RevisionDeliveryStatus {
+  evidence?: DeliveryEvidence;
   membershipId: string;
   sessionId: string;
   name: string;
@@ -167,6 +170,7 @@ export interface DeliverableBatch {
 }
 
 export interface InboxItemSummary {
+  evidence?: DeliveryEvidence;
   approvalExpiresAtMs?: number;
   seq: number;
   title: string;

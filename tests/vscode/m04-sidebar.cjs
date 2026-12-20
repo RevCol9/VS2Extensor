@@ -407,15 +407,15 @@ exports.exerciseMain = async (puppeteer, root, child) => {
     await frame.click('#btn-page-back');
     await frame.click('#btn-discard-draft');
     await frame.click('#tab-stats');
-    await waitText(h.wait, frame, '0 / 1 已手工核实接收', 'collab stats shown');
+    await waitText(h.wait, frame, '0 / 1 已确认接收', 'collab stats shown');
     await frame.click('[data-scope="all"]');
     await delay(350);
     const statsAfterAll = await frame.evaluate(() => document.getElementById('collab-stats-slot')?.innerText || '');
-    assert.ok(statsAfterAll.includes('0 / 1 已手工核实接收'), 'Collab sync progress changed with usage scope!');
+    assert.ok(statsAfterAll.includes('0 / 1 已确认接收'), 'Collab sync progress changed with usage scope!');
     await frame.click('[data-scope="current"]');
     await delay(350);
     const statsAfterCurrent = await frame.evaluate(() => document.getElementById('collab-stats-slot')?.innerText || '');
-    assert.ok(statsAfterCurrent.includes('0 / 1 已手工核实接收'), 'Collab sync progress changed back on current scope!');
+    assert.ok(statsAfterCurrent.includes('0 / 1 已确认接收'), 'Collab sync progress changed back on current scope!');
     await frame.click('#tab-sessions');
 
     // 7. U05 + M04-10.2: Rapid multi-root switching (10 cycles) + project isolation + old preview invalidation

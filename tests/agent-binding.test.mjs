@@ -97,6 +97,126 @@ test('M06-05 claim is metadata only, sending is irreversible even on restart, no
   assert.equal(db.prepare('SELECT count(*) AS n FROM receipts').get()?.n, 0);
 });
 
+test('M06-06 partial and repeated receipts preserve first evidence and advance the revision only once', t => {
+  const { store, db, channel, target, claim, send } = pullSetup(t);
+  const inbox = () => ok(store.projectInbox('g', 'ma')).data;
+  const planId = claim();
+  const ack = { ...channel, action: /** @type {const} */ ('ack'), planId, seqs: [2] };
+  assert.equal(ok(store.pull(ack)).data, null);
+  assert.equal(inbox().items[1].evidence, undefined);
+  const sent = send(planId);
+  assert.ok(sent && typeof sent === 'object' && 'text' in sent);
+  assert.deepEqual(JSON.parse(sent.text.split('\n')[0]), { planId, seqs: sent.seqs });
+  assert.deepEqual([...sent.seqs].sort(), [1, 2]);
+  assert.equal(inbox().items[1].evidence, 'unknown');
+  const before = ok(store.getStateRevision()).data;
+  assert.equal(ok(store.pull({ ...ack, seqs: [1, 3] })).data, null);
+  assert.equal(ok(store.pull({ ...ack, planId: 'wrong' })).data, null);
+  for (const seqs of [[], [1, 1], [0], [1.2], Array.from({ length: 101 }, (_, i) => i + 1)]) {
+    assert.equal(store.pull({ ...ack, seqs }).ok, false);
+  }
+  assert.equal(inbox().counts.received, 0);
+  assert.equal(ok(store.pull(ack)).stateRevision, before + 1);
+  const first = db.prepare('SELECT * FROM receipts').get();
+  assert.equal(first?.source, 'agent');
+  assert.equal(ok(store.pull(ack)).stateRevision, before + 1);
+  assert.deepEqual(db.prepare('SELECT * FROM receipts').get(), first);
+  assert.equal(ok(store.pull({ ...ack, action: 'settle', seqs: [1, 2], outcome: 'unknown' })).data, true);
+  assert.equal(inbox().counts.received, 1);
+  assert.deepEqual(inbox().items.map(i => i.evidence), [undefined, 'agent', 'unknown']);
+  assert.equal(ok(store.getRevision('g', 2)).data.deliveries?.find(d => d.membershipId === 'ma')?.evidence, 'agent');
+  ok(store.confirmReceipts({ requestId: 'manual', ...target, seqs: [1, 2], receivedAtMs: 42 }));
+  const revision = ok(store.getStateRevision()).data;
+  assert.equal(ok(store.pull({ ...ack, seqs: [1, 2] })).stateRevision, revision);
+  assert.deepEqual(inbox().items.map(i => i.evidence), [undefined, 'agent', 'manual']);
+  assert.equal(db.prepare('SELECT received_ms FROM receipts WHERE seq=1').get()?.received_ms, 42);
+  assert.deepEqual(db.prepare('SELECT * FROM receipts WHERE seq=2').get(), first);
+});
+
+test('M06-06 transport settlement is per item, terminal, and never substitutes for a receipt', t => {
+  const { store, approve, channel, claim, send, request } = pullSetup(t);
+  const planId = claim();
+  send(planId);
+  const base = { ...channel, planId };
+  const report = { ...base, action: /** @type {const} */ ('settle'), seqs: [1] };
+  assert.equal(ok(store.pull({ ...report, outcome: 'failed', seqs: [1, 3] })).data, null);
+  assert.equal(ok(store.pull({ ...report, outcome: 'handedOff' })).data, true);
+  ok(store.pull({ ...report, outcome: 'failed', seqs: [2] }));
+  ok(store.pull({ ...report, outcome: 'unknown', seqs: [1, 2] }));
+  const inbox = ok(store.projectInbox('g', 'ma')).data;
+  assert.deepEqual(inbox.items.map(i => i.evidence), [undefined, 'failed', 'handedOff']);
+  const preview = ok(store.getDeliverableRevisions('g', 'ma', [1, 2]));
+  assert.equal(store.approveContext({ ...approve, expectedStateRevision: preview.stateRevision, requestId: 'renew-sent',
+    digest: formatHandoffPayload(preview.data, preview.stateRevision).digest }).ok, false);
+  assert.equal(inbox.counts.received, 0);
+  assert.equal(ok(store.pull({ ...base, action: 'ack', seqs: [1, 2] })).data, null);
+  assert.equal(ok(store.pull({ ...base, action: 'ack', seqs: [1] })).data, true);
+  assert.equal(ok(store.pull({ action: 'claim', ...request })).data, null);
+  assert.equal(ok(store.projectInbox('g', 'ma')).data.counts.received, 1);
+});
+
+test('M06-06 a lost connection, new owner, replaced binding or former member cannot confirm an old plan', t => {
+  for (const change of ['disconnect', 'rotate', 'rebind', 'leave', 'other']) {
+    const { store, db, target, channel, claim, send } = pullSetup(t);
+    const planId = claim();
+    send(planId);
+    const next = { ...channel, owner: 'new-connection' };
+    if (change === 'disconnect') ok(store.pull({ action: 'disconnect', ...channel }));
+    if (change === 'rebind') {
+      ok(store.bindSession({ sessionId: 'a', source, requestId: 'new', expectedStateRevision: ok(store.getStateRevision()).data }));
+      next.bindingId = ok(store.getBinding('a')).data?.id ?? '';
+    }
+    if (change === 'other') next.bindingId = ok(store.getBinding('b')).data?.id ?? '';
+    if (change === 'leave') ok(store.leaveGroup({ ...target, requestId: 'leave', leftAtMs: 5 }));
+    if (change !== 'disconnect' && change !== 'leave') assert.equal(ok(store.pull({ action: 'connect', ...next })).data, true);
+    for (const caller of change === 'other' ? [next] : [channel, next]) {
+      const batch = { ...caller, planId, seqs: [1] };
+      assert.equal(ok(store.pull({ ...batch, action: 'ack' })).data, null, change);
+      assert.equal(ok(store.pull({ ...batch, action: 'settle', outcome: 'handedOff' })).data, null, change);
+    }
+    assert.equal(db.prepare('SELECT count(*) AS n FROM receipts').get()?.n, 0);
+  }
+});
+
+test('M06-06 late evidence stays on its original revision and cannot clear its replacement', t => {
+  const { store, channel, claim, send } = pullSetup(t);
+  const planId = claim();
+  send(planId);
+  ok(store.publishRevision({ groupId: 'g', topic: 'api', title: 'replacement', body: 'changed',
+    risk: 'normal', status: 'active', publishedAtMs: 4, subject: 'api-1', baseSeq: 1, requestId: 'replacement' }));
+  const ack = { ...channel, planId, action: /** @type {const} */ ('ack') };
+  assert.equal(ok(store.pull({ ...ack, seqs: [4] })).data, null);
+  assert.equal(ok(store.pull({ ...ack, seqs: [1] })).data, true);
+  assert.equal(ok(store.projectInbox('g', 'ma')).data.counts.received, 0);
+});
+
+test('M06-06 v5 migration preserves manual receipts and indeterminate sends, including after rollback', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const old = MIGRATIONS.slice(0, 5);
+  assert.ok(runMigrations(db, projectId, { migrations: old }).ok);
+  db.exec(`
+    INSERT INTO groups VALUES ('g','team');
+    INSERT INTO sessions (id,agent,name,role) VALUES ('a','Codex','A','dev');
+    INSERT INTO memberships VALUES ('g','ma','a',1,NULL);
+    INSERT INTO subscriptions VALUES ('g','ma','api');
+    INSERT INTO revisions VALUES ('g',1,'one',NULL,NULL,'api','first','text',0,'active',1),
+      ('g',2,'two',NULL,NULL,'api','second','text',0,'active',2);
+    INSERT INTO receipts VALUES ('g','ma',1,42);
+    INSERT INTO context_claims VALUES ('g','ma',2,'old','plan','owner','${'b'.repeat(64)}',NULL);
+  `);
+  const broken = { version: 6, up(/** @type {DatabaseSync} */ database, /** @type {string} */ id) {
+    MIGRATIONS[5].up(database, id);
+    throw Error('interruption');
+  } };
+  assert.equal(runMigrations(db, projectId, { migrations: [...old, broken] }).ok, false);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 5);
+  assert.ok(runMigrations(db, projectId).ok);
+  const store = new CollaborationStore(db, projectId, ':memory:');
+  assert.deepEqual(ok(store.projectInbox('g', 'ma')).data.items.map(i => i.evidence), ['unknown', 'manual']);
+  assert.equal(db.prepare('SELECT received_ms FROM receipts').get()?.received_ms, 42);
+});
+
 test('M06-05 only expired uncommitted leases can be reclaimed, old owner and stale plans fail', t => {
   const { store, db, claim, send, request, channel } = pullSetup(t);
   const original = claim();
@@ -111,6 +231,7 @@ test('M06-05 only expired uncommitted leases can be reclaimed, old owner and sta
   assert.equal(ok(store.pull({ action: 'claim', ...request, owner: 'second' })).data, null);
   db.exec('UPDATE context_claims SET lease_until_ms = 1');
   assert.ok(ok(store.pull({ action: 'claim', ...request, owner: 'second' })).data);
+  assert.equal(ok(store.pull({ ...channel, action: 'ack', planId: replacement, seqs: [1] })).data, null);
 });
 
 test('M06-05 rechecks revocation, receipt, expiry, connection and unchanged digest before sending', t => {
@@ -151,6 +272,7 @@ test('M06-05 applies M05 budget across more than 100 grants without gaps or part
     assert.ok(typeof claim === 'object');
     const sent = ok(store.pull({ action: 'send', ...args, planId: claim.planId })).data;
     assert.ok(sent && typeof sent === 'object' && 'text' in sent);
+    assert.ok(Buffer.byteLength(sent.text) <= args.tokens * 3.2);
     for (const [, seq] of sent.text.matchAll(/### v(\d+) /g)) {
       assert.ok(!found.has(seq));
       found.add(seq);
@@ -366,6 +488,11 @@ test('M06-05 two Workers race to claim, crash after sending and reconnect withou
   assert.ok(late.ok && late.data === null);
   const next = await b.data.mutate('pull', claim);
   assert.ok(next.ok && next.data === null);
+  const inbox = await b.data.query('projectInbox', target);
+  assert.ok(inbox.ok);
+  const page = /** @type {import('../src/collaboration/storage/types').InboxPage} */ (inbox.data);
+  assert.equal(page.items[0].evidence, 'unknown');
+  assert.equal(page.counts.received, 0);
 });
 
 test('M06-02 two independent window workers race on one database, stale revoke loses', async t => {

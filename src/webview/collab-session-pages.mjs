@@ -288,7 +288,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const idBanner = element('div', 'banner');
       idBanner.append(
         element('div', 'banner-title', session.agent + (page.bindingSuffix
-          ? ' · 已绑定 …' + page.bindingSuffix : ' · 未绑定') + ' · 手动交接'),
+          ? ' · 已绑定 …' + page.bindingSuffix : ' · 未绑定')),
         element('div', undefined, membership
           ? '所属协作组：' + membership.groupName + ' · 接收模式：' + modeLabel(session.mode)
           : '独立会话（未加入协作组，不接收组内消息）')
@@ -320,7 +320,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             Object.assign(page, latest.data, { revision: latest.stateRevision, bindingSuffix: latest.data.bindingSuffix });
             state.stateRevision = latest.stateRevision;
             renderWorkspace();
-            setNotice('ok', page.bindingSuffix ? '已记录会话绑定' : '已解除绑定', '交接仍需手动确认。');
+            setNotice('ok', page.bindingSuffix ? '已记录会话绑定' : '已解除绑定', '绑定本身不授予读取权限。');
           });
           controls.append(button);
         }
@@ -338,7 +338,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
               if (state.stack.at(-1)?.page !== page) return;
               if (!res.ok) return setNotice('warn', '请使用手工交接', res.error.message);
               setNotice('ok', start ? '已连接 Codex 终端' : '已停止本窗口拉取',
-                start ? '仅在该线程调用 get_context 时返回已批准更新。读取不会生成回执。' : '保留授权与手工交接。');
+                start ? '请在该线程调用 get_context，核对后用 acknowledge 逐项确认。' : '保留授权与手工交接。');
             });
             controls.append(button);
           }
@@ -651,7 +651,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const inbox = page.inbox;
       const inboxSec = section('接收记录', inbox.counts.received + '/' + inbox.counts.total + ' 已接收');
       if (inbox.counts.total > inbox.counts.received && session.mode !== 'paused') {
-        const previewBtn = element('button', 'link-button', '预览交接');
+        const previewBtn = element('button', 'link-button', '核实与交接');
         previewBtn.type = 'button';
         previewBtn.addEventListener('click', () => pushPage({
           kind: 'syncChecklist',
@@ -674,7 +674,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           const head = element('div', 'row-head');
           head.append(
             element('span', 'row-title', 'v' + item.seq + ' · ' + item.title),
-            element('span', 'tag' + (item.state === 'received' ? ' ok' : item.risk === 'critical' ? ' critical' : ''), inboxStateLabel(item.state))
+            element('span', 'tag' + (item.state === 'received' ? ' ok' : item.risk === 'critical' ? ' critical' : ''), inboxStateLabel(item))
           );
           row.append(head, element('div', 'row-sub', topicLabel(item.topic) + approvalLabel(item)));
           list.append(row);
@@ -698,7 +698,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
               delete item.approvalExpiresAtMs;
               page.revision = state.stateRevision = res.stateRevision;
               inboxSec.replaceWith(renderSessionInboxCard(page));
-              setNotice('ok', '已撤销 v' + item.seq + ' 读取许可', '原手工接收记录保持不变。');
+              setNotice('ok', '已撤销 v' + item.seq + ' 读取许可', '原接收记录保持不变。');
             });
             list.append(revoke);
           }

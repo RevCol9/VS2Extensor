@@ -260,6 +260,19 @@ export function projectInbox(
   });
 }
 
+// Look up evidence only for the displayed page, never for every row in the aggregate.
+const evidenceColumn = `coalesce(rc.source, (
+  SELECT coalesce(c.outcome, 'unknown') FROM context_claims c
+  WHERE c.group_id = m.group_id AND c.member_id = m.id AND c.seq = r.seq AND c.lease_until_ms IS NULL
+)) AS evidence`;
+
+function deliveryEvidence(value: unknown) {
+  if (value === 'manual' || value === 'agent' || value === 'handedOff' || value === 'failed' || value === 'unknown') {
+    return { evidence: value } as const;
+  }
+  return {};
+}
+
 // The caller has resolved an active membership in the current read transaction.
 export function readInbox(
   ctx: StoreContext,
@@ -294,7 +307,7 @@ export function readInbox(
   `).get(groupId, membershipId);
 
   const rows = ctx.database.prepare(`
-    SELECT r.seq, r.title, r.topic, r.critical, s.mode, rc.received_ms,
+    SELECT r.seq, r.title, r.topic, r.critical, s.mode, rc.received_ms, ${evidenceColumn},
       (SELECT a.expires_ms FROM approvals a
        WHERE a.group_id = m.group_id AND a.member_id = m.id AND a.seq = r.seq) AS expires_ms
     ${visible} ${beforeSeq === undefined ? '' : 'AND r.seq < ?'}
@@ -306,6 +319,7 @@ export function readInbox(
   const hasMore = rows.length > limit;
   if (hasMore) rows.pop();
   const items = rows.map(row => ({
+    ...deliveryEvidence(row.evidence),
     ...(row.expires_ms == null ? {} : { approvalExpiresAtMs: integer(row.expires_ms) }),
     seq: integer(row.seq),
     title: text(row.title),
@@ -546,13 +560,14 @@ function readDeliveries(
   `).get(groupId, seq);
   const rows = ctx.database.prepare(`
     SELECT m.id AS membership_id, m.session_id, s.name, s.role, s.agent, s.mode,
-      rc.received_ms, r.critical
+      rc.received_ms, r.critical, ${evidenceColumn}
     ${eligible} ${after ? 'AND (s.name, m.id) > (?, ?)' : ''}
     ORDER BY s.name, m.id LIMIT ?
   `).all(groupId, seq, ...(after ? [after.name, after.id] : []), limit + 1);
   const more = rows.length > limit;
   if (more) rows.pop();
   const deliveries = rows.map(entry => ({
+    ...deliveryEvidence(entry.evidence),
     membershipId: text(entry.membership_id),
     sessionId: text(entry.session_id),
     name: text(entry.name),

@@ -331,6 +331,10 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
     }
 
     function renderApproval(page, receiver, preview, container) {
+      if (receiver.inbox.items.some(item => item.evidence && receiver.selectedSeqs.has(item.seq))) {
+        container.append(element('div', 'field-hint', '所选版本已有发送记录。核实后可手工交接，重新授权请只选未发送的版本。'));
+        return;
+      }
       const { bindingSuffix, criticalSeqs } = preview.approval;
       const boxes = [];
       const approve = element('button', 'secondary-button full', '批准读取所选 ' + preview.seqs.length + ' 项');
@@ -364,7 +368,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           return;
         }
         state.stateRevision = res.stateRevision;
-        setNotice('ok', '已批准读取，尚未发送', '许可至 ' + formatTime(res.data.approvalExpiresAtMs) +
+        setNotice('ok', '已批准读取，接收待核实', '许可至 ' + formatTime(res.data.approvalExpiresAtMs) +
           '。可在会话详情的接收记录中逐项撤销。');
         const member = state.activeGroup.members.find(m => m.membershipId === receiver.membershipId);
         const parent = state.stack.at(-2)?.page;
@@ -492,7 +496,11 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         return;
       }
 
-      const normalPending = pendingItems.filter(item => item.risk === 'normal');
+      if (pendingItems.some(item => item.evidence)) {
+        listSec.append(element('div', 'field-hint',
+          '传输过的更新不会自动重发。请核对原线程，只勾选实际收到的版本，再点「直接核实已收到」。缺失项可手工交接。'));
+      }
+      const normalPending = pendingItems.filter(item => item.risk === 'normal' && !item.evidence);
       if (normalPending.length > 0) {
         const available = normalPending.filter(item => !selectedSeqs.has(item.seq));
         const remaining = batchLimit - selectedSeqs.size;
@@ -526,7 +534,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           element('span', 'row-title', 'v' + item.seq + ' · ' + item.title),
           element('span', 'tag' + (item.risk === 'critical' ? ' critical' : ''), item.risk === 'critical' ? '关键变更 · 逐条勾选' : '普通更新')
         );
-        info.append(head, element('div', 'row-sub', topicLabel(item.topic) + ' · ' + inboxStateLabel(item.state) + approvalLabel(item)));
+        info.append(head, element('div', 'row-sub', topicLabel(item.topic) + ' · ' + inboxStateLabel(item) + approvalLabel(item)));
         row.append(box, info);
         listWrap.append(row);
       }
@@ -770,7 +778,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
             const head = element('div', 'row-head');
             head.append(
               element('span', 'row-title', item.name + ' #' + shortId(item.sessionId) + ' · ' + item.agent),
-              element('span', 'tag' + (item.state === 'received' ? ' ok' : item.state === 'paused' ? '' : ' critical'), inboxStateLabel(item.state))
+              element('span', 'tag' + (item.state === 'received' ? ' ok' : item.state === 'paused' ? '' : ' critical'), inboxStateLabel(item))
             );
             const sub = element('div', 'row-sub');
             sub.append(

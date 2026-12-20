@@ -52,8 +52,13 @@ export function approveContext(ctx: StoreContext, input: ApproveContextInput) {
   return ctx.executeCommand(input, 'approveContext',
     { groupId, membershipId, bindingId, digest, seqs, critical, expectedStateRevision }, () => {
       const batch = readDeliverableBatch(ctx, groupId, membershipId, seqs);
+      const attempted = ctx.database.prepare(`
+        SELECT 1 FROM context_claims WHERE group_id = ? AND member_id = ?
+          AND seq IN (${seqs.map(() => '?').join(',')}) AND lease_until_ms IS NULL LIMIT 1
+      `).get(groupId, membershipId, ...seqs);
       const required = batch.revisions.filter(item => item.risk === 'critical');
       if (batch.binding?.id !== bindingId || batch.mode === 'paused' ||
+          attempted || batch.revisions.some(item => item.receivedAtMs !== undefined) ||
           required.length !== critical.length || required.some((item, index) => item.seq !== critical[index]) ||
           formatHandoffPayload(batch, expectedStateRevision).digest !== digest || Date.now() >= deadlineMs) {
         return notAuthorized('Approval does not match the current preview.');

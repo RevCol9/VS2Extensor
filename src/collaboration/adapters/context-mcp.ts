@@ -1,13 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
 import type { ProjectConnection } from '../storage/worker-client';
+import { isOpaqueId, normalizeSequences } from '../storage/validation';
 
 export const toolList = { tools: [{
   name: 'get_context',
-  description: 'Read approved, pending shared updates for this thread. Empty means none available.',
+  description: 'Read approved updates. First line identifies this plan and its revisions.',
   inputSchema: { type: 'object', properties: {
     tokens: { type: 'integer', minimum: 1536, maximum: 4096 }
   }, additionalProperties: false }
+}, {
+  name: 'acknowledge',
+  description: 'Confirm only revisions received from this plan. Does not imply task completion.',
+  inputSchema: { type: 'object', properties: {
+    planId: { type: 'string', maxLength: 128 },
+    seqs: { type: 'array', minItems: 1, maxItems: 100, uniqueItems: true, items: { type: 'integer', minimum: 1 } }
+  }, required: ['planId', 'seqs'], additionalProperties: false }
 }] };
 
 type RecordValue = Record<string, unknown>;
@@ -77,26 +85,51 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     finish(false);
   }
 
-  async function pull(tokens: number) {
+  async function pull(id: unknown, tokens: number) {
     const deadline = Date.now() + 8000;
-    if (!usable() || !await options.current() || !usable()) return empty;
+    if (!usable() || !await options.current() || !usable()) return reply(id, empty);
     const claim = await mutate('claim', { tokens, deadline });
-    if (!claim.ok || !record(claim.data) || typeof claim.data.planId !== 'string') return empty;
-    if (!usable() || !await options.current() || !usable() || Date.now() >= deadline) return empty;
+    if (!claim.ok || !record(claim.data) || !isOpaqueId(claim.data.planId)) return reply(id, empty);
+    if (!usable() || !await options.current() || !usable() || Date.now() >= deadline) return reply(id, empty);
     const { planId } = claim.data;
     const sent = await mutate('send', { tokens, planId, deadline });
     if (!sent.ok || !record(sent.data) || sent.data.planId !== planId || typeof sent.data.text !== 'string' ||
-        !usable() || Date.now() >= deadline) return empty;
-    return { content: [{ type: 'text', text: sent.data.text }], _meta: { planId } };
+        !Array.isArray(sent.data.seqs) || !normalizeSequences(sent.data.seqs)) return reply(id, empty);
+    const { seqs, text } = sent.data;
+    const report = (outcome: 'handedOff' | 'failed' | 'unknown') => {
+      // Lost reports leave the committed sending marker visible as unknown.
+      void mutate('settle', { planId, seqs, outcome }).catch(() => {});
+    };
+    if (!usable() || !await options.current() || !usable() || Date.now() >= deadline) {
+      report('failed');
+      return reply(id, empty);
+    }
+    reply(id, { content: [{ type: 'text', text }], _meta: { planId, seqs } }, undefined, report);
+  }
+
+  async function acknowledge(id: unknown, planId: string, seqs: number[]) {
+    if (!usable() || !await options.current() || !usable()) return reply(id, empty);
+    const result = await mutate('ack', { planId, seqs });
+    if (!result.ok || result.data !== true) return reply(id, null, -32000);
+    reply(id, { content: [{ type: 'text', text: 'Acknowledged' }] });
   }
 
   let initialized = false;
   let busy = false;
-  function reply(id: unknown, result: unknown, code?: number) {
-    if (!usable() || !peer) return;
-    if (peer.writableLength > 64 * 1024) return close();
+  function reply(id: unknown, result: unknown, code?: number,
+    report?: (outcome: 'handedOff' | 'failed' | 'unknown') => void) {
+    if (!usable() || !peer || peer.writableLength > 64 * 1024) {
+      report?.('failed');
+      return close();
+    }
     const body = code ? { error: { code, message: 'Request unavailable' } } : { result };
-    peer.write(JSON.stringify({ jsonrpc: '2.0', id, ...body }) + '\n');
+    try {
+      peer.write(JSON.stringify({ jsonrpc: '2.0', id, ...body }) + '\n',
+        report && (error => report(error ? 'unknown' : 'handedOff')));
+    } catch {
+      report?.('unknown');
+      close();
+    }
   }
   function dispatch(msg: RecordValue) {
     const { id, method, params } = msg;
@@ -114,19 +147,28 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     if (method === 'ping') return reply(id, {});
     if (method === 'tools/list') return reply(id, toolList);
     if (method !== 'tools/call') return reply(id, null, -32601);
-    if (!record(params) || params.name !== 'get_context' || !record(params._meta) ||
+    if (!record(params) || (params.name !== 'get_context' && params.name !== 'acknowledge') || !record(params._meta) ||
         params._meta.threadId !== options.threadId ||
         Object.keys(params._meta).some(key => key !== 'threadId' && key !== 'progressToken') ||
         Object.keys(params).some(key => !['name', '_meta', 'arguments'].includes(key))) return reply(id, empty);
     const args = params.arguments === undefined ? {} : params.arguments;
-    if (!record(args) || Object.keys(args).some(key => key !== 'tokens')) return reply(id, null, -32602);
-    const tokens = args.tokens === undefined ? 4096 : args.tokens;
-    if (typeof tokens !== 'number' || !Number.isInteger(tokens) || tokens < 1536 || tokens > 4096) {
-      return reply(id, null, -32602);
-    }
     if (busy) return reply(id, null, -32000);
+    if (!record(args)) return reply(id, null, -32602);
+    let pending: Promise<void>;
+    if (params.name === 'acknowledge') {
+      const seqs = Array.isArray(args.seqs) && normalizeSequences(args.seqs);
+      if (Object.keys(args).length !== 2 || !isOpaqueId(args.planId) || !seqs) return reply(id, null, -32602);
+      pending = acknowledge(id, args.planId, seqs);
+    } else {
+      const tokens = args.tokens === undefined ? 4096 : args.tokens;
+      if (Object.keys(args).some(key => key !== 'tokens') ||
+          typeof tokens !== 'number' || !Number.isInteger(tokens) || tokens < 1536 || tokens > 4096) {
+        return reply(id, null, -32602);
+      }
+      pending = pull(id, tokens);
+    }
     busy = true;
-    void pull(tokens).then(data => reply(id, data), () => reply(id, empty)).finally(() => { busy = false; });
+    void pending.catch(() => reply(id, null, -32000)).finally(() => { busy = false; });
   }
 
   signal.addEventListener('abort', close, { once: true });

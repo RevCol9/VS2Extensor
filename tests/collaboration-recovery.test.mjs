@@ -280,7 +280,7 @@ test('R4 a deferred foreign key error at COMMIT rolls back the command and relea
     db.exec(`
       CREATE TEMP TRIGGER bad_reference AFTER INSERT ON commands
       BEGIN
-        INSERT INTO receipts VALUES ('main', 'reader', 9999, 20);
+        INSERT INTO receipts (group_id, member_id, seq, received_ms) VALUES ('main', 'reader', 9999, 20);
       END;
       PRAGMA defer_foreign_keys = ON;
     `);

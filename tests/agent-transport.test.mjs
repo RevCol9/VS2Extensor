@@ -16,6 +16,9 @@ test('M06-05 Windows relay checks launcher, thread, strict arguments, and discon
     for (const wrongParent of [true, false]) {
       const abort = new AbortController();
       let valid = true;
+      let phase = 'deny';
+      /** @type {unknown[]} */
+      const reports = [];
       /** @type {string[]} */
       const actions = [];
       /** @type {import('node:child_process').ChildProcessWithoutNullStreams[]} */
@@ -29,8 +32,10 @@ test('M06-05 Windows relay checks launcher, thread, strict arguments, and discon
             assert.equal(operation, 'pull');
             const { action } = /** @type {{ action: string }} */ (input);
             actions.push(action);
-            if (action === 'claim') valid = false;
-            const data = action === 'connect' ? true : { planId: 'plan' };
+            if (action === 'claim' && phase === 'deny' || action === 'send' && phase === 'withhold') valid = false;
+            if (action === 'settle' || action === 'ack') reports.push(input);
+            const data = action === 'send' ? { planId: 'plan', seqs: [1, 2], text: 'shared' }
+              : action === 'claim' ? { planId: 'plan' } : true;
             return { ok: true, stateRevision: 1, replayed: false, data };
           }
         },
@@ -73,14 +78,33 @@ test('M06-05 Windows relay checks launcher, thread, strict arguments, and discon
       assert.deepEqual(actions, ['connect']);
       assert.deepEqual((await request('tools/call', target)).result.content, []);
       assert.deepEqual(actions, ['connect', 'claim']);
+      valid = true;
+      phase = 'read';
+      const response = await request('tools/call', target);
+      assert.deepEqual(response.result._meta, { planId: 'plan', seqs: [1, 2] });
+      const ack = { ...target, name: 'acknowledge', arguments: { planId: 'plan', seqs: [2] } };
+      await request('tools/call', { ...ack, _meta: { threadId: 'other' } });
+      for (const extra of [{ seqs: [1, 1] }, { seqs: [] }, { owner: 'fake' }, { planId: null }, { outcome: 'failed' }]) {
+        assert.equal((await request('tools/call', { ...ack, arguments: { ...ack.arguments, ...extra } })).error.code, -32602);
+      }
+      assert.equal((await request('tools/call', ack)).result.content[0].text, 'Acknowledged');
+      const common = { bindingId: 'bound', planId: 'plan' };
+      const owner = /** @type {{owner: string}} */ (reports[0]).owner;
+      assert.deepEqual(reports, [
+        { action: 'settle', ...common, owner, outcome: 'handedOff', seqs: [1, 2] },
+        { action: 'ack', ...common, owner, seqs: [2] }
+      ]);
+      phase = 'withhold';
+      assert.deepEqual((await request('tools/call', target)).result.content, []);
+      assert.deepEqual(reports[2], { action: 'settle', ...common, owner, outcome: 'failed', seqs: [1, 2] });
       abort.abort();
       assert.equal(actions.at(-1), 'disconnect');
     }
   });
 
 test('M06-05 MCP tool schema stays small and framing recovers after oversized or fragmented messages', () => {
-  assert.equal(toolList.tools.length, 1);
-  assert.ok(Buffer.byteLength(JSON.stringify(toolList)) < 320);
+  assert.deepEqual(toolList.tools.map(tool => tool.name), ['get_context', 'acknowledge']);
+  assert.ok(Buffer.byteLength(JSON.stringify(toolList)) < 680);
   /** @type {(string | null)[]} */
   const frames = [];
   const receive = frameReader(line => frames.push(line));

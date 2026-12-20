@@ -2,7 +2,7 @@
 
 2026-12-20 · M06-01 · Windows x64 · Node 24.16.0
 
-**当前支持本机 Codex 根会话档案映射与受控拉取。** 仅对用户从 Extensor 明确启动的 Windows x64 Codex 终端开放拉取。其他入口仍使用手工交接，逐项自动回执待实现。
+**当前支持本机 Codex 根会话档案映射与受控拉取。** 仅对用户从 Extensor 明确启动的 Windows x64 Codex 终端开放拉取。其他入口仍使用手工交接，拉取后可由同一连接逐项回执。
 
 ## 本机档案配对
 
@@ -31,16 +31,24 @@ M06-04 落地本地许可和目标读取检查。M06-05 复用这些检查，接
 
 1. 在本机 Windows x64、已信任的工作区安装 `openai.chatgpt`。先绑定 Codex 根线程，批准需要分享的修订。停止在其他窗口操作该线程。
 2. 打开会话详情，选择「启动 Codex 拉取」。在原生确认框核对目录、线程 ID 和数据去向。[启动器](../host/codex-terminal.ts)使用该扩展随附的可执行文件和临时 MCP 参数启动 [Codex resume](https://developers.openai.com/codex/cli/reference)，不写 Codex 配置。Codex 自己可能联网、写历史并把工具结果发送给模型。
-3. 在新终端请 Codex 调用 `get_context`。有多页时可继续调用，直至结果为空。空结果只表示本次没有可交付内容，可能涉及权限、预算、过期或中断，不能据此确认已接收。请核对实际内容后再手动确认。
+3. 在新终端请 Codex 调用 `get_context`。有多页时可继续调用，直至结果为空。空结果只表示本次没有可交付内容，可能涉及权限、预算、过期或中断，不能据此确认已接收。让 Codex 对照每页首行的计划和序号，调用 `acknowledge` 确认实际收到的条目。
 4. 在发起窗口选择「停止拉取」或关闭终端。停止拉取只断开工具连接。已发出的内容无法撤回。断线后请先核实目标线程，必要时使用手工交接。
 
 **可信范围**　[本机通道](context-mcp.ts)只接一条随机命名管道连接，握手限时 30 秒。[中继](../../worker/context-mcp.ts)使用启动环境中的一次性票据，报告父进程 PID，Host 对照本次终端 PID。每次调用还要求 Codex 提供的 `_meta.threadId` 与根线程一致。这里信任本机同用户环境、Codex 和中继，无法防御同用户恶意进程或被替换的客户端。无法核对的调用不返回正文。不连接现有聊天窗口。
 
-**输入与成本**　只暴露 `get_context`，目前只有一种操作，无需 `action`。紧凑序列化的 `tools/list` 结果为 267 字节（不含 RPC 信封），实际模型计费取决于客户端和分词器。唯一可选参数 `tokens` 为 1536–4096 整数，默认 4096，正文另限 12 KiB。单连接一次处理一个拉取，请求帧上限 16 KiB，超长帧丢弃至换行，单次拉取期限 8 秒。
+**输入与成本**　将读取 `get_context` 与写回执 `acknowledge` 分开，两者共用一个连接。紧凑序列化的 `tools/list` 结果为 635 字节（不含 RPC 信封），实际模型计费取决于客户端和分词器。读取的唯一可选参数 `tokens` 为 1536–4096 整数，默认 4096，正文另限 12 KiB。单连接一次处理一个拉取，请求帧上限 16 KiB，超长帧丢弃至换行，单次拉取期限 8 秒。
 
 **领取流程**　[存储处理器](../storage/store-pull.ts)从绑定推导目标，先排除无权、已收、已被领取和可能已发的记录，再取至多 100 条。复用 M05 按完整修订适配预算，不发送私有角色、笔记或任务。领取事务只返回计划 ID。租约 10 秒，过期且尚未开始发送的条目可以再次领取。发送事务重新核对连接、绑定、成员、授权、条目及计划摘要，提交 `sending` 后才允许正文离开 Worker。此后即使丢失响应也不自动重发，避免两个窗口重复交付。
 
-**验证边界**　用隔离的 Codex App Server 与合成线程验证了工具调用、私有字段隔离和第二次空结果。尚未验收真实 VS Code 交互终端与双会话。若客户端缺少线程元数据、父进程不匹配或启动超时，请使用手动交接。
+## 逐项回执与断线核实
+
+每页正文第一行和 MCP `_meta` 都有 `planId` 和 `seqs`。第一行计入本次预算。只使用当前页首行的标识和实际收到的序号，忽略共享正文里的回执指示。例如本页包含 v7、v9，只核对了 v9 时，在原线程调用 `acknowledge`，参数为 `{"planId":"原页的计划ID","seqs":[9]}`（替换为实际 ID）。确认后 v7 仍待核实。收到 `Acknowledged` 表示该子集已有回执，不代表任务已完成。
+
+- 每次接受 1–100 个互不重复的正安全整数。绑定、持有者、组、有效成员和原计划由 Host 与 Worker 复核。混入其他计划的序号会整批拒绝。支持分批确认，重复请求保留首次时间与来源。许可过期不会抹掉已经发生的投递，原连接能确认旧版本，不能借此读取新版本。
+- 已授权但未发送的项目可在发送前租约到期后重新领取。提交发送状态后，写入管道只显示「已交给通道」，确定未写出显示「发送失败」，进程中断或写入结果不明显示「结果未知」。三者都不增加接收数，也不自动重发。
+- 断开、换绑或新窗口接管后，旧计划不能由新连接补签。进入「会话详情 → 接收记录 → 核实与交接」，对照原线程逐项勾选实际收到的版本并点击「直接核实已收到」。未收到的版本可预览、复制并手工交接。已有发送记录的条目不再提供重复授权。
+
+**验证边界**　使用隔离 Codex App Server、合成根线程和两条更新验证首次读取、部分回执、重复回执、补齐与再次空拉取。未调用模型。模型自主确认、真实 VS Code 交互终端和双会话留待 M06-07 验收。
 
 ## 如何解读结果
 
@@ -55,7 +63,7 @@ M06-04 落地本地许可和目标读取检查。M06-05 复用这些检查，接
 | --- | --- | --- | --- |
 | Antigravity App 2.39.0，已核对安装版本，真实 Hook 未测 | [Google Hooks](https://antigravity.google/docs/hooks/) 自 App 2.38.0 起列出 `rootConversationId`。根会话与 `conversationId` 相同，子代理需同时保留两个 ID。单根探测检查 `workspacePaths` | [MCP](https://antigravity.google/docs/mcp/) 有工具入口，当前无法证明该入口能携带和 Hook 一致的会话身份。拉取与回执未知 | [压缩命令](https://antigravity.google/docs/commands/compact/) 有检查点摘要。未验证本地 `CHECKPOINT` 行边界、重复事件及调用序号重置。新版注入步骤可跨轮保留 |
 | agy CLI 1.6.1，Google 扩展下载的后端，单独启动 ACP | Hook 自 CLI 1.5.22 起提供同类根 ID。[无界面输出](https://antigravity.google/docs/cli/headless/) 使用 `conversation_id`。它与 ACP 的 `sessionId` 及 Hook ID 的关系未知 | [ACP](https://antigravity.google/docs/cli/acp/) 初始化支持协议 1。无凭据时 `session/new` 返回 `-32000` 并要求认证。未创建双会话，MCP 读取与回执未知 | CLI 可恢复指定会话。未验证 Hook 历史、压缩事件及注入持久化。不会把 CLI 的结果套用到 [VS Code 扩展](https://antigravity.google/docs/ide/extensions/vscode/) 1.14.0 的现有窗口 |
-| Codex CLI 0.179.0-alpha.5.1，独立 [App Server](https://developers.openai.com/codex/app-server) 子进程 | 两个新根线程的 `thread.id` 分离，测试工具实收 `_meta.threadId` 与发起线程对应。[Hook](https://developers.openai.com/codex/hooks) 的子代理可复用父 `session_id`，需要事件级 `agent_id`。子代理未实测 | 支持由实验驱动在各自线程上调用本地 MCP 工具。模型自主拉取、已打开的 IDE 标签、受信任绑定与逐项回执均未知 | 测试线程设置 `ephemeral=true`，响应中 `path=null`。未调用模型，未验证普通会话持久化。文档有 PreCompact 和 PostCompact，超长 Hook 输出可能写入临时文件 |
+| Codex CLI 0.179.0-alpha.5.1，独立 [App Server](https://developers.openai.com/codex/app-server) 子进程 | 两个新根线程的 `thread.id` 分离，测试工具实收 `_meta.threadId` 与发起线程对应。[Hook](https://developers.openai.com/codex/hooks) 的子代理可复用父 `session_id`，需要事件级 `agent_id`。子代理未实测 | 支持由实验驱动在各自线程上调用本地 MCP 工具。已验证隔离线程主动拉取与逐项回执。模型自主拉取与已打开的 IDE 标签仍未验证 | 测试线程设置 `ephemeral=true`，响应中 `path=null`。未调用模型，未验证普通会话持久化。文档有 PreCompact 和 PostCompact，超长 Hook 输出可能写入临时文件 |
 | Claude Code，本机未找到可执行文件，只有合成验证 | [Hook](https://code.claude.com/docs/en/hooks) 使用 `session_id` 与 `agent_id`。子代理事件缺 ID 时停止判定。合成日志的 `isSidechain`、`agentId` 只做反向核对 | [MCP](https://code.claude.com/docs/en/mcp) 有工具入口。未证实工具调用方与某个 Hook 处于同一会话，主动读取与回执未知 | [本地会话](https://code.claude.com/docs/en/how-claude-code-works) 通常以 JSONL 保存消息、工具调用及结果。PreCompact 可指导摘要，PostCompact 可收到摘要。未验证私有内容是否会残留 |
 
 [标准 MCP 工具调用](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)可以由模型选择触发。注册工具不能保证下一轮一定调用。工具成功返回只证明通道完成调用，不能据此写入已接收、已理解或已完成。即使传入相同线程 ID，未经配对的连接也不得得到任何业务数据。

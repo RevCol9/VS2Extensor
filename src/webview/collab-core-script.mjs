@@ -190,11 +190,14 @@ export const COLLAB_CORE_SCRIPT = `
       return '待复核';
     }
 
-    function inboxStateLabel(itemState) {
-      if (itemState === 'received') return '已接收 · 手工核实';
-      if (itemState === 'paused') return '暂停接收';
-      if (itemState === 'approval') return '待确认';
-      return '可手工领取';
+    function inboxStateLabel(item) {
+      if (item.state === 'received') return item.evidence === 'agent' ? '已接收 · Agent 回执' : '已接收 · 手工核实';
+      if (item.state === 'paused') return '暂停接收';
+      if (item.evidence === 'failed') return '发送失败';
+      if (item.evidence === 'handedOff') return '已交给通道 · 待核实';
+      if (item.evidence === 'unknown') return '结果未知 · 待核实';
+      if (item.approvalExpiresAtMs > Date.now()) return '已授权 · 未发送';
+      return item.state === 'approval' ? '待确认' : '可手工领取';
     }
 
     function shortId(id) {
@@ -695,9 +698,9 @@ export const COLLAB_CORE_SCRIPT = `
         body.append(element('div', 'field-hint', '暂无可分发项（当前订阅范围，不随下方用量日期或范围变化）。'));
       } else {
         body.append(
-          element('div', 'row-title', counts.received + ' / ' + counts.total + ' 已手工核实接收'),
+          element('div', 'row-title', counts.received + ' / ' + counts.total + ' 已确认接收'),
           element('div', 'field-hint',
-            '待确认 ' + counts.approval + ' · 手工可领取 ' + counts.ready + ' · 暂停接收 ' + counts.paused + '（当前手工通道，不随用量日期或范围变化）')
+            '待确认 ' + counts.approval + ' · 手工可领取 ' + counts.ready + ' · 暂停接收 ' + counts.paused + '（按手工交接资格分类，不随用量日期或范围变化）')
         );
       }
       sec.append(body);

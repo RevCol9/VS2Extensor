@@ -225,6 +225,17 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
         CREATE INDEX claims_plan ON context_claims(plan_id);
       `);
     }
+  },
+  {
+    version: 6,
+    up(database) {
+      database.exec(`
+        ALTER TABLE receipts ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'
+          CHECK (source IN ('manual', 'agent'));
+        ALTER TABLE context_claims ADD COLUMN outcome TEXT
+          CHECK (outcome IS NULL OR (lease_until_ms IS NULL AND outcome IN ('handedOff', 'failed', 'unknown')));
+      `);
+    }
   }
 ]);
 
@@ -254,6 +265,10 @@ const v3Columns = {
 };
 
 function columnsForVersion(version: number): Record<string, string> {
+  if (version >= 6) {
+    const prior = columnsForVersion(5);
+    return { ...prior, receipts: prior.receipts + ', source', context_claims: prior.context_claims + ', outcome' };
+  }
   if (version >= 5) return {
     ...columnsForVersion(4), bindings: v3Columns.bindings + ', pull_owner',
     context_claims: 'group_id, member_id, seq, binding_id, plan_id, owner, digest, lease_until_ms'

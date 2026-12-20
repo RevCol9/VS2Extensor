@@ -110,6 +110,31 @@ function inboxResponse(id) {
   } };
 }
 
+test('M06-06 sidebar distinguishes evidence and leaves uncertain deliveries out of bulk selection', async () => {
+  const label = new Script(COLLAB_CORE_SCRIPT + '\ninboxStateLabel').runInNewContext();
+  assert.match(label({ state: 'received', evidence: 'agent' }), /Agent/);
+  assert.match(label({ state: 'received', evidence: 'manual' }), /手工/);
+  assert.match(label({ state: 'ready', evidence: 'unknown' }), /待核实/);
+  assert.match(label({ state: 'approval', evidence: 'handedOff' }), /通道/);
+  assert.match(label({ state: 'ready', evidence: 'failed' }), /失败/);
+  const { state, nodes, requests, renderWorkspace } = sessionUi();
+  state.stack.push({ page: { groupId: 'G' } });
+  renderWorkspace();
+  const res = inboxResponse('A');
+  res.data.inbox.items.push({ ...res.data.inbox.items[0], seq: 2, ...{ evidence: 'unknown' } });
+  res.data.inbox.counts.total++;
+  requests[0].resolve(res);
+  await setImmediate();
+  nodes.get('btn-select-normal')();
+  assert.deepEqual([...state.stack[0].page.receiver.selectedSeqs], [1]);
+  const receiver = state.stack[0].page.receiver;
+  receiver.selectedSeqs.add(2);
+  receiver.preview = { seqs: [1, 2], approval: { bindingSuffix: '12345678', criticalSeqs: [] } };
+  renderWorkspace();
+  assert.equal(nodes.has('btn-approve-context'), false);
+  assert.equal(nodes.has('btn-confirm-receipt'), true);
+});
+
 test('M04-R1 receiver switch clears actions and rejects late inbox, preview and receipt callbacks', async () => {
   const { state, nodes, requests, renderWorkspace } = sessionUi();
   const page = { groupId: 'G' };

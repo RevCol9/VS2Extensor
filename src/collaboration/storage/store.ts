@@ -352,8 +352,7 @@ export class CollaborationStore {
     return contextStore.recordRestoreResult(this.ctx, input);
   }
 
-  // Transport-only state must not invalidate unrelated profile drafts. Never
-  // use the replayable commands ledger for an operation returning content.
+  // Only new receipts advance the project revision. Never put pull content in the replay ledger.
   pull(input: PullCommand) {
     return this.read(revision => runPull(this.ctx, this.projectId, revision, input), true);
   }
@@ -431,8 +430,9 @@ export class CollaborationStore {
     if (this.closed) return failure('STORAGE_UNAVAILABLE', 'Store is closed.');
     try {
       this.database.exec(write ? 'BEGIN IMMEDIATE' : 'BEGIN');
-      const stateRevision = this.currentStateRevision();
-      const data = reader(stateRevision);
+      const before = this.currentStateRevision();
+      const data = reader(before);
+      const stateRevision = write ? this.currentStateRevision() : before;
       this.database.exec('COMMIT');
       return { ok: true, data, stateRevision, replayed: false };
     } catch (error) {
