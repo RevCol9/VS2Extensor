@@ -8,6 +8,7 @@ import {
   resolveDataDirectory
 } from './provider';
 import { computeWorkspaceRootId } from './collaboration/domain/identity';
+import { pairingDialog } from './collaboration/host/pairing-dialog';
 import { CollaborationHostController } from './collaboration/host/controller';
 import { isCollabMessage } from './collaboration/host/protocol';
 import { CollaborationWorkerClient } from './collaboration/storage/worker-client';
@@ -61,6 +62,7 @@ class UsageViewProvider implements vscode.Disposable {
     );
     this.collab = new CollaborationHostController({
       workerClient: collabWorker,
+      approvePairing: pairingDialog(vscode.Uri.joinPath(context.extensionUri, 'dist', 'pairing-worker.cjs').fsPath),
       getWorkspaceState: () => this.readWorkspaceState(),
       getDataRoot: () => {
         const configured = this.config().get<string>('antigravityDataDir', '').trim();

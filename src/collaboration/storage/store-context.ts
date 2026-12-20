@@ -164,7 +164,11 @@ export function getSessionPage(
     const detail = readSessionDetail(ctx, sessionId);
     const member = detail.membership;
     const inbox = member && readInbox(ctx, member.groupId, member.membershipId, beforeSeq, limit, pendingOnly);
-    return { detail, ...(inbox ? { inbox } : {}), contextState: readContextStateInternal(ctx, sessionId) };
+    const binding = detail.session.agent === 'Codex' && ctx.database.prepare(
+      'SELECT substr(native_session_id, -8) AS suffix FROM bindings WHERE session_id = ?'
+    ).get(sessionId);
+    return { detail, ...(inbox ? { inbox } : {}), contextState: readContextStateInternal(ctx, sessionId),
+      ...(binding ? { bindingSuffix: text(binding.suffix) } : {}) };
   });
 }
 

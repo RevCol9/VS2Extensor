@@ -15,6 +15,8 @@ import {
   type CommandStep,
   type StoreContext
 } from './store-helpers';
+import * as approvals from './store-approvals';
+import * as bindings from './store-bindings';
 import * as contextStore from './store-context';
 import * as members from './store-members';
 import * as revisions from './store-revisions';
@@ -161,8 +163,8 @@ export class CollaborationStore {
     this.ctx = {
       database,
       read: reader => this.read(reader),
-      executeCommand: (input, operation, businessInput, action) =>
-        this.executeCommand(input, operation, businessInput, action),
+      executeCommand: (input, operation, businessInput, action, actor) =>
+        this.executeCommand(input, operation, businessInput, action, actor),
       exists: (table, id) => this.exists(table, id),
       activeMembership: (groupId, membershipId) => this.activeMembership(groupId, membershipId),
       insertSubscriptions: (groupId, membershipId, topics) =>
@@ -183,8 +185,33 @@ export class CollaborationStore {
   hasCommand(requestId: string): StorageResult<boolean> {
     if (!isOpaqueId(requestId)) return invalidInput('Invalid request id.');
     return this.read(() => Boolean(this.database.prepare(
-      'SELECT 1 FROM commands WHERE request_id = ?'
+      "SELECT 1 FROM commands WHERE actor_id = 'manager' AND request_id = ?"
     ).get(requestId)));
+  }
+
+  approveContext(input: approvals.ApproveContextInput) {
+    return approvals.approveContext(this.ctx, input);
+  }
+
+  revokeApproval(input: approvals.RevokeApprovalInput) {
+    return approvals.revokeApproval(this.ctx, input);
+  }
+
+  // Internal policy gate only. No Agent-facing or Webview route accepts a caller identity.
+  authorizedContext(actor: approvals.VerifiedTarget, query: approvals.TargetQuery) {
+    return approvals.authorizedContext(this.ctx, this.projectId, actor, query);
+  }
+
+  getBinding(sessionId: string) {
+    return bindings.getBinding(this.ctx, sessionId);
+  }
+
+  bindSession(input: bindings.BindSessionInput) {
+    return bindings.bindSession(this.ctx, input);
+  }
+
+  revokeBinding(input: bindings.RevokeBindingInput, bindingActor?: string) {
+    return bindings.revokeBinding(this.ctx, input, bindingActor);
   }
 
   listGroups(after?: NameCursor, limit = 30): StorageResult<GroupRecord[]> {
@@ -328,7 +355,8 @@ export class CollaborationStore {
     input: CommandInput,
     operation: string,
     businessInput: Readonly<Record<string, unknown>>,
-    action: (staleView?: CommandFailure) => CommandStep
+    action: (staleView?: CommandFailure) => CommandStep,
+    bindingActor?: string
   ): StorageResult<string> {
     if (this.closed) return failure('STORAGE_UNAVAILABLE', 'Store is closed.');
     if (input.expectedStateRevision !== undefined && !isTimestamp(input.expectedStateRevision)) {
@@ -344,10 +372,18 @@ export class CollaborationStore {
     try {
       this.database.exec('BEGIN IMMEDIATE');
       const stateRevision = this.currentStateRevision();
+      const actor = bindingActor === undefined ? 'manager' : 'binding:' + bindingActor;
+      // Check before replay too. A revoked connection cannot recover previous results.
+      if (bindingActor !== undefined && (!isOpaqueId(bindingActor) || !this.database.prepare(
+        'SELECT 1 FROM bindings WHERE id = ? AND session_id = ?'
+      ).get(bindingActor, text(businessInput.sessionId)))) {
+        this.database.exec('ROLLBACK');
+        return failure('NOT_AUTHORIZED', 'Binding is no longer active.');
+      }
       const replay = this.database.prepare(`
         SELECT operation, input_hash, result_ref
-        FROM commands WHERE request_id = ?
-      `).get(input.requestId);
+        FROM commands WHERE actor_id = ? AND request_id = ?
+      `).get(actor, input.requestId);
       if (replay) {
         this.database.exec('ROLLBACK');
         if (text(replay.operation) !== operation || text(replay.input_hash) !== hash) {
@@ -373,9 +409,9 @@ export class CollaborationStore {
         this.database.prepare('UPDATE meta SET state_rev = ? WHERE singleton = 1').run(nextStateRevision);
       }
       this.database.prepare(`
-        INSERT INTO commands (request_id, operation, input_hash, result_ref)
-        VALUES (?, ?, ?, ?)
-      `).run(input.requestId, operation, hash, result.resultRef);
+        INSERT INTO commands (actor_id, request_id, operation, input_hash, result_ref)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(actor, input.requestId, operation, hash, result.resultRef);
       this.database.exec('COMMIT');
       return { ok: true, data: result.resultRef, stateRevision: nextStateRevision, replayed: false };
     } catch (error) {

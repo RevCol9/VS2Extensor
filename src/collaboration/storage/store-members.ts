@@ -255,6 +255,11 @@ export function deleteGroup(ctx: StoreContext, input: DeleteGroupInput): Storage
     ctx.database.prepare('DELETE FROM subscriptions WHERE group_id = ?').run(input.groupId);
     ctx.database.prepare('UPDATE revisions SET base_seq = NULL, author_member = NULL WHERE group_id = ?').run(input.groupId);
     ctx.database.prepare('DELETE FROM revisions WHERE group_id = ?').run(input.groupId);
+    ctx.database.prepare(`
+      DELETE FROM bindings WHERE session_id IN (
+        SELECT session_id FROM memberships WHERE group_id = ? AND left_ms IS NULL
+      )
+    `).run(input.groupId);
     ctx.database.prepare('DELETE FROM memberships WHERE group_id = ?').run(input.groupId);
     ctx.database.prepare('DELETE FROM groups WHERE id = ?').run(input.groupId);
     return changed(resultRef([input.groupId, 'deleted']));
@@ -319,8 +324,10 @@ export function saveProfile(ctx: StoreContext, input: SaveProfileInput): Storage
     if (subscriptions) {
       // Old clients committed separate steps. Never reapply a stale form over later edits.
       const legacy = ctx.database.prepare(`
-        SELECT 1 FROM commands WHERE (request_id = ? AND operation = 'saveProfile')
-          OR (request_id = ? AND operation = 'setSubscriptions') LIMIT 1
+        SELECT 1 FROM commands WHERE actor_id = 'manager' AND (
+          (request_id = ? AND operation = 'saveProfile') OR
+          (request_id = ? AND operation = 'setSubscriptions')
+        ) LIMIT 1
       `).get(`${input.requestId}:p`, `${input.requestId}:s`);
       if (legacy) return { ok: false, code: 'CONFLICT', message: 'Refresh before retrying a split save.' };
       const member = ctx.database.prepare(`
@@ -349,6 +356,10 @@ export function saveProfile(ctx: StoreContext, input: SaveProfileInput): Storage
       next.rules !== current.rules || (next.fileLabel ?? null) !== current.file_label ||
       next.workNote !== current.work_note || next.mode !== current.mode;
     if (profileChanged) {
+      // Revocation must survive pause/resume and other changes back to earlier values.
+      ctx.database.prepare(`
+        DELETE FROM approvals WHERE binding_id = (SELECT id FROM bindings WHERE session_id = ?)
+      `).run(input.id);
       ctx.database.prepare(`
         UPDATE sessions
         SET name = ?, role = ?, rules = ?, file_label = ?, work_note = ?, mode = ?
@@ -442,6 +453,7 @@ export function switchGroup(ctx: StoreContext, input: SwitchGroupInput): Storage
         return invalidState('New membership id is already in use.');
       }
 
+      ctx.database.prepare('DELETE FROM bindings WHERE session_id = ?').run(text(current.session_id));
       ctx.database.prepare(`
         UPDATE memberships SET left_ms = ?
         WHERE group_id = ? AND id = ? AND left_ms IS NULL
@@ -471,13 +483,14 @@ export function leaveGroup(
       const leftAtMs = commandTime(input.leftAtMs);
       if (!isTimestamp(leftAtMs)) return invalidInput('Invalid leave time.');
       const current = ctx.database.prepare(`
-        SELECT joined_ms FROM memberships
+        SELECT joined_ms, session_id FROM memberships
         WHERE group_id = ? AND id = ? AND left_ms IS NULL
       `).get(input.groupId, input.membershipId);
       if (!current) return notFound('Active membership not found.');
       if (leftAtMs < integer(current.joined_ms)) {
         return invalidInput('Leave time precedes join time.');
       }
+      ctx.database.prepare('DELETE FROM bindings WHERE session_id = ?').run(text(current.session_id));
       ctx.database.prepare(`
         UPDATE memberships SET left_ms = ?
         WHERE group_id = ? AND id = ? AND left_ms IS NULL
@@ -499,6 +512,7 @@ function replaceSubscriptions(
     WHERE group_id = ? AND member_id = ? ORDER BY topic
   `).all(groupId, membershipId).map(row => text(row.topic));
   if (sameStrings(current, topics)) return false;
+  ctx.database.prepare('DELETE FROM approvals WHERE group_id = ? AND member_id = ?').run(groupId, membershipId);
   ctx.database.prepare(
     'DELETE FROM subscriptions WHERE group_id = ? AND member_id = ?'
   ).run(groupId, membershipId);

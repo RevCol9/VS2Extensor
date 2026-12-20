@@ -14,6 +14,8 @@
 - **共享约定与版本演进**：支持发布共享约定、新版本替换、撤回及依赖追踪；区分普通约定与关键约定（`critical` 关键约定需单独审批）。
 - **受控手动派发闭环**：严格采用 **生成预览 → 复制到剪贴板 → 粘贴到目标会话 → 独立手动确认接收** 流程；复制操作**永远不会**自动确认接收，并追踪逐成员缺口状态。
 
+**接收授权**　为本机 Codex 档案完成绑定后，打开「交接清单」，为一个成员勾选修订并生成预览。在预览下方逐条确认关键变更，再点「批准读取所选 … 项」。许可只覆盖本次共享上下文，15 分钟后过期，可在「会话详情 → 接收记录」逐项撤销。当前仍需手工复制和独立核实接收。授权不会自动发送，复制也不会创建许可。详见[授权边界](src/collaboration/adapters/README.md#接收授权)。
+
 ### 2. 上下文压缩后恢复
 - **代际与阻塞项管理**：跟踪会话代际（epoch）与未关闭阻塞项（`keep-until-closed`），在可控的 Token 与 UTF-8 字节预算内组装恢复正文；超出必需预算时以 `CONTEXT_REQUIRED_OVERFLOW` 拒绝复制，避免静默截断。
 - **失效与未纳入提示**：当旧版约定失效或存在未纳入恢复正文的新版约定（待接收、待批准、暂停接收、取消订阅、已撤回、前置依赖缺失）时，提供明确且可操作的状态提示，同时严格保证未授权约定的标题与正文不泄漏至预览或剪贴板。
@@ -31,6 +33,7 @@
 ### 5. 后台隔离与本地存储可靠性
 - **双 Worker Thread 架构**：用量扫描（`dist/scan-worker.cjs`）与协作存储（`dist/collaboration-worker.cjs`）均运行于独立 Node.js Worker Thread 中，避免阻塞 VS Code Extension Host。
 - **SQLite 隔离与容错**：协作数据按项目路径哈希绑定到独立 SQLite 数据库（WAL 模式），支持请求幂等性、档案与订阅的原子事务更新、Worker 请求超时后的自动恢复，以及多根目录工作区下的稳定根切换与校验。
+- **本机 Codex 档案绑定**。在受信任的工作区打开 Codex 会话详情，选择「绑定本机会话」，在 VS Code 文件选择器中指定当前项目的 `rollout-*.jsonl`，核对项目、档案和线程 ID。支持更换、解除绑定。仅记录本地映射，仍需手动交接。见[适配范围](src/collaboration/adapters/README.md#本机档案配对)。
 
 ---
 
@@ -132,7 +135,7 @@ code --extensionDevelopmentPath="."
 | `npm run build` | 执行 TypeScript 类型检查（`npm run typecheck`）并通过 esbuild 生成打包产物 |
 | `npm run watch` | 监听源码变动并增量构建 `dist/` |
 | `npm run typecheck` | 运行 `tsc --noEmit` 严格静态类型检查 |
-| `npm run check` | 使用 `node --check` 校验 `dist/extension.cjs`、`dist/scan-worker.cjs` 与 `dist/collaboration-worker.cjs` |
+| `npm run check` | 使用 `node --check` 校验扩展、扫描与协作 Worker、一次性配对子进程四个构建产物 |
 | `npm run package` | 执行 `vscode:prepublish` 并通过本地锁定的 `@vscode/vsce` 打出 `.vsix` 安装包 |
 | `npm run test:host -- "<VS Code 可执行文件路径>"` | 基于 `puppeteer-core` 启动真实 VS Code 沙箱环境运行宿主端到端测试（也支持环境变量 `VSCODE_EXECUTABLE_PATH`） |
 | `npm run bench:collaboration` | 运行协作存储性能基准脚本 |

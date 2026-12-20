@@ -2,6 +2,7 @@ import type { StorageResult } from './types';
 
 export type CollaborationQueryOperation =
   | 'getStateRevision'
+  | 'getBinding'
   | 'hasCommand'
   | 'listGroups'
   | 'listMembers'
@@ -18,6 +19,10 @@ export type CollaborationQueryOperation =
   | 'getRestoreBundle';
 
 export type CollaborationMutationOperation =
+  | 'approveContext'
+  | 'revokeApproval'
+  | 'bindSession'
+  | 'revokeBinding'
   | 'createGroup'
   | 'renameGroup'
   | 'deleteGroup'

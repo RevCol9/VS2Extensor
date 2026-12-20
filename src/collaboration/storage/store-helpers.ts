@@ -34,7 +34,8 @@ export interface StoreContext {
     input: CommandInput,
     operation: string,
     businessInput: Readonly<Record<string, unknown>>,
-    action: (staleView?: CommandFailure) => CommandStep
+    action: (staleView?: CommandFailure) => CommandStep,
+    bindingActor?: string
   ): StorageResult<string>;
   exists(table: 'groups' | 'sessions', id: string): boolean;
   activeMembership(groupId: string, membershipId: string): boolean;

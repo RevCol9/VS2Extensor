@@ -40,7 +40,7 @@ function createFaultWorkerEntry(base, rules) {
 
 /**
  * @param {import('node:test').TestContext} t
- * @param {{ trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean, clipboardFails?: boolean, onCopy?: () => Promise<void>, workerPath?: string, workerOptions?: { defaultTimeoutMs?: number, lateReplyGraceMs?: number } }} [options]
+ * @param {{ approvePairing?: import('../src/collaboration/host/pairing').ApprovePairing, environmentId?: string, trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean, clipboardFails?: boolean, onCopy?: () => Promise<void>, workerPath?: string, workerOptions?: { defaultTimeoutMs?: number, lateReplyGraceMs?: number } }} [options]
  */
 async function setupHost(t, options = {}) {
   const base = await mkdtemp(join(tmpdir(), 'extensor-m04-'));
@@ -75,9 +75,10 @@ async function setupHost(t, options = {}) {
   );
   const controller = new CollaborationHostController({
     workerClient,
+    approvePairing: options.approvePairing,
     getWorkspaceState: () => ({
       trusted,
-      environmentId: 'local:test',
+      environmentId: options.environmentId ?? 'local:test',
       roots
     }),
     getDataRoot: () => dataRoot,
@@ -135,6 +136,97 @@ async function setupHost(t, options = {}) {
     send
   };
 }
+
+test('M06-03 manager pairing projects only a suffix, rejects forged selectors and revokes', async t => {
+  let prompts = 0;
+  const nativeSessionId = 'private-thread-12345678';
+  const env = await setupHost(t, { approvePairing: async ({ revoke }) => {
+    prompts++;
+    if (revoke) return 'revoke';
+    return { environmentId: 'local:test', adapterId: 'codex', installationId: 'private-install',
+      nativeSessionId, nativeAgentId: null };
+  } });
+  const view = 'pair-view';
+  env.controller.bindView(view);
+  const created = await env.send(view, 'collab.createSession', { agent: 'Codex', name: 'A', role: 'Dev' });
+  assert.ok(created.ok && created.data && 'sessionId' in created.data);
+  const payload = { sessionId: created.data.sessionId };
+  for (const extra of [{ nativeSessionId }, { path: env.rootB }, { actor: 'manager' }]) {
+    assert.equal((await env.send(view, 'collab.pairSession', { ...payload, ...extra }, created.stateRevision)).ok, false);
+  }
+  assert.equal((await env.send(view, 'collab.pairSession', payload)).ok, false);
+  assert.equal(prompts, 0);
+  const bind = await env.send(view, 'collab.pairSession', payload, created.stateRevision);
+  assert.ok(bind.ok, JSON.stringify(bind));
+  assert.equal((await env.send(view, 'collab.pairSession', payload, created.stateRevision)).ok, false);
+  assert.equal(prompts, 1);
+  const page = await env.send(view, 'collab.getSession', payload);
+  assert.ok(page.ok && page.data && 'bindingSuffix' in page.data);
+  assert.equal(page.data.bindingSuffix, '12345678');
+  assert.doesNotMatch(JSON.stringify([bind, page]), /private-thread|private-install|bindingId/);
+  assert.ok((await env.send(view, 'collab.unpairSession', payload, page.stateRevision)).ok);
+  const after = await env.send(view, 'collab.getSession', payload);
+  assert.ok(after.ok && after.data && !('bindingSuffix' in after.data));
+  assert.equal(prompts, 2);
+});
+
+test('M06-03 switching roots ten times and disposing the host cancel pending approvals', { timeout: 15000 }, async t => {
+  /** @type {() => void} */
+  let ready = () => {};
+  let cancelled = 0;
+  const env = await setupHost(t, { multiRoot: true, approvePairing: async (_, signal) => {
+    ready();
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    cancelled++;
+    return { environmentId: 'local:test', adapterId: 'codex', installationId: 'ignored',
+      nativeSessionId: 'late', nativeAgentId: null };
+  } });
+  const view = 'switching';
+  env.controller.bindView(view);
+  assert.ok((await env.send(view, 'collab.selectRoot', { rootId: 'root-0' })).ok);
+  for (let step = 0; step <= 10; step++) {
+    const created = await env.send(view, 'collab.createSession', { agent: 'Codex', name: 'A', role: 'Dev' });
+    assert.ok(created.ok && created.data && 'sessionId' in created.data);
+    assert.equal(created.stateRevision, 1 + Math.floor(step / 2));
+    const started = new Promise(resolve => { ready = () => resolve(true); });
+    const pending = env.send(view, 'collab.pairSession', { sessionId: created.data.sessionId }, created.stateRevision);
+    await started;
+    if (step === 10) await env.controller.dispose();
+    else assert.ok((await env.send(view, 'collab.selectRoot', { rootId: 'root-' + ((step + 1) % 2) })).ok);
+    assert.equal((await pending).ok, false);
+    assert.equal(cancelled, step + 1);
+  }
+});
+
+test('M06-03 invalidation cancels approval and a remote host cannot prompt', async t => {
+  /** @type {(signal: AbortSignal) => void} */
+  let notify = () => {};
+  const started = new Promise(/** @param {(value: AbortSignal) => void} resolve */ resolve => { notify = resolve; });
+  const env = await setupHost(t, { approvePairing: async (_, signal) => {
+    notify(signal);
+    await new Promise(resolve => signal.addEventListener('abort', resolve));
+    return undefined;
+  } });
+  const view = 'view';
+  env.controller.bindView(view);
+  const create = { agent: 'Codex', name: 'A', role: 'Dev' };
+  const session = await env.send(view, 'collab.createSession', create);
+  assert.ok(session.ok && session.data && 'sessionId' in session.data);
+  const payload = { sessionId: session.data.sessionId };
+  const pending = env.send(view, 'collab.pairSession', payload, session.stateRevision);
+  const signal = await started;
+  assert.equal((await env.send(view, 'collab.pairSession', payload, session.stateRevision)).ok, false);
+  env.setTrusted(false);
+  assert.equal((await pending).ok, false);
+  assert.ok(signal.aborted);
+  let called = false;
+  const remote = await setupHost(t, { environmentId: 'remote:ssh-remote:win32',
+    approvePairing: async () => { called = true; return undefined; } });
+  remote.controller.bindView(view);
+  const response = await remote.send(view, 'collab.pairSession', payload, 0);
+  assert.ok(!response.ok && response.error.code === 'NOT_AUTHORIZED');
+  assert.equal(called, false);
+});
 
 test('M04-R3 only detail reads accept validated delivery cursors', () => {
   const payload = { groupId: 'g', seq: 1, after: { name: 'Dev', id: 'm' }, limit: 30 };
@@ -532,6 +624,61 @@ test('M04-08 outbound safety exit frames content, neutralizes forged tags, strip
 
   const benign = redactCredentials(`id=${uuid} digest=${sha} path=/work/models/v28.onnx`);
   assert.equal(benign.redactions, 0);
+});
+
+test('M06-04 preview approval and single-item revocation are distinct from manual delivery', async t => {
+  const env = await setupHost(t, { approvePairing: async () => ({
+    environmentId: 'local:test', adapterId: 'codex', installationId: 'test',
+    nativeSessionId: 'private-thread-12345678', nativeAgentId: null
+  }) });
+  const view = 'apply';
+  env.controller.bindView(view);
+  /** @param {string} type @param {Record<string, unknown>} payload @param {number} [revision] */
+  async function run(type, payload, revision) {
+    const result = await env.send(view, 'collab.' + type, payload, revision);
+    if (!result.ok) assert.fail(type + ': ' + result.error.code);
+    return /** @type {any} */ (result.data);
+  }
+  const { sessionId } = await run('createSession', { agent: 'Codex', name: 'A', role: 'Dev' });
+  const { groupId } = await run('createGroup', { name: 'team' });
+  const { membershipId } = await run('join', { groupId, sessionId, topics: ['api'] });
+  const target = { groupId, membershipId };
+  const publication = { groupId, topic: 'api', title: 'Title', body: 'code', risk: 'critical' };
+  await run('publish', { ...publication, subject: 'first' });
+  const preview = () => run('preview', { ...target, seqs: [1] });
+  const unbound = await preview();
+  assert.equal(unbound.approval, undefined);
+  const version = (await env.send(view, 'collab.getSession', { sessionId })).stateRevision;
+  await run('pairSession', { sessionId }, version);
+  /** @param {string} previewId @param {number[]} [criticalSeqs] */
+  const submit = (previewId, criticalSeqs = [1]) =>
+    env.send(view, 'collab.approveContext', { previewId, criticalSeqs });
+  assert.equal((await submit(unbound.previewId)).ok, false);
+  const expired = await preview();
+  env.advanceMs(301000);
+  assert.equal((await submit(expired.previewId)).ok, false);
+  assert.equal((await submit((await preview()).previewId, [])).ok, false);
+  const stale = await preview();
+  await run('publish', { ...publication, subject: 'second' });
+  assert.equal((await submit(stale.previewId)).ok, false);
+  const current = await preview();
+  assert.deepEqual(current.approval, { bindingSuffix: '12345678', criticalSeqs: [1] });
+  assert.doesNotMatch(JSON.stringify(current), /bindingId|private-thread/);
+  for (const extra of [{ criticalSeqs: [1, 1] }, { body: 'forged' }, { purpose: 'restore' }, { bindingId: 'fake' }]) {
+    assert.equal((await env.send(view, 'collab.approveContext', {
+      previewId: current.previewId, criticalSeqs: [1], ...extra
+    })).ok, false);
+  }
+  const result = await submit(current.previewId);
+  assert.ok(result.ok);
+  assert.equal((await submit(current.previewId)).ok, false);
+  assert.equal(env.clipboardWrites.length, 0);
+  const page = await run('getSession', { sessionId });
+  assert.equal(page.inbox.counts.received, 0);
+  assert.ok(page.inbox.items[1].approvalExpiresAtMs > Date.now());
+  assert.equal(page.inbox.items[0].approvalExpiresAtMs, undefined);
+  await run('revokeApproval', { ...target, seq: 1 }, result.stateRevision);
+  assert.equal((await run('getSession', { sessionId })).inbox.items[1].approvalExpiresAtMs, undefined);
 });
 
 test('M04-02 protocol decoder rejects unknown fields, wrong version, duplicate ids, and oversized payloads', () => {

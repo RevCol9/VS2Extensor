@@ -276,22 +276,56 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         detail: res.data.detail,
         inbox: res.data.inbox,
         contextState: res.data.contextState,
+        bindingSuffix: res.data.bindingSuffix,
         confirmLeave: false
       }, triggerEl);
     }
 
     function renderSessionDetailPage(page, focusHeading) {
       const { session, membership } = page.detail;
-      const revision = page.revision;
       collabMain.append(pageHeader(session.name + ' #' + shortId(session.id), focusHeading));
 
       const idBanner = element('div', 'banner');
       idBanner.append(
-        element('div', 'banner-title', session.agent + ' · 未绑定 · 手动交接'),
+        element('div', 'banner-title', session.agent + (page.bindingSuffix
+          ? ' · 已绑定 …' + page.bindingSuffix : ' · 未绑定') + ' · 手动交接'),
         element('div', undefined, membership
           ? '所属协作组：' + membership.groupName + ' · 接收模式：' + modeLabel(session.mode)
           : '独立会话（未加入协作组，不接收组内消息）')
       );
+      if (session.agent === 'Codex') {
+        const controls = element('div', 'actions');
+        for (const revoke of page.bindingSuffix ? [false, true] : [false]) {
+          const button = element('button', 'link-button', revoke ? '解除绑定' : page.bindingSuffix ? '更换会话' : '绑定本机会话');
+          button.type = 'button';
+          button.id = revoke ? 'btn-unpair-session' : 'btn-pair-session';
+          button.disabled = Boolean(page.pairing);
+          button.addEventListener('click', async () => {
+            if (page.pairing || state.stack.at(-1)?.page !== page) return;
+            if (hasDraft()) return setNotice('warn', '请先保存草稿', '保存后再更改会话绑定。');
+            const revision = page.revision;
+            page.pairing = true;
+            button.disabled = true;
+            const result = await sendCollab(revoke ? 'collab.unpairSession' : 'collab.pairSession',
+              { sessionId: session.id }, { expectedStateRevision: revision });
+            const latest = result.ok && state.stack.at(-1)?.page === page
+              ? await sendCollab('collab.getSession', { sessionId: session.id }) : undefined;
+            page.pairing = false;
+            button.disabled = false;
+            if (state.stack.at(-1)?.page !== page) return;
+            if (!result.ok) return setNotice('warn', '请核对绑定状态', result.error.message);
+            if (!latest?.ok || hasDraft() || page.revision !== revision) {
+              return setNotice('warn', '绑定已变更', '请保留草稿，重新打开详情核对。');
+            }
+            Object.assign(page, latest.data, { revision: latest.stateRevision, bindingSuffix: latest.data.bindingSuffix });
+            state.stateRevision = latest.stateRevision;
+            renderWorkspace();
+            setNotice('ok', page.bindingSuffix ? '已记录会话绑定' : '已解除绑定', '交接仍需手动确认。');
+          });
+          controls.append(button);
+        }
+        idBanner.append(controls);
+      }
       collabMain.append(idBanner);
 
       const card = element('section', 'card');
@@ -400,7 +434,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         };
         const res = await sendCollab('collab.saveProfile', payload, {
           requestId: saveReqId,
-          expectedStateRevision: revision
+          expectedStateRevision: page.revision
         });
         if (state.stack.at(-1)?.page !== page) return;
         if (!res.ok) {
@@ -422,6 +456,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           page.detail = reloaded.data.detail;
           page.inbox = reloaded.data.inbox;
           page.contextState = reloaded.data.contextState;
+          page.bindingSuffix = reloaded.data.bindingSuffix;
         }
         if (page.blockerDraft) renderWorkspace();
         await refreshCollaboration({ skipRevisions: true });
@@ -588,7 +623,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         setNotice('warn', '已接收，未能刷新会话详情', '请重新打开详情查看最新记录。');
         return;
       }
-      Object.assign(parent, res.data, { revision: res.stateRevision });
+      Object.assign(parent, res.data, { revision: res.stateRevision, bindingSuffix: res.data.bindingSuffix });
       if (visible) renderWorkspace();
     }
 
@@ -622,8 +657,32 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             element('span', 'row-title', 'v' + item.seq + ' · ' + item.title),
             element('span', 'tag' + (item.state === 'received' ? ' ok' : item.risk === 'critical' ? ' critical' : ''), inboxStateLabel(item.state))
           );
-          row.append(head, element('div', 'row-sub', topicLabel(item.topic)));
+          row.append(head, element('div', 'row-sub', topicLabel(item.topic) + approvalLabel(item)));
           list.append(row);
+          if (item.approvalExpiresAtMs > Date.now()) {
+            const revoke = element('button', 'link-button', '撤销 v' + item.seq + ' 读取许可');
+            revoke.id = 'revoke-approval-' + item.seq;
+            revoke.type = 'button';
+            revoke.addEventListener('click', async () => {
+              if (state.stack.at(-1)?.page !== page || page.inbox !== inbox || revoke.disabled) return;
+              revoke.disabled = true;
+              const revision = page.revision;
+              const res = await sendCollab('collab.revokeApproval', {
+                groupId: membership.groupId, membershipId: membership.membershipId, seq: item.seq
+              }, { expectedStateRevision: revision });
+              if (state.stack.at(-1)?.page !== page || page.inbox !== inbox) return;
+              revoke.disabled = false;
+              if (!res.ok || page.revision !== revision) {
+                return setNotice('warn', '请重新核对读取许可', res.error?.message || '会话已变化。');
+              }
+              // Update only the affected row. Re-rendering the profile would discard unsaved fields.
+              delete item.approvalExpiresAtMs;
+              page.revision = state.stateRevision = res.stateRevision;
+              inboxSec.replaceWith(renderSessionInboxCard(page));
+              setNotice('ok', '已撤销 v' + item.seq + ' 读取许可', '原手工接收记录保持不变。');
+            });
+            list.append(revoke);
+          }
         }
       }
       inboxSec.append(list);

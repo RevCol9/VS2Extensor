@@ -75,6 +75,7 @@ export interface CollabSnapshotData {
 }
 
 export interface CollabPreviewData {
+  approval?: { bindingSuffix: string; criticalSeqs: number[] };
   previewId: string;
   groupId: string;
   membershipId: string;
@@ -171,6 +172,10 @@ export interface CollabEnvelopeBase {
 }
 
 export type CollabRequest =
+  | (CollabEnvelopeBase & {
+    expectedStateRevision: number;
+    payload: { sessionId: string };
+  } & ({ type: 'collab.pairSession' } | { type: 'collab.unpairSession' }))
   | (CollabEnvelopeBase & {
     type: 'collab.snapshot';
     payload: {
@@ -270,6 +275,15 @@ export type CollabRequest =
     payload: { groupId: string; membershipId: string; seqs: number[] };
   })
   | (CollabEnvelopeBase & {
+    type: 'collab.approveContext';
+    payload: { previewId: string; criticalSeqs: number[] };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.revokeApproval';
+    expectedStateRevision: number;
+    payload: { groupId: string; membershipId: string; seq: number };
+  })
+  | (CollabEnvelopeBase & {
     type: 'collab.copy';
     payload: { previewId: string };
   })
@@ -340,6 +354,7 @@ export type CollabResponseData =
   | CollabSnapshotData
   | CollabSessionDetailData
   | CollabPreviewData
+  | { approvalExpiresAtMs: number }
   | CollabCopyData
   | CollabConfirmReceiptData
   | CollabRestorePreviewData

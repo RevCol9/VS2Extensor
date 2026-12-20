@@ -1,10 +1,11 @@
 import * as vscode from 'vscode';
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Worker } from 'node:worker_threads';
+import { pairCodexFile } from '../../src/collaboration/adapters/local-pipe';
 import { CollaborationWorkerClient } from '../../src/collaboration/storage/worker-client';
 import { ensureCollaborationStorage } from '../../src/collaboration/storage/paths';
 import type { WorkerQueryResult } from '../../src/collaboration/storage/worker-protocol';
@@ -107,7 +108,20 @@ export async function run() {
     const start = performance.now();
     await extension.activate();
     const activateApiMs = +(performance.now() - start).toFixed(2);
-    const info = { vscode: vscode.version, node: process.version, sqlite: process.versions.sqlite, activateApiMs };
+    // Exercise Electron's actual process.execPath with a private test home and no live account.
+    const id = '019bf87c-c342-79a8-8a01-099dfe23b103';
+    const home = join(__dirname, 'pair-test');
+    const root = join(__dirname, 'workspace');
+    const dir = join(home, 'sessions', '2026', '12', '20');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'rollout-2026-12-20T03-45-00-' + id + '.jsonl');
+    writeFileSync(file, JSON.stringify({ type: 'session_meta', payload: { id, source: 'vscode', cwd: root } }) + '\n');
+    const startPair = performance.now();
+    const source = await pairCodexFile(join(extension.extensionPath, 'dist', 'pairing-worker.cjs'),
+      root, home, file, new AbortController().signal);
+    assert.equal(source?.nativeSessionId, id);
+    const pairingMs = +(performance.now() - startPair).toFixed(2);
+    const info = { vscode: vscode.version, node: process.version, sqlite: process.versions.sqlite, activateApiMs, pairingMs };
     writeFileSync(report, JSON.stringify(info));
     const results = await collaboration(join(extension.extensionPath, 'dist', 'collaboration-worker.cjs'));
     writeFileSync(report, JSON.stringify({ ...info, results }));

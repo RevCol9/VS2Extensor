@@ -30,6 +30,10 @@ const v2Indexes = {
   restore_records_session: 'CREATE INDEX restore_records_session ON restore_records(session_id, epoch DESC, created_ms DESC)'
 };
 
+const approvalIndexes = {
+  approvals_binding: 'CREATE INDEX approvals_binding ON approvals(binding_id, expires_ms)'
+};
+
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   {
     version: 1,
@@ -151,6 +155,54 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
       `);
       for (const sql of Object.values(v2Indexes)) database.exec(sql);
     }
+  },
+  {
+    version: 3,
+    up(database) {
+      database.exec(`
+        ALTER TABLE commands RENAME TO commands_v2;
+        CREATE TABLE commands (
+          actor_id TEXT NOT NULL,
+          request_id TEXT NOT NULL,
+          operation TEXT NOT NULL,
+          input_hash TEXT NOT NULL,
+          result_ref TEXT NOT NULL,
+          PRIMARY KEY (actor_id, request_id)
+        ) STRICT;
+        INSERT INTO commands SELECT 'manager', request_id, operation, input_hash, result_ref FROM commands_v2;
+        DROP TABLE commands_v2;
+
+        CREATE TABLE bindings (
+          session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+          id TEXT NOT NULL UNIQUE,
+          environment_id TEXT NOT NULL,
+          adapter_id TEXT NOT NULL,
+          installation_id TEXT NOT NULL,
+          native_session_id TEXT NOT NULL,
+          native_agent_id TEXT NOT NULL,
+          UNIQUE (environment_id, adapter_id, installation_id, native_session_id, native_agent_id)
+        ) STRICT;
+      `);
+    }
+  },
+  {
+    version: 4,
+    up(database) {
+      database.exec(`
+        CREATE TABLE approvals (
+          group_id TEXT NOT NULL,
+          member_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          binding_id TEXT NOT NULL REFERENCES bindings(id) ON DELETE CASCADE,
+          digest TEXT NOT NULL CHECK (length(digest) = 64),
+          expires_ms INTEGER NOT NULL CHECK (expires_ms > 0),
+          PRIMARY KEY (group_id, seq, member_id),
+          FOREIGN KEY (group_id, member_id) REFERENCES memberships(group_id, id) ON DELETE CASCADE,
+          FOREIGN KEY (group_id, seq) REFERENCES revisions(group_id, seq) ON DELETE CASCADE
+        ) STRICT;
+      `);
+      database.exec(approvalIndexes.approvals_binding);
+    }
   }
 ]);
 
@@ -173,11 +225,20 @@ const v2Columns: Record<string, string> = {
   restore_records: 'id, session_id, epoch, plan_digest, status, byte_length, omitted_count, created_ms, confirmed_ms'
 };
 
+const v3Columns = {
+  ...v2Columns,
+  commands: 'actor_id, ' + v1Columns.commands,
+  bindings: 'session_id, id, environment_id, adapter_id, installation_id, native_session_id, native_agent_id'
+};
+
 function columnsForVersion(version: number): Record<string, string> {
+  if (version >= 4) return { ...v3Columns, approvals: 'group_id, member_id, seq, binding_id, digest, expires_ms' };
+  if (version >= 3) return v3Columns;
   return version >= 2 ? v2Columns : v1Columns;
 }
 
 function indexesForVersion(version: number): Record<string, string> {
+  if (version >= 4) return { ...v1Indexes, ...v2Indexes, ...approvalIndexes };
   return version >= 2 ? { ...v1Indexes, ...v2Indexes } : v1Indexes;
 }
 

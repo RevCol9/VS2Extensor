@@ -117,6 +117,7 @@ export interface SessionDetail {
 }
 
 export interface SessionPage {
+  bindingSuffix?: string;
   detail: SessionDetail;
   inbox?: InboxPage;
   contextState: SessionContextState;
@@ -153,6 +154,7 @@ export interface DeliverableRevision {
 }
 
 export interface DeliverableBatch {
+  binding?: { id: string; suffix: string };
   groupId: string;
   groupName: string;
   membershipId: string;
@@ -165,6 +167,7 @@ export interface DeliverableBatch {
 }
 
 export interface InboxItemSummary {
+  approvalExpiresAtMs?: number;
   seq: number;
   title: string;
   topic: string;

@@ -30,7 +30,7 @@ function sessionUi() {
   const members = ['A', 'B'].map(id => ({
     groupId: 'G', membershipId: id, sessionId: id, counts: { approval: 1, ready: 0 }
   }));
-  const state = { groups: [], activeGroup: { group: { id: 'G' }, members }, stack: /** @type {any[]} */ ([]), stateRevision: 0 };
+  const state = { groups: [], draftDirty: false, activeGroup: { group: { id: 'G' }, members }, stack: /** @type {any[]} */ ([]), stateRevision: 0 };
   const script = new Script(COLLAB_SESSION_PAGES_SCRIPT + COLLAB_HANDOFF_PAGES_SCRIPT +
     '\n({ renderSyncChecklistPage, renderSessionDetailPage, openSessionDetail, renderRevisionDetailPage, openRevisionDetail })');
   const ui = script.runInNewContext({
@@ -39,6 +39,7 @@ function sessionUi() {
     shortId: String, topicLabel: String, modeLabel: String, inboxStateLabel: String, nextRequestId: () => 'req',
     revisionStatusLabel: String, formatTime: String,
     setNotice() {}, renderSessionContextCard() {}, refreshCollaboration() {},
+    hasDraft: () => state.draftDirty,
     pushPage(/** @type {object} */ page) { state.stack.push({ page }); renderWorkspace(); },
     renderWorkspace,
     sendCollab(/** @type {string} */ type, /** @type {unknown} */ payload, /** @type {unknown} */ options) {
@@ -54,6 +55,36 @@ function sessionUi() {
   }
   return { state, nodes, requests, renderWorkspace, ui };
 }
+
+test('M06-03 sidebar sends only a profile reference and keeps drafts during approval', async () => {
+  const { state, nodes, requests, ui } = sessionUi();
+  const opening = ui.openSessionDetail('A');
+  const detail = { session: { id: 'A', agent: 'Codex', mode: 'confirm' } };
+  requests[0].resolve({ ok: true, stateRevision: 7, data: { detail } });
+  await opening;
+  state.draftDirty = true;
+  await nodes.get('btn-pair-session')();
+  assert.equal(requests.length, 1);
+  state.draftDirty = false;
+  const pair = nodes.get('btn-pair-session')();
+  assert.equal(requests[1].type, 'collab.pairSession');
+  assert.deepEqual({ ...requests[1].payload }, { sessionId: 'A' });
+  assert.equal(requests[1].options.expectedStateRevision, 7);
+  requests[1].resolve({ ok: true, stateRevision: 8 });
+  await setImmediate();
+  requests[2].resolve({ ok: true, stateRevision: 8, data: { detail, bindingSuffix: '12345678' } });
+  await pair;
+  const unpair = nodes.get('btn-unpair-session')();
+  assert.equal(requests[3].type, 'collab.unpairSession');
+  assert.equal(requests[3].options.expectedStateRevision, 8);
+  state.draftDirty = true;
+  requests[3].resolve({ ok: true, stateRevision: 9 });
+  await setImmediate();
+  requests[4].resolve({ ok: true, stateRevision: 9, data: { detail } });
+  await unpair;
+  assert.equal(state.stack.at(-1).page.revision, 8);
+  assert.ok(state.draftDirty);
+});
 
 test('M04-R1 unrelated snapshots cannot advance the version of an open profile', async () => {
   const { state, nodes, requests, ui } = sessionUi();
@@ -110,6 +141,49 @@ test('M04-R1 receiver switch clears actions and rejects late inbox, preview and 
   assert.equal(requests[4].options.expectedStateRevision, 7);
   requests[4].resolve({ ok: false, error: { code: 'CONFLICT' } });
   await confirm;
+});
+
+test('M06-04 critical approval is opt-in per revision and only sends preview references', async () => {
+  const { state, nodes, requests, renderWorkspace } = sessionUi();
+  const preview = { groupId: 'G', membershipId: 'A', previewId: 'preview-1', seqs: [1, 2],
+    approval: { bindingSuffix: '12345678', criticalSeqs: [1, 2] } };
+  const inbox = inboxResponse('A').data.inbox;
+  state.stack.push({ page: { groupId: 'G', receiver: { membershipId: 'A', inbox, selectedSeqs: new Set([1, 2]), preview } } });
+  renderWorkspace();
+  const grant = nodes.get('btn-approve-context');
+  await grant();
+  nodes.get('approve-critical-1')();
+  await grant();
+  assert.equal(requests.length, 0);
+  nodes.get('approve-critical-2')();
+  const approved = grant();
+  assert.equal(requests[0].type, 'collab.approveContext');
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0].payload)), { previewId: 'preview-1', criticalSeqs: [1, 2] });
+  requests[0].resolve({ ok: true, stateRevision: 8, data: { approvalExpiresAtMs: Date.now() + 60000 } });
+  await setImmediate();
+  requests[1].resolve(inboxResponse('A'));
+  await approved;
+  assert.equal(nodes.has('btn-approve-context'), false);
+});
+
+test('M06-04 revocation preserves an open profile draft and advances only its own save baseline', async () => {
+  const { state, nodes, requests, ui } = sessionUi();
+  const open = ui.openSessionDetail('A');
+  const response = inboxResponse('A');
+  Object.assign(response.data.inbox.items[0], { approvalExpiresAtMs: Date.now() + 120000 });
+  requests[0].resolve(response);
+  await open;
+  state.draftDirty = true;
+  const revoke = nodes.get('revoke-approval-1')();
+  assert.equal(requests[1].type, 'collab.revokeApproval');
+  assert.equal(requests[1].options.expectedStateRevision, 7);
+  requests[1].resolve({ ok: true, stateRevision: 8 });
+  await revoke;
+  assert.equal(state.draftDirty, true);
+  const save = nodes.get('form:submit')({ preventDefault() {} });
+  assert.equal(requests[2].options.expectedStateRevision, 8);
+  requests[2].resolve({ ok: false, error: { code: 'CONFLICT' } });
+  await save;
 });
 
 test('M04-R1 preview confirmation uses the reviewed member and version, even after a refresh', async () => {

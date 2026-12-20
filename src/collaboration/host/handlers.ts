@@ -135,7 +135,7 @@ export async function buildSnapshot(
 }
 
 export async function dispatchCollabCommand(
-  request: Exclude<CollabRequest, { type: 'collab.selectRoot' }>,
+  request: Exclude<CollabRequest, { type: 'collab.selectRoot' | 'collab.pairSession' | 'collab.unpairSession' }>,
   runtime: CommandRuntime
 ): Promise<CollabResponseMessage> {
   const { active, roots, previews, restorePreviews } = runtime;
@@ -347,6 +347,24 @@ export async function dispatchCollabCommand(
         groupId: request.payload.groupId,
         seq: request.payload.seq
       });
+    }
+
+    case 'collab.approveContext': {
+      const response = await previews.approveContext(request, active);
+      if (response.ok || response.error.outcome === 'unknown') clearAllPreviews();
+      return response;
+    }
+
+    case 'collab.revokeApproval': {
+      const result = await connection.mutate('revokeApproval', {
+        ...request.payload, expectedStateRevision: request.expectedStateRevision
+      }, request.requestId);
+      if (!result.ok) return mapFailure(request, result);
+      if (result.replayed) return failureResponse(request.requestId, request.viewId, result.stateRevision, {
+        code: 'CONFLICT', message: '撤销请求已处理，请重新核对当前许可。'
+      });
+      clearAllPreviews();
+      return successResponse(request.requestId, request.viewId, result.stateRevision, null);
     }
 
     case 'collab.preview':

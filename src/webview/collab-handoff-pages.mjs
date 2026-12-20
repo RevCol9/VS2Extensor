@@ -324,6 +324,58 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       });
     }
 
+    function approvalLabel(item) {
+      if (!item.approvalExpiresAtMs) return '';
+      return item.approvalExpiresAtMs > Date.now()
+        ? ' · 读取许可至 ' + formatTime(item.approvalExpiresAtMs) : ' · 读取许可已过期';
+    }
+
+    function renderApproval(page, receiver, preview, container) {
+      const { bindingSuffix, criticalSeqs } = preview.approval;
+      const boxes = [];
+      const approve = element('button', 'secondary-button full', '批准读取所选 ' + preview.seqs.length + ' 项');
+      approve.type = 'button';
+      approve.id = 'btn-approve-context';
+      approve.disabled = criticalSeqs.length > 0;
+      container.append(element('div', 'field-hint', '仅限 ' + preview.targetName + '（…' + bindingSuffix +
+        '）读取本次共享上下文，有效 15 分钟。当前不会自动发送，也不会确认收到。'));
+      for (const seq of criticalSeqs) {
+        const row = element('label', 'check-row');
+        const box = element('input');
+        box.type = 'checkbox';
+        box.id = 'approve-critical-' + seq;
+        box.checked = false;
+        boxes.push(box);
+        box.addEventListener('change', () => { approve.disabled = boxes.some(input => !input.checked); });
+        row.append(box, element('span', undefined, '已核对关键变更 v' + seq + '，允许该目标读取'));
+        container.append(row);
+      }
+      approve.addEventListener('click', async () => {
+        if (approve.disabled || boxes.some(box => !box.checked) ||
+            !currentReceiver(page, receiver) || receiver.preview !== preview) return;
+        approve.disabled = true;
+        boxes.forEach(box => { box.disabled = true; });
+        const res = await sendCollab('collab.approveContext', { previewId: preview.previewId, criticalSeqs });
+        if (!currentReceiver(page, receiver) || receiver.preview !== preview) return;
+        receiver.preview = null;
+        if (!res.ok) {
+          setNotice('warn', '请核对读取许可', res.error?.message || '重新生成预览后再试。');
+          renderWorkspace();
+          return;
+        }
+        state.stateRevision = res.stateRevision;
+        setNotice('ok', '已批准读取，尚未发送', '许可至 ' + formatTime(res.data.approvalExpiresAtMs) +
+          '。可在会话详情的接收记录中逐项撤销。');
+        const member = state.activeGroup.members.find(m => m.membershipId === receiver.membershipId);
+        const parent = state.stack.at(-2)?.page;
+        if (parent?.kind === 'sessionDetail' && parent.detail.membership?.membershipId === member.membershipId) {
+          void refreshReceiptParent(parent, member);
+        }
+        await loadMemberInboxForChecklist(page, member);
+      });
+      container.append(approve);
+    }
+
     function renderSyncChecklistPage(page, focusHeading) {
       collabMain.append(pageHeader('同步清单与手工交接', focusHeading));
       const members = state.activeGroup?.members || [];
@@ -474,7 +526,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           element('span', 'row-title', 'v' + item.seq + ' · ' + item.title),
           element('span', 'tag' + (item.risk === 'critical' ? ' critical' : ''), item.risk === 'critical' ? '关键变更 · 逐条勾选' : '普通更新')
         );
-        info.append(head, element('div', 'row-sub', topicLabel(item.topic) + ' · ' + inboxStateLabel(item.state)));
+        info.append(head, element('div', 'row-sub', topicLabel(item.topic) + ' · ' + inboxStateLabel(item.state) + approvalLabel(item)));
         row.append(box, info);
         listWrap.append(row);
       }
@@ -568,6 +620,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       bindReceipt(confirmBtn, page, receiver, preview);
       btnRow.append(copyBtn, confirmBtn);
       pBody.append(btnRow);
+      if (preview.approval) renderApproval(page, receiver, preview, pBody);
       if (receiver.copied) {
         pBody.append(element('div', 'field-hint', '状态：已复制到剪贴板，等待用户独立核实接收。'));
       }

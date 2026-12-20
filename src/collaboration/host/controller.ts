@@ -9,6 +9,7 @@ import {
   dispatchCollabCommand,
   type ActiveProjectBinding
 } from './handlers';
+import { Pairing, type ApprovePairing } from './pairing';
 import { PreviewStore } from './previews';
 import { ClipboardRequests } from './requests';
 import { decodeCollabRequest } from './protocol';
@@ -41,6 +42,7 @@ export interface CollaborationHostDependencies {
   getWorkspaceState(): HostWorkspaceState;
   getDataRoot(): string;
   writeClipboard(text: string): Promise<void>;
+  approvePairing?: ApprovePairing;
   resolveRealPath?(path: string): Promise<string>;
   now?(): number;
   newId?(): string;
@@ -56,6 +58,7 @@ export class CollaborationHostController {
   private readonly resolveRealPath: (path: string) => Promise<string>;
   private readonly clipboard: ClipboardRequests;
   private readonly previews: PreviewStore;
+  private readonly pairing = new Pairing();
   private readonly restorePreviews: RestorePreviewStore;
   private activeViewId: string | undefined;
   private selectedRootId: string | undefined;
@@ -74,6 +77,7 @@ export class CollaborationHostController {
   }
 
   private clearViewRequests(): void {
+    this.pairing.clear();
     this.previews.clear();
     this.restorePreviews.clear();
     this.clipboard.clear();
@@ -203,6 +207,24 @@ export class CollaborationHostController {
         return successResponse(request.requestId, request.viewId, 0, snapshot);
       }
       return failureResponse(request.requestId, request.viewId, 0, resolved.error);
+    }
+
+    // User approvals cannot be transparently retried after a Worker reconnect.
+    if (request.type === 'collab.pairSession' || request.type === 'collab.unpairSession') {
+      const response = await this.pairing.change(request, resolved.active,
+        this.deps.getWorkspaceState().environmentId, this.deps.approvePairing, async () => {
+          if (!this.isStillCurrent(request.viewId, versionAtStart)) return false;
+          const current = await this.ensureProject(versionAtStart);
+          return current.ok && current.active === resolved.active && this.isStillCurrent(request.viewId, versionAtStart);
+        });
+      if (!this.isStillCurrent(request.viewId, versionAtStart)) {
+        return failureResponse(request.requestId, request.viewId, 0, { code: 'INVALID_VIEW', message: '项目已切换。' });
+      }
+      if (response.ok || response.error.outcome === 'unknown') {
+        this.previews.clear();
+        this.restorePreviews.clear();
+      }
+      return response;
     }
 
     let response = await dispatchCollabCommand(request, {

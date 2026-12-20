@@ -1,6 +1,8 @@
 import { parentPort } from 'node:worker_threads';
 import type { CommandTime } from '../collaboration/storage/command';
 import { isNameCursor } from '../collaboration/storage/validation';
+import { isNativeSource, type BindSessionInput, type RevokeBindingInput } from '../collaboration/storage/store-bindings';
+import type { ApproveContextInput, RevokeApprovalInput } from '../collaboration/storage/store-approvals';
 import {
   openCollaborationStore,
   type CollaborationStore,
@@ -121,6 +123,9 @@ function handleQuery(
     case 'getStateRevision':
       if (Object.keys(payload).length) break;
       return current.getStateRevision();
+    case 'getBinding':
+      if (!matches(payload, { sessionId: string })) break;
+      return current.getBinding(payload.sessionId);
     case 'hasCommand':
       if (!matches(payload, { commandId: string })) break;
       return current.hasCommand(payload.commandId);
@@ -211,6 +216,25 @@ function handleMutation(
   payload: Record<string, unknown>
 ): StorageResult<unknown> {
   switch (operation) {
+    case 'approveContext':
+      if (!matches<ApproveContextInput>(payload, {
+        ...member, expectedStateRevision: integer, bindingId: string, seqs, criticalSeqs: seqs,
+        digest: string, deadlineMs: integer
+      })) break;
+      return current.approveContext(payload);
+    case 'revokeApproval':
+      if (!matches<RevokeApprovalInput>(payload, { ...member, expectedStateRevision: integer, seq: integer })) break;
+      return current.revokeApproval(payload);
+    case 'bindSession':
+      if (!matches<BindSessionInput>(payload, {
+        requestId: string, sessionId: string, expectedStateRevision: integer, source: isNativeSource
+      })) break;
+      return current.bindSession(payload);
+    case 'revokeBinding':
+      if (!matches<RevokeBindingInput>(payload, {
+        requestId: string, sessionId: string, expectedStateRevision: integer, bindingId: string
+      })) break;
+      return current.revokeBinding(payload);
     case 'createGroup':
       if (!matches<CreateGroupInput>(payload, { ...base, id: string, name: string })) break;
       return current.createGroup(payload);

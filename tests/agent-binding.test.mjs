@@ -1,0 +1,265 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
+import { CollaborationStore } from '../src/collaboration/storage/store';
+import { MIGRATIONS, runMigrations } from '../src/collaboration/storage/migrations';
+import { formatHandoffPayload } from '../src/collaboration/host/sanitize';
+
+const projectId = 'a'.repeat(64);
+const source = {
+  adapterId: 'codex', installationId: 'b'.repeat(64), environmentId: 'local:win32',
+  nativeSessionId: 'thread-a', nativeAgentId: null
+};
+
+/** @template T @param {import('../src/collaboration/storage/types').StorageResult<T>} result */
+function ok(result) {
+  if (!result.ok) assert.fail(result.code);
+  return result;
+}
+
+/** @param {import('node:test').TestContext} t */
+function setup(t) {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  assert.ok(runMigrations(db, projectId).ok);
+  const store = new CollaborationStore(db, projectId, ':memory:');
+  for (const id of ['a', 'b']) ok(store.createSession({ id, agent: 'Codex', name: 'same', role: 'engineer', requestId: id }));
+  return { db, store };
+}
+
+/** @param {import('node:test').TestContext} t */
+function approvalSetup(t) {
+  const { store, db } = setup(t);
+  const groupId = 'g';
+  const membershipId = 'ma';
+  const target = { groupId, membershipId };
+  ok(store.createGroup({ id: groupId, name: 'team', requestId: 'group' }));
+  for (const id of ['a', 'b']) {
+    ok(store.joinGroup({ requestId: 'join-' + id, sessionId: id, groupId, membershipId: 'm' + id,
+      topics: ['api'], joinedAtMs: 1 }));
+    ok(store.bindSession({ requestId: 'bind-' + id, sessionId: id,
+      expectedStateRevision: ok(store.getStateRevision()).data, source: { ...source, nativeSessionId: 'thread-' + id } }));
+  }
+  for (const id of [1, 2, 3]) {
+    ok(store.publishRevision({ requestId: 'pub-' + id, groupId, subject: 'api-' + id, topic: 'api',
+      title: 'title-' + id, body: id === 1 ? 'token=superSecretValue987654321' : 'text-' + id,
+      risk: id === 1 ? 'normal' : 'critical', status: 'active', publishedAtMs: id }));
+  }
+  const bindingId = ok(store.getBinding('a')).data?.id;
+  assert.ok(bindingId);
+  /** @type {import('../src/collaboration/storage/store-approvals').VerifiedTarget} */
+  const actor = { ...target, sessionId: 'a', bindingId, trusted: true, projectId, environmentId: source.environmentId,
+    purpose: 'target-context', permissions: { global: ['target-context'] } };
+  const batch = ok(store.getDeliverableRevisions(groupId, membershipId, [1, 2]));
+  const approve = { ...target, seqs: [1, 2], criticalSeqs: [2], requestId: 'approve', bindingId,
+    deadlineMs: Date.now() + 300_000, expectedStateRevision: batch.stateRevision,
+    digest: formatHandoffPayload(batch.data, batch.stateRevision).digest };
+  return { store, db, actor, target, approve };
+}
+
+test('M06-04 manager preview never grants access. List, ID, search and request share a fail-closed gate', t => {
+  const { store, db, actor, approve } = approvalSetup(t);
+  /** @type {import('../src/collaboration/storage/store-approvals').TargetQuery[]} */
+  const queries = [{ kind: 'list' }, { kind: 'id', seq: 2 }, { kind: 'search', term: 'title-' },
+    { kind: 'request', seqs: [1, 2, 3] }];
+  for (const query of queries) assert.deepEqual(store.authorizedContext(actor, query), []);
+  for (const invalid of [{ criticalSeqs: [] }, { criticalSeqs: [1, 2] }, { criticalSeqs: [2, 2] },
+    { bindingId: 'other' }, { digest: '0'.repeat(64) }, { deadlineMs: Date.now() - 1 }]) {
+    assert.equal(store.approveContext({ ...approve, ...invalid }).ok, false);
+  }
+  assert.equal(db.prepare('SELECT count(*) AS n FROM approvals').get()?.n, 0);
+  ok(store.approveContext(approve));
+  const otherBinding = ok(store.getBinding('b')).data?.id;
+  assert.ok(otherBinding);
+  for (const query of queries) {
+    const items = store.authorizedContext(actor, query);
+    assert.deepEqual(items.map(item => item.seq), query.kind === 'id' ? [2] : [2, 1]);
+    assert.doesNotMatch(JSON.stringify(items), /title-3|text-3|superSecretValue|total|stateRevision/);
+    for (const alternate of /** @type {const} */ ([
+      { trusted: false }, { projectId: 'other' }, { purpose: 'summary' }, { purpose: 'restore' },
+      { permissions: { global: ['target-context'], session: [] } }, { environmentId: 'remote:other' },
+      { groupId: 'other' }, { membershipId: 'mb' }, { sessionId: 'b' }, { bindingId: otherBinding },
+      { bindingId: otherBinding, membershipId: 'mb', sessionId: 'b' }
+    ])) assert.deepEqual(store.authorizedContext({ ...actor, ...alternate }, query), []);
+  }
+  assert.deepEqual(store.authorizedContext(actor, { kind: 'id', seq: 3 }), []);
+  assert.deepEqual(store.authorizedContext(actor, { kind: 'search', term: 'superSecretValue' }), []);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM receipts').get()?.n, 0);
+});
+
+test('M06-04 grant replay cannot renew, resurrect or survive edits and expiration', t => {
+  const { store, db, actor, target, approve } = approvalSetup(t);
+  const saved = ok(store.approveContext(approve));
+  const revoke = { ...target, requestId: 'remove', seq: 2, expectedStateRevision: saved.stateRevision };
+  ok(store.revokeApproval(revoke));
+  assert.ok(ok(store.approveContext(approve)).replayed);
+  assert.deepEqual(store.authorizedContext(actor, { kind: 'id', seq: 2 }), []);
+  db.exec("UPDATE revisions SET body = 'new content' WHERE seq = 1");
+  assert.deepEqual(store.authorizedContext(actor, { kind: 'list' }), []);
+  db.exec("UPDATE revisions SET body = 'token=superSecretValue987654321' WHERE seq = 1");
+  db.exec('UPDATE approvals SET expires_ms = 1');
+  assert.ok(ok(store.approveContext(approve)).replayed);
+  assert.deepEqual(store.authorizedContext(actor, { kind: 'list' }), []);
+});
+
+test('M06-04 v3 migration rolls back on error, then preserves bindings without granting access', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const old = MIGRATIONS.slice(0, 3);
+    assert.ok(runMigrations(db, projectId, { migrations: old }).ok);
+    db.exec(`
+      INSERT INTO sessions (id, agent, name, role) VALUES ('a', 'Codex', 'A', 'dev');
+      INSERT INTO bindings VALUES ('a', 'generation', 'local:test', 'codex', 'test', 'thread', '');
+      INSERT INTO commands VALUES ('manager', 'old', 'bindSession', 'hash', 'ref');
+    `);
+    const failed = runMigrations(db, projectId, { migrations: [...old, {
+      version: 4, up(database, id) { MIGRATIONS[3].up(database, id); throw Error('interrupted'); }
+    }] });
+    assert.equal(failed.ok, false);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 3);
+    assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'approvals'").get(), undefined);
+    assert.ok(runMigrations(db, projectId).ok);
+    assert.equal(db.prepare('SELECT id FROM bindings').get()?.id, 'generation');
+    assert.equal(db.prepare('SELECT request_id FROM commands').get()?.request_id, 'old');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM approvals').get()?.n, 0);
+  } finally { db.close(); }
+});
+
+test('M06-04 an unrelated publish preserves grants. Replacement and withdrawal remove only their own approvals', t => {
+  const { store, db, actor, target, approve } = approvalSetup(t);
+  ok(store.approveContext(approve));
+  const revision = { groupId: target.groupId, topic: 'api', title: 'replacement', body: 'changed',
+    risk: /** @type {const} */ ('normal'), status: /** @type {const} */ ('active'), publishedAtMs: 4 };
+  ok(store.publishRevision({ ...revision, subject: 'other', requestId: 'other' }));
+  assert.equal(store.authorizedContext(actor, { kind: 'list' }).length, 2);
+  ok(store.publishRevision({ ...revision, subject: 'api-1', baseSeq: 1, requestId: 'replacement' }));
+  assert.deepEqual(store.authorizedContext(actor, { kind: 'list' }).map(item => item.seq), [2]);
+  ok(store.withdrawRevision({ groupId: target.groupId, seq: 2, requestId: 'withdraw' }));
+  assert.deepEqual(store.authorizedContext(actor, { kind: 'list' }), []);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM approvals').get()?.n, 0);
+});
+
+test('M06-04 concurrent consent cannot be overwritten by a stale revoke or replay', t => {
+  const { store, actor, target, approve } = approvalSetup(t);
+  const first = ok(store.approveContext(approve));
+  const revoke = { ...target, seq: 1, requestId: 'revoke', expectedStateRevision: first.stateRevision };
+  ok(store.revokeApproval(revoke));
+  const again = ok(store.getDeliverableRevisions(target.groupId, target.membershipId, [1, 2]));
+  const renewed = ok(store.approveContext({ ...approve, requestId: 'renew', expectedStateRevision: again.stateRevision,
+    digest: formatHandoffPayload(again.data, again.stateRevision).digest }));
+  assert.ok(ok(store.revokeApproval(revoke)).replayed);
+  assert.equal(store.revokeApproval({ ...revoke, expectedStateRevision: renewed.stateRevision }).ok, false);
+  assert.equal(store.revokeApproval({ ...revoke, requestId: 'second-window' }).ok, false);
+  assert.equal(store.authorizedContext(actor, { kind: 'id', seq: 1 }).length, 1);
+});
+
+test('M06-04 policy ABA, membership loss and identical re-pair cannot restore old grants', t => {
+  for (const change of ['pause', 'unsubscribe', 'rebind', 'leave', 'delete']) {
+    const { store, db, actor, target, approve } = approvalSetup(t);
+    const saved = ok(store.approveContext(approve));
+    if (change === 'pause') {
+      ok(store.saveProfile({ id: 'a', requestId: 'pause', mode: 'paused' }));
+      ok(store.saveProfile({ id: 'a', requestId: 'resume', mode: 'confirm' }));
+    } else if (change === 'unsubscribe') {
+      ok(store.setSubscriptions({ ...target, requestId: 'unsubscribe', topics: [] }));
+      ok(store.setSubscriptions({ ...target, requestId: 'subscribe', topics: ['api'] }));
+    } else if (change === 'rebind') {
+      ok(store.bindSession({ sessionId: 'a', requestId: 'rotate', expectedStateRevision: saved.stateRevision, source }));
+    } else if (change === 'leave') {
+      ok(store.leaveGroup({ ...target, requestId: 'leave', leftAtMs: 10 }));
+    } else {
+      ok(store.deleteGroup({ groupId: target.groupId, requestId: 'delete' }));
+    }
+    assert.deepEqual(store.authorizedContext(actor, { kind: 'list' }), []);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM approvals').get()?.n, 0, change);
+  }
+});
+
+test('M06-02 v2 upgrade keeps manager commands and rolls back a failed migration', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const old = MIGRATIONS.slice(0, 2);
+    assert.ok(runMigrations(db, projectId, { migrations: old }).ok);
+    db.exec("INSERT INTO commands VALUES ('same', 'legacy', 'hash', 'ref')");
+    assert.equal(runMigrations(db, projectId, { migrations: [...old, {
+      version: 3, up(database, id) { MIGRATIONS[2].up(database, id); throw Error('fault'); }
+    }] }).ok, false);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 2);
+    assert.ok(runMigrations(db, projectId).ok);
+    assert.equal(db.prepare('SELECT actor_id FROM commands').get()?.actor_id, 'manager');
+    assert.equal(ok(new CollaborationStore(db, projectId, ':memory:').hasCommand('same')).data, true);
+  } finally { db.close(); }
+});
+
+test('M06-02 binding is exact, unique, revision guarded and never restored by replay', t => {
+  const { store } = setup(t);
+  const input = { requestId: 'bind', sessionId: 'a', expectedStateRevision: 2, source };
+  const first = ok(store.bindSession(input));
+  const current = ok(store.getBinding('a')).data;
+  assert.ok(current);
+  assert.equal(ok(store.bindSession(input)).replayed, true);
+  assert.equal(store.bindSession({ ...input, requestId: 'window2' }).ok, false);
+  assert.equal(store.bindSession({ ...input, sessionId: 'b', requestId: 'busy', expectedStateRevision: 3 }).ok, false);
+  assert.equal(store.bindSession({ ...input, source: { ...source, nativeAgentId: '' } }).ok, false);
+  assert.equal(store.bindSession({ ...input, source: { ...source, adapterId: 'claude-code' },
+    requestId: 'wrong-tool', expectedStateRevision: 3 }).ok, false);
+  const next = ok(store.bindSession({ ...input, requestId: 'replace', expectedStateRevision: first.stateRevision,
+    source: { ...source, nativeSessionId: 'thread-b' } }));
+  assert.notEqual(ok(store.getBinding('a')).data?.id, current.id);
+  assert.equal(store.revokeBinding({ requestId: 'old', sessionId: 'a', bindingId: current.id,
+    expectedStateRevision: next.stateRevision }).ok, false);
+  assert.ok(ok(store.bindSession(input)).replayed);
+  assert.equal(ok(store.getBinding('a')).data?.nativeSessionId, 'thread-b');
+});
+
+test('M06-02 two independent window workers race on one database, stale revoke loses', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-window-'));
+  const clients = [0, 1].map(() => new CollaborationWorkerClient(resolve('dist/collaboration-worker.cjs')));
+  t.after(async () => {
+    await Promise.all(clients.map(client => client.dispose()));
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const a = await clients[0].open(root, projectId);
+  const b = await clients[1].open(root, projectId);
+  assert.ok(a.ok && b.ok);
+  const sessionId = 'shared';
+  const session = await a.data.mutate('createSession', { id: sessionId, agent: 'Codex', name: 'A', role: 'Dev' }, 'create');
+  assert.ok(session.ok);
+  const attempts = await Promise.all([a.data, b.data].map((connection, i) => connection.mutate('bindSession',
+    { sessionId, source, expectedStateRevision: session.stateRevision }, 'window-' + i)));
+  assert.equal(attempts.filter(x => x.ok).length, 1);
+  const old = await b.data.query('getBinding', { sessionId });
+  assert.ok(old.ok && old.data && typeof old.data === 'object' && 'id' in old.data);
+  const newer = await a.data.mutate('bindSession', { sessionId, source, expectedStateRevision: old.stateRevision }, 'again');
+  assert.ok(newer.ok);
+  const stale = await b.data.mutate('revokeBinding', {
+    sessionId, bindingId: old.data.id, expectedStateRevision: newer.stateRevision
+  }, 'stale');
+  assert.ok(!stale.ok && stale.code === 'NOT_AUTHORIZED');
+  const deleted = await b.data.mutate('deleteSession', { sessionId, expectedStateRevision: newer.stateRevision }, 'del');
+  assert.ok(deleted.ok);
+  const after = await a.data.query('getBinding', { sessionId });
+  assert.ok(after.ok && !after.data);
+});
+
+test('M06-02 separate parent and child, actor commands and revocation on membership loss', t => {
+  const { store, db } = setup(t);
+  ok(store.bindSession({ requestId: 'main', sessionId: 'a', expectedStateRevision: 2, source }));
+  ok(store.bindSession({ requestId: 'child', sessionId: 'b', expectedStateRevision: 3,
+    source: { ...source, nativeAgentId: 'child-1' } }));
+  const child = ok(store.getBinding('b')).data;
+  assert.ok(child);
+  const revoke = { requestId: 'main', sessionId: 'b', bindingId: child.id, expectedStateRevision: 4 };
+  ok(store.revokeBinding(revoke, child.id));
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM commands WHERE request_id = 'main'").get()?.n, 2);
+  assert.equal(ok(store.getBinding('b')).data, undefined);
+  assert.equal(store.revokeBinding(revoke, child.id).ok, false);
+  ok(store.createGroup({ id: 'g', name: 'team', requestId: 'group' }));
+  ok(store.joinGroup({ requestId: 'join', sessionId: 'a', groupId: 'g', membershipId: 'm', topics: ['api'], joinedAtMs: 1 }));
+  ok(store.leaveGroup({ requestId: 'leave', groupId: 'g', membershipId: 'm', leftAtMs: 2 }));
+  assert.equal(ok(store.getBinding('a')).data, undefined);
+});

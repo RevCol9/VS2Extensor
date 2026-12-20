@@ -185,6 +185,15 @@ function decodePayload(
       }
       return { ok: true, request: { ...envelope, type, payload: { groupId: payload.groupId, seq: payload.seq } } };
 
+    case 'collab.pairSession':
+    case 'collab.unpairSession':
+      if (!hasOnlyKeys(payload, ['sessionId']) || !isOpaqueId(payload.sessionId) ||
+          envelope.expectedStateRevision === undefined) {
+        return invalid(requestId, viewId, 'Invalid pairing request.');
+      }
+      return { ok: true, request: { ...envelope, type, expectedStateRevision: envelope.expectedStateRevision,
+        payload: { sessionId: payload.sessionId } } };
+
     case 'collab.getSession':
       if (!hasOnlyKeys(payload, ['sessionId', 'beforeSeq', 'limit', 'pendingOnly']) ||
         (payload.pendingOnly !== undefined && typeof payload.pendingOnly !== 'boolean') ||
@@ -354,6 +363,23 @@ function decodePayload(
         request: { ...envelope, type, payload: { groupId: payload.groupId, membershipId: payload.membershipId, seqs } }
       };
     }
+
+    case 'collab.approveContext': {
+      const criticalSeqs = Array.isArray(payload.criticalSeqs)
+        ? (payload.criticalSeqs.length ? normalizeSequences(payload.criticalSeqs) : []) : undefined;
+      if (!hasOnlyKeys(payload, ['previewId', 'criticalSeqs']) || !isOpaqueId(payload.previewId) || !criticalSeqs) {
+        return invalid(requestId, viewId, 'Invalid approval selection.');
+      }
+      return { ok: true, request: { ...envelope, type, payload: { previewId: payload.previewId, criticalSeqs } } };
+    }
+
+    case 'collab.revokeApproval':
+      if (!hasOnlyKeys(payload, ['groupId', 'membershipId', 'seq']) || !isOpaqueId(payload.groupId) ||
+          !isOpaqueId(payload.membershipId) || !isSequence(payload.seq) || envelope.expectedStateRevision === undefined) {
+        return invalid(requestId, viewId, 'Invalid approval reference.');
+      }
+      return { ok: true, request: { ...envelope, type, expectedStateRevision: envelope.expectedStateRevision,
+        payload: { groupId: payload.groupId, membershipId: payload.membershipId, seq: payload.seq } } };
 
     case 'collab.copy':
       if (!hasOnlyKeys(payload, ['previewId']) || !isOpaqueId(payload.previewId)) {
