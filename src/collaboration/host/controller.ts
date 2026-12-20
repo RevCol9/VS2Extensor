@@ -3,6 +3,8 @@ import { realpath } from 'node:fs/promises';
 import { resolveProjectIdentity } from '../domain/identity';
 import type { WorkspacePlatform } from '../../workspace/scope';
 import type { CollaborationWorkerClient } from '../storage/worker-client';
+import type { NativeSource } from '../storage/store-bindings';
+import type { WorkerQueryResult } from '../storage/worker-protocol';
 import { failureResponse, sanitizeStorageError, successResponse } from './errors';
 import {
   buildSnapshot,
@@ -43,6 +45,8 @@ export interface CollaborationHostDependencies {
   getDataRoot(): string;
   writeClipboard(text: string): Promise<void>;
   approvePairing?: ApprovePairing;
+  openPull?(active: ActiveProjectBinding, binding: NativeSource & { id: string },
+    signal: AbortSignal, current: () => Promise<boolean>): Promise<boolean>;
   resolveRealPath?(path: string): Promise<string>;
   now?(): number;
   newId?(): string;
@@ -59,6 +63,7 @@ export class CollaborationHostController {
   private readonly clipboard: ClipboardRequests;
   private readonly previews: PreviewStore;
   private readonly pairing = new Pairing();
+  private readonly channels = new Map<string, AbortController>();
   private readonly restorePreviews: RestorePreviewStore;
   private activeViewId: string | undefined;
   private selectedRootId: string | undefined;
@@ -76,7 +81,16 @@ export class CollaborationHostController {
     this.selectedRootId = deps.getPersistedRootId?.();
   }
 
+  private stopPull(sessionId?: string) {
+    for (const [id, channel] of this.channels) {
+      if (sessionId !== undefined && id !== sessionId) continue;
+      channel.abort();
+      this.channels.delete(id);
+    }
+  }
+
   private clearViewRequests(): void {
+    this.stopPull();
     this.pairing.clear();
     this.previews.clear();
     this.restorePreviews.clear();
@@ -209,18 +223,46 @@ export class CollaborationHostController {
       return failureResponse(request.requestId, request.viewId, 0, resolved.error);
     }
 
+    const stillCurrent = async () => {
+      if (!this.isStillCurrent(request.viewId, versionAtStart)) return false;
+      const current = await this.ensureProject(versionAtStart);
+      return current.ok && current.active === resolved.active && this.isStillCurrent(request.viewId, versionAtStart);
+    };
+    if (request.type === 'collab.openPull' || request.type === 'collab.stopPull') {
+      const { requestId, viewId, payload: { sessionId }, expectedStateRevision } = request;
+      if (request.type === 'collab.stopPull') {
+        this.stopPull(sessionId);
+        return successResponse(requestId, viewId, expectedStateRevision, null);
+      }
+      const unavailable = () => failureResponse(requestId, viewId, 0, {
+        code: 'NOT_AUTHORIZED', message: '连接未建立。请核对本机 Codex 安装、绑定与成员状态，或使用手工交接。'
+      });
+      const open = this.deps.openPull;
+      if (!open || this.deps.getWorkspaceState().environmentId !== 'local:win32') return unavailable();
+      const result = await resolved.active.connection.query('getBinding', { sessionId }) as
+        WorkerQueryResult<(NativeSource & { id: string }) | undefined>;
+      if (!result.ok || !result.data || result.stateRevision !== expectedStateRevision ||
+          !this.isStillCurrent(viewId, versionAtStart)) return unavailable();
+      this.stopPull(sessionId);
+      const controller = new AbortController();
+      this.channels.set(sessionId, controller);
+      const connected = await open(resolved.active, result.data, controller.signal, stillCurrent).catch(() => false);
+      if (!connected || controller.signal.aborted) {
+        if (this.channels.get(sessionId) === controller) this.stopPull(sessionId);
+        return unavailable();
+      }
+      return successResponse(requestId, viewId, expectedStateRevision, null);
+    }
+
     // User approvals cannot be transparently retried after a Worker reconnect.
     if (request.type === 'collab.pairSession' || request.type === 'collab.unpairSession') {
       const response = await this.pairing.change(request, resolved.active,
-        this.deps.getWorkspaceState().environmentId, this.deps.approvePairing, async () => {
-          if (!this.isStillCurrent(request.viewId, versionAtStart)) return false;
-          const current = await this.ensureProject(versionAtStart);
-          return current.ok && current.active === resolved.active && this.isStillCurrent(request.viewId, versionAtStart);
-        });
+        this.deps.getWorkspaceState().environmentId, this.deps.approvePairing, stillCurrent);
       if (!this.isStillCurrent(request.viewId, versionAtStart)) {
         return failureResponse(request.requestId, request.viewId, 0, { code: 'INVALID_VIEW', message: '项目已切换。' });
       }
       if (response.ok || response.error.outcome === 'unknown') {
+        this.stopPull(request.payload.sessionId);
         this.previews.clear();
         this.restorePreviews.clear();
       }
@@ -277,6 +319,14 @@ export class CollaborationHostController {
         if (!response.ok && !reconnected.active.connection.isActive() && this.activeProject === reconnected.active) {
           this.activeProject = undefined;
         }
+      }
+    }
+    if (response.ok && (request.type === 'collab.leave' || request.type === 'collab.switchGroup' ||
+        request.type === 'collab.deleteSession' || request.type === 'collab.deleteGroup')) {
+      // Membership removal revokes its binding transactionally, close its live transport as well.
+      for (const [id, channel] of this.channels) {
+        const binding = await resolved.active.connection.query('getBinding', { sessionId: id });
+        if ((!binding.ok || !binding.data) && this.channels.get(id) === channel) this.stopPull(id);
       }
     }
     return response;

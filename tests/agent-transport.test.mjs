@@ -1,6 +1,9 @@
 import test from 'node:test';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { frameReader, openPullChannel, toolList } from '../src/collaboration/adapters/context-mcp';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile, readFile, link } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile, readFile, link, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -8,10 +11,92 @@ import { exchange, pairCodexFile } from '../src/collaboration/adapters/local-pip
 import { currentUser } from '../src/collaboration/adapters/codex-file';
 
 const worker = resolve('dist/pairing-worker.cjs');
+test('M06-05 Windows relay checks launcher, thread, strict arguments, and disconnect before sending',
+  { skip: process.platform !== 'win32', timeout: 15000 }, async t => {
+    for (const wrongParent of [true, false]) {
+      const abort = new AbortController();
+      let valid = true;
+      /** @type {string[]} */
+      const actions = [];
+      /** @type {import('node:child_process').ChildProcessWithoutNullStreams[]} */
+      const peers = [];
+      const connected = await openPullChannel({
+        signal: abort.signal, current: async () => valid, bindingId: 'bound', threadId: 'expected-thread',
+        connection: {
+          projectId: 'project', databasePath: '', isActive: () => true,
+          async query() { throw Error('unexpected query'); },
+          async mutate(operation, input) {
+            assert.equal(operation, 'pull');
+            const { action } = /** @type {{ action: string }} */ (input);
+            actions.push(action);
+            if (action === 'claim') valid = false;
+            const data = action === 'connect' ? true : { planId: 'plan' };
+            return { ok: true, stateRevision: 1, replayed: false, data };
+          }
+        },
+        async launch(env) {
+          const peer = spawn(process.execPath, [resolve('dist/context-mcp.cjs')], {
+            env: { SystemRoot: process.env.SystemRoot, ...env }, windowsHide: true
+          });
+          peers.push(peer);
+          t.after(() => { abort.abort(); peer.kill(); });
+          return wrongParent ? process.pid + 1 : process.pid;
+        }
+      });
+      if (wrongParent) {
+        assert.equal(connected, false);
+        assert.deepEqual(actions, []);
+        continue;
+      }
+      assert.ok(connected);
+      const peer = peers[0];
+      const lines = createInterface({ input: peer.stdout })[Symbol.asyncIterator]();
+      let id = 0;
+      /** @param {string} method @param {object} params */
+      async function request(method, params) {
+        peer.stdin.write(JSON.stringify({ method, params, id: ++id, jsonrpc: '2.0' }) + '\n');
+        const line = await lines.next();
+        assert.ok(!line.done);
+        return JSON.parse(line.value);
+      }
+      await request('initialize', { protocolVersion: '2025-06-18' });
+      peer.stdin.write('x'.repeat(17000) + '\n');
+      assert.equal(JSON.parse((await lines.next()).value).error.code, -32700);
+      assert.deepEqual((await request('tools/list', {})).result, toolList);
+      const target = { name: 'get_context', _meta: { threadId: 'expected-thread' } };
+      for (const extra of [{ _meta: { threadId: 'other' } }, { _meta: { threadId: 'expected-thread', agentId: 'child' } }]) {
+        assert.deepEqual((await request('tools/call', { ...target, ...extra })).result.content, []);
+      }
+      for (const args of [{ sessionId: 'fake' }, { tokens: 10000 }, { trusted: true }]) {
+        assert.equal((await request('tools/call', { ...target, arguments: args })).error.code, -32602);
+      }
+      assert.deepEqual(actions, ['connect']);
+      assert.deepEqual((await request('tools/call', target)).result.content, []);
+      assert.deepEqual(actions, ['connect', 'claim']);
+      abort.abort();
+      assert.equal(actions.at(-1), 'disconnect');
+    }
+  });
+
+test('M06-05 MCP tool schema stays small and framing recovers after oversized or fragmented messages', () => {
+  assert.equal(toolList.tools.length, 1);
+  assert.ok(Buffer.byteLength(JSON.stringify(toolList)) < 320);
+  /** @type {(string | null)[]} */
+  const frames = [];
+  const receive = frameReader(line => frames.push(line));
+  receive(Buffer.alloc(16384, 65));
+  receive(Buffer.from('x\n{"id":1}\n'));
+  const bytes = Buffer.from('算法\n');
+  receive(bytes.subarray(0, 1));
+  receive(bytes.subarray(1));
+  assert.deepEqual(frames, [null, '{"id":1}', '算法']);
+});
+
 
 /** @param {import('node:test').TestContext} t */
 async function fixture(t) {
-  const base = await mkdtemp(join(tmpdir(), 'extensor-pair-'));
+  // Windows runner TEMP may be an 8.3 alias. Use the same canonical path as the native picker.
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'extensor-pair-')));
   t.after(() => rm(base, { recursive: true, force: true, maxRetries: 5 }));
   const root = join(base, 'project');
   const home = join(base, '.codex');

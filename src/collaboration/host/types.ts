@@ -175,7 +175,8 @@ export type CollabRequest =
   | (CollabEnvelopeBase & {
     expectedStateRevision: number;
     payload: { sessionId: string };
-  } & ({ type: 'collab.pairSession' } | { type: 'collab.unpairSession' }))
+  } & ({ type: 'collab.pairSession' } | { type: 'collab.unpairSession' } |
+    { type: 'collab.openPull' } | { type: 'collab.stopPull' }))
   | (CollabEnvelopeBase & {
     type: 'collab.snapshot';
     payload: {

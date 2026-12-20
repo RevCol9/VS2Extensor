@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { startCodexTerminal } from './collaboration/host/codex-terminal';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { basename, isAbsolute, join } from 'node:path';
 import {
@@ -63,6 +64,8 @@ class UsageViewProvider implements vscode.Disposable {
     this.collab = new CollaborationHostController({
       workerClient: collabWorker,
       approvePairing: pairingDialog(vscode.Uri.joinPath(context.extensionUri, 'dist', 'pairing-worker.cjs').fsPath),
+      openPull: (active, binding, signal, current) => startCodexTerminal(
+        vscode.Uri.joinPath(context.extensionUri, 'dist', 'context-mcp.cjs').fsPath, active, binding, signal, current),
       getWorkspaceState: () => this.readWorkspaceState(),
       getDataRoot: () => {
         const configured = this.config().get<string>('antigravityDataDir', '').trim();

@@ -106,6 +106,14 @@ export type TargetQuery =
 // All read paths share one snapshot and return only the safe projection. Never return
 // the manager's state revision, raw matches, omissions, totals or hidden cursors.
 export function authorizedContext(ctx: StoreContext, projectId: string, actor: VerifiedTarget, query: TargetQuery): SharedItem[] {
+  const result = ctx.read(() => readAuthorized(ctx, projectId, actor, query));
+  return result.ok ? result.data : [];
+}
+
+// Called inside the same snapshot as the claim. Filter receipts and competing
+// plans before the page limit so later approvals cannot be starved.
+export function readAuthorized(ctx: StoreContext, projectId: string, actor: VerifiedTarget, query: TargetQuery,
+  pull?: { planId?: string }): SharedItem[] {
   if (actor?.trusted !== true || actor.projectId !== projectId || actor.purpose !== 'target-context' ||
       ![actor.groupId, actor.membershipId, actor.bindingId, actor.sessionId, actor.environmentId].every(isOpaqueId)) return [];
   let seqs: number[] = [];
@@ -129,44 +137,50 @@ export function authorizedContext(ctx: StoreContext, projectId: string, actor: V
     default: return [];
   }
 
-  const result = ctx.read(() => {
-    const { groupId, membershipId, bindingId, sessionId, environmentId } = actor;
-    const rows = ctx.database.prepare(`
-      SELECT r.seq, r.subject, r.topic, r.title, r.body, r.critical, s.mode, a.digest, a.expires_ms
-      FROM approvals a
-      JOIN bindings b ON b.id = a.binding_id
-      JOIN memberships m ON m.group_id = a.group_id AND m.id = a.member_id AND m.session_id = b.session_id
-      JOIN sessions s ON s.id = m.session_id
-      JOIN revisions r ON r.group_id = a.group_id AND r.seq = a.seq
-      JOIN subscriptions t ON t.group_id = m.group_id AND t.member_id = m.id AND t.topic = r.topic
-      WHERE a.group_id = ? AND a.member_id = ? AND a.binding_id = ? AND b.session_id = ?
-        AND b.environment_id = ? AND m.left_ms IS NULL AND a.expires_ms > ?
-        AND r.status = 'active' AND (r.author_member IS NULL OR r.author_member <> m.id)
-        ${seqs.length ? 'AND a.seq IN (' + seqs.map(() => '?').join(',') + ')' : ''}
-      ORDER BY a.seq DESC
-    `).iterate(groupId, membershipId, bindingId, sessionId, environmentId, Date.now(), ...seqs);
-    const items: SharedItem[] = [];
-    for (const row of rows) {
-      const item: SharedItem = {
-        seq: integer(row.seq), risk: row.critical === 1 ? 'critical' : 'normal',
-        topic: text(row.topic), subject: text(row.subject), title: text(row.title), body: text(row.body)
-      };
-      // The joins above prove the membership, subscription and exact binding.
-      if (integer(row.expires_ms) <= Date.now() || row.digest !== itemDigest(actor, bindingId, text(row.mode), item) ||
-          !authorizeAccess({
-            actor: 'member', scope: 'shared', trusted: true, projectMatches: true, purpose: actor.purpose,
-            groupMatches: true, bindingMatches: true, membershipActive: true, subscribed: true,
-            revisionStatus: 'active', isAuthor: false, wasReceived: false, mode: mode(row.mode),
-            permissions: actor.permissions, risk: item.risk, approval: 'approved'
-          }).allowed) continue;
-      item.title = sanitizeUntrustedSegment(item.title).text;
-      item.subject = sanitizeUntrustedSegment(item.subject).text;
-      item.body = sanitizeUntrustedSegment(item.body).text;
-      if (term && ![item.title, item.subject, item.body].some(value => value.toLowerCase().includes(term))) continue;
-      items.push(item);
-      if (items.length === 100) break;
-    }
-    return items;
-  });
-  return result.ok ? result.data : [];
+  const pending = pull ? `
+    AND NOT EXISTS (SELECT 1 FROM receipts rc WHERE rc.group_id = a.group_id
+      AND rc.member_id = a.member_id AND rc.seq = a.seq)
+    AND NOT EXISTS (SELECT 1 FROM context_claims c WHERE c.group_id = a.group_id
+      AND c.member_id = a.member_id AND c.seq = a.seq
+      AND (c.lease_until_ms IS NULL OR (c.lease_until_ms > ? AND c.plan_id <> ?)))
+  ` : '';
+  const { groupId, membershipId, bindingId, sessionId, environmentId } = actor;
+  const rows = ctx.database.prepare(`
+    SELECT r.seq, r.subject, r.topic, r.title, r.body, r.critical, s.mode, a.digest, a.expires_ms
+    FROM approvals a
+    JOIN bindings b ON b.id = a.binding_id
+    JOIN memberships m ON m.group_id = a.group_id AND m.id = a.member_id AND m.session_id = b.session_id
+    JOIN sessions s ON s.id = m.session_id
+    JOIN revisions r ON r.group_id = a.group_id AND r.seq = a.seq
+    JOIN subscriptions t ON t.group_id = m.group_id AND t.member_id = m.id AND t.topic = r.topic
+    WHERE a.group_id = ? AND a.member_id = ? AND a.binding_id = ? AND b.session_id = ?
+      AND b.environment_id = ? AND m.left_ms IS NULL AND a.expires_ms > ?
+      AND r.status = 'active' AND (r.author_member IS NULL OR r.author_member <> m.id)
+      ${seqs.length ? 'AND a.seq IN (' + seqs.map(() => '?').join(',') + ')' : ''}
+    ${pending}
+    ORDER BY a.seq DESC
+  `).iterate(groupId, membershipId, bindingId, sessionId, environmentId, Date.now(), ...seqs,
+    ...(pull ? [Date.now(), pull.planId ?? ''] : []));
+  const items: SharedItem[] = [];
+  for (const row of rows) {
+    const item: SharedItem = {
+      seq: integer(row.seq), risk: row.critical === 1 ? 'critical' : 'normal',
+      topic: text(row.topic), subject: text(row.subject), title: text(row.title), body: text(row.body)
+    };
+    // The joins above prove the membership, subscription and exact binding.
+    if (integer(row.expires_ms) <= Date.now() || row.digest !== itemDigest(actor, bindingId, text(row.mode), item) ||
+        !authorizeAccess({
+          actor: 'member', scope: 'shared', trusted: true, projectMatches: true, purpose: actor.purpose,
+          groupMatches: true, bindingMatches: true, membershipActive: true, subscribed: true,
+          revisionStatus: 'active', isAuthor: false, wasReceived: false, mode: mode(row.mode),
+          permissions: actor.permissions, risk: item.risk, approval: 'approved'
+        }).allowed) continue;
+    item.title = sanitizeUntrustedSegment(item.title).text;
+    item.subject = sanitizeUntrustedSegment(item.subject).text;
+    item.body = sanitizeUntrustedSegment(item.body).text;
+    if (term && ![item.title, item.subject, item.body].some(value => value.toLowerCase().includes(term))) continue;
+    items.push(item);
+    if (items.length === 100) break;
+  }
+  return items;
 }

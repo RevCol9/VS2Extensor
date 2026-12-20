@@ -62,8 +62,10 @@ jobs:
               'extension/dist/extension.cjs',
               'extension/dist/scan-worker.cjs',
               'extension/dist/collaboration-worker.cjs',
+              'extension/dist/pairing-worker.cjs',
+              'extension/dist/context-mcp.cjs',
               'extension/media/activity.svg',
-              'extension/LICENSE',
+              'extension/LICENSE.txt',
               'extension/THIRD_PARTY_NOTICES.md',
               'extension/vendor/agy-core/LICENSE',
           ]

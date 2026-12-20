@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { backupProject, ensureCollaborationStorage } from '../src/collaboration/storage/paths';
 import {
@@ -421,7 +421,7 @@ test('R2 reports stale business baselines before stale views and preserves valid
 test('creates an isolated project storage path', async () => {
   const root = await mkdtemp(join(tmpdir(), 'extensor-path-'));
   try {
-    const realRoot = resolve(root);
+    const realRoot = await realpath(root);
     const result = await ensureCollaborationStorage({
       dataRoot: root,
       projectId: PROJECT_ID

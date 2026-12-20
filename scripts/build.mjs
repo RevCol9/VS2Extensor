@@ -26,7 +26,7 @@ const buildContexts = await Promise.all([
     logLevel: 'info'
   }),
   context({
-    entryPoints: ['src/worker/collaboration-worker.ts', 'src/worker/pairing-worker.ts'],
+    entryPoints: ['src/worker/collaboration-worker.ts', 'src/worker/pairing-worker.ts', 'src/worker/context-mcp.ts'],
     bundle: true,
     platform: 'node',
     format: 'cjs',

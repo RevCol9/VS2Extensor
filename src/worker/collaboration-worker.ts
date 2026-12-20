@@ -1,4 +1,5 @@
 import { parentPort } from 'node:worker_threads';
+import { isPullCommand } from '../collaboration/storage/store-pull';
 import type { CommandTime } from '../collaboration/storage/command';
 import { isNameCursor } from '../collaboration/storage/validation';
 import { isNativeSource, type BindSessionInput, type RevokeBindingInput } from '../collaboration/storage/store-bindings';
@@ -216,6 +217,11 @@ function handleMutation(
   payload: Record<string, unknown>
 ): StorageResult<unknown> {
   switch (operation) {
+    case 'pull': {
+      const { requestId, ...command } = payload;
+      if (typeof requestId !== 'string' || !isPullCommand(command)) break;
+      return current.pull(command);
+    }
     case 'approveContext':
       if (!matches<ApproveContextInput>(payload, {
         ...member, expectedStateRevision: integer, bindingId: string, seqs, criticalSeqs: seqs,

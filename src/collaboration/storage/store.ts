@@ -16,6 +16,7 @@ import {
   type StoreContext
 } from './store-helpers';
 import * as approvals from './store-approvals';
+import { runPull, type PullCommand } from './store-pull';
 import * as bindings from './store-bindings';
 import * as contextStore from './store-context';
 import * as members from './store-members';
@@ -351,6 +352,12 @@ export class CollaborationStore {
     return contextStore.recordRestoreResult(this.ctx, input);
   }
 
+  // Transport-only state must not invalidate unrelated profile drafts. Never
+  // use the replayable commands ledger for an operation returning content.
+  pull(input: PullCommand) {
+    return this.read(revision => runPull(this.ctx, this.projectId, revision, input), true);
+  }
+
   private executeCommand(
     input: CommandInput,
     operation: string,
@@ -420,10 +427,10 @@ export class CollaborationStore {
     }
   }
 
-  private read<T>(reader: (revision: number) => T): StorageResult<T> {
+  private read<T>(reader: (revision: number) => T, write = false): StorageResult<T> {
     if (this.closed) return failure('STORAGE_UNAVAILABLE', 'Store is closed.');
     try {
-      this.database.exec('BEGIN');
+      this.database.exec(write ? 'BEGIN IMMEDIATE' : 'BEGIN');
       const stateRevision = this.currentStateRevision();
       const data = reader(stateRevision);
       this.database.exec('COMMIT');

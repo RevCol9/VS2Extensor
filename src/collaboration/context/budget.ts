@@ -204,10 +204,12 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
   const joinSections = (sections: string[]): string =>
     [shellHeader, ...sections.filter(Boolean), shellFooter].join('\n\n');
 
+  // Live target-context grants cover shared revisions only, including no profile
+  // labels, role, private task details or project-wide state revision.
+  const sharedOnly = input.purpose === 'target-context' && input.hasPullChannel === true;
   const requiredSections = [
     ...warningBlocks.map(b => b.text),
-    roleBlock.text,
-    taskBlock.text,
+    ...(sharedOnly ? [] : [roleBlock.text, taskBlock.text]),
     ...(agreementBlocks.length > 0 ? [[agreementsHeading, ...agreementBlocks.map(b => b.text)].join('\n\n')] : [])
   ];
   const requiredText = joinSections(requiredSections);
@@ -217,7 +219,7 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
     (input.optionalBlocks ?? []).some(o => o.explicitTokens !== undefined);
 
   const requiredTokens = hasOverrides
-    ? [...warningBlocks, roleBlock, taskBlock, ...agreementBlocks].reduce((sum, b) => sum + b.tokens, 0)
+    ? [...warningBlocks, ...(sharedOnly ? [] : [roleBlock, taskBlock]), ...agreementBlocks].reduce((sum, b) => sum + b.tokens, 0)
     : (hasCustomCounter ? Math.ceil(input.budget!.tokenCounter!(requiredText)) : estimateTokensFallback(requiredText));
 
   const effectiveTokenBudget = resolveEffectiveTokenBudget(input);

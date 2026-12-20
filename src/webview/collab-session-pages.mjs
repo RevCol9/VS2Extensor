@@ -324,6 +324,25 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           });
           controls.append(button);
         }
+        if (page.bindingSuffix && membership && session.mode !== 'paused') {
+          for (const start of [true, false]) {
+            const button = element('button', 'link-button', start ? '启动 Codex 拉取' : '停止拉取');
+            button.type = 'button';
+            button.id = start ? 'btn-open-pull' : 'btn-stop-pull';
+            button.addEventListener('click', async () => {
+              if (state.stack.at(-1)?.page !== page || button.disabled) return;
+              button.disabled = true;
+              const res = await sendCollab(start ? 'collab.openPull' : 'collab.stopPull',
+                { sessionId: session.id }, { expectedStateRevision: page.revision });
+              button.disabled = false;
+              if (state.stack.at(-1)?.page !== page) return;
+              if (!res.ok) return setNotice('warn', '请使用手工交接', res.error.message);
+              setNotice('ok', start ? '已连接 Codex 终端' : '已停止本窗口拉取',
+                start ? '仅在该线程调用 get_context 时返回已批准更新。读取不会生成回执。' : '保留授权与手工交接。');
+            });
+            controls.append(button);
+          }
+        }
         idBanner.append(controls);
       }
       collabMain.append(idBanner);

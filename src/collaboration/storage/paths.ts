@@ -1,6 +1,6 @@
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { lstat, mkdir, realpath, stat } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isAbsolute, join } from 'node:path';
 import { isPathWithinWorkspace } from '../../workspace/scope';
@@ -117,7 +117,8 @@ export function backupProject(
   }
   const source = new Database(path.databasePath, { readOnly: true });
   try {
-    const destination = join(directory, `state-v${version}-${randomUUID()}.sqlite`);
+    // Leave headroom for SQLite's journal suffix on long Windows profile paths.
+    const destination = join(directory, `v${version}-${randomBytes(16).toString('base64url')}.sqlite`);
     source.prepare('VACUUM INTO ?').run(destination);
   } finally {
     source.close();

@@ -203,6 +203,28 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
       `);
       database.exec(approvalIndexes.approvals_binding);
     }
+  },
+  {
+    version: 5,
+    up(database) {
+      database.exec(`
+        ALTER TABLE bindings ADD COLUMN pull_owner TEXT;
+        CREATE TABLE context_claims (
+          group_id TEXT NOT NULL,
+          member_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          binding_id TEXT NOT NULL,
+          plan_id TEXT NOT NULL,
+          owner TEXT NOT NULL,
+          digest TEXT NOT NULL CHECK (length(digest) = 64),
+          lease_until_ms INTEGER CHECK (lease_until_ms > 0),
+          PRIMARY KEY (group_id, member_id, seq),
+          FOREIGN KEY (group_id, member_id) REFERENCES memberships(group_id, id) ON DELETE CASCADE,
+          FOREIGN KEY (group_id, seq) REFERENCES revisions(group_id, seq) ON DELETE CASCADE
+        ) STRICT;
+        CREATE INDEX claims_plan ON context_claims(plan_id);
+      `);
+    }
   }
 ]);
 
@@ -232,12 +254,17 @@ const v3Columns = {
 };
 
 function columnsForVersion(version: number): Record<string, string> {
+  if (version >= 5) return {
+    ...columnsForVersion(4), bindings: v3Columns.bindings + ', pull_owner',
+    context_claims: 'group_id, member_id, seq, binding_id, plan_id, owner, digest, lease_until_ms'
+  };
   if (version >= 4) return { ...v3Columns, approvals: 'group_id, member_id, seq, binding_id, digest, expires_ms' };
   if (version >= 3) return v3Columns;
   return version >= 2 ? v2Columns : v1Columns;
 }
 
 function indexesForVersion(version: number): Record<string, string> {
+  if (version >= 5) return { ...indexesForVersion(4), claims_plan: 'CREATE INDEX claims_plan ON context_claims(plan_id)' };
   if (version >= 4) return { ...v1Indexes, ...v2Indexes, ...approvalIndexes };
   return version >= 2 ? { ...v1Indexes, ...v2Indexes } : v1Indexes;
 }

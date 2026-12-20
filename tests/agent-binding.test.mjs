@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
@@ -11,7 +11,7 @@ import { formatHandoffPayload } from '../src/collaboration/host/sanitize';
 
 const projectId = 'a'.repeat(64);
 const source = {
-  adapterId: 'codex', installationId: 'b'.repeat(64), environmentId: 'local:win32',
+  adapterId: 'codex', installationId: 'b'.repeat(64), environmentId: 'local:' + process.platform,
   nativeSessionId: 'thread-a', nativeAgentId: null
 };
 
@@ -60,6 +60,106 @@ function approvalSetup(t) {
     digest: formatHandoffPayload(batch.data, batch.stateRevision).digest };
   return { store, db, actor, target, approve };
 }
+
+/** @param {import('node:test').TestContext} t */
+function pullSetup(t) {
+  const setup = approvalSetup(t);
+  const { store, approve, actor } = setup;
+  ok(store.approveContext(approve));
+  const channel = { bindingId: actor.bindingId, owner: 'connection-one' };
+  assert.equal(ok(store.pull({ action: 'connect', ...channel })).data, true);
+  const request = { ...channel, tokens: 4096, deadline: Date.now() + 30000 };
+  function claim() {
+    const result = ok(store.pull({ action: 'claim', ...request })).data;
+    assert.ok(result && typeof result === 'object' && !('text' in result));
+    return result.planId;
+  }
+  /** @param {string} planId */
+  function send(planId) {
+    return ok(store.pull({ action: 'send', ...request, planId })).data;
+  }
+  return { ...setup, channel, request, claim, send };
+}
+
+test('M06-05 claim is metadata only, sending is irreversible even on restart, no private or unapproved data', t => {
+  const { db, store, request, claim, send } = pullSetup(t);
+  const planId = claim();
+  assert.equal(ok(store.pull({ action: 'claim', ...request })).data, null);
+  assert.equal(ok(store.pull({ action: 'send', ...request, owner: 'other', planId })).data, null);
+  const result = send(planId);
+  assert.ok(result && typeof result === 'object' && 'text' in result);
+  assert.match(result.text, /title-2/);
+  assert.doesNotMatch(result.text, /title-3|superSecret|engineer|私有|会话角色|状态版本/);
+  assert.equal(send(planId), null);
+  const reopened = new CollaborationStore(db, projectId, ':memory:');
+  assert.equal(ok(reopened.pull({ action: 'claim', ...request })).data, null);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM context_claims WHERE lease_until_ms IS NULL').get()?.n, 2);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM receipts').get()?.n, 0);
+});
+
+test('M06-05 only expired uncommitted leases can be reclaimed, old owner and stale plans fail', t => {
+  const { store, db, claim, send, request, channel } = pullSetup(t);
+  const original = claim();
+  db.exec('UPDATE context_claims SET lease_until_ms = 1');
+  assert.equal(send(original), null);
+  const replacement = claim();
+  assert.notEqual(original, replacement);
+  assert.equal(send(original), null);
+  ok(store.pull({ action: 'connect', ...channel, owner: 'second' }));
+  ok(store.pull({ action: 'disconnect', ...channel }));
+  assert.equal(send(replacement), null);
+  assert.equal(ok(store.pull({ action: 'claim', ...request, owner: 'second' })).data, null);
+  db.exec('UPDATE context_claims SET lease_until_ms = 1');
+  assert.ok(ok(store.pull({ action: 'claim', ...request, owner: 'second' })).data);
+});
+
+test('M06-05 rechecks revocation, receipt, expiry, connection and unchanged digest before sending', t => {
+  for (const change of ['leave', 'revoke', 'disconnect', 'expiry', 'tamper', 'receipt', 'pause', 'rebind']) {
+    const { claim, send, target, db, store, channel } = pullSetup(t);
+    const planId = claim();
+    const expectedStateRevision = ok(store.getStateRevision()).data;
+    if (change === 'leave') ok(store.leaveGroup({ ...target, requestId: 'leave', leftAtMs: 5 }));
+    if (change === 'revoke') ok(store.revokeApproval({ ...target, seq: 2, requestId: 'revoke', expectedStateRevision }));
+    if (change === 'disconnect') ok(store.pull({ action: 'disconnect', ...channel }));
+    if (change === 'expiry') db.exec('UPDATE approvals SET expires_ms = 1 WHERE seq = 2');
+    if (change === 'tamper') db.exec("UPDATE revisions SET body = 'other' WHERE seq = 1");
+    if (change === 'receipt') ok(store.confirmReceipts({ ...target, seqs: [1], requestId: 'manual', receivedAtMs: 20 }));
+    if (change === 'pause') ok(store.saveProfile({ id: 'a', mode: 'paused', requestId: 'pause' }));
+    if (change === 'rebind') ok(store.bindSession({ sessionId: 'a', source, requestId: 'new', expectedStateRevision }));
+    assert.equal(send(planId), null, change);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM context_claims WHERE lease_until_ms IS NULL').get()?.n, 0);
+  }
+});
+
+test('M06-05 applies M05 budget across more than 100 grants without gaps or partial revisions', t => {
+  const { store, actor, target, request } = pullSetup(t);
+  for (let seq = 4; seq <= 106; seq++) {
+    ok(store.publishRevision({ groupId: 'g', subject: 'item-' + seq, topic: 'api', title: 'grant-' + seq,
+      body: '测'.repeat(150), requestId: 'pub-' + seq, status: 'active', publishedAtMs: seq, risk: 'normal' }));
+  }
+  for (const seqs of [Array.from({length: 100}, (_, i) => i + 4), [104, 105, 106]]) {
+    const batch = ok(store.getDeliverableRevisions('g', 'ma', seqs));
+    ok(store.approveContext({ ...target, seqs, bindingId: actor.bindingId, requestId: 'grant-' + seqs[0],
+      criticalSeqs: [], expectedStateRevision: batch.stateRevision, deadlineMs: Date.now() + 30000,
+      digest: formatHandoffPayload(batch.data, batch.stateRevision).digest }));
+  }
+  const found = new Set();
+  const args = { ...request, tokens: 1536 };
+  for (let i = 0; i < 110; i++) {
+    const claim = ok(store.pull({ action: 'claim', ...args })).data;
+    if (!claim) break;
+    assert.ok(typeof claim === 'object');
+    const sent = ok(store.pull({ action: 'send', ...args, planId: claim.planId })).data;
+    assert.ok(sent && typeof sent === 'object' && 'text' in sent);
+    for (const [, seq] of sent.text.matchAll(/### v(\d+) /g)) {
+      assert.ok(!found.has(seq));
+      found.add(seq);
+    }
+    assert.ok(Buffer.byteLength(sent.text) <= 1536 * 3.2);
+  }
+  assert.equal(found.size, 105);
+  assert.ok(!found.has('3'));
+});
 
 test('M06-04 manager preview never grants access. List, ID, search and request share a fail-closed gate', t => {
   const { store, db, actor, approve } = approvalSetup(t);
@@ -214,6 +314,58 @@ test('M06-02 binding is exact, unique, revision guarded and never restored by re
     expectedStateRevision: next.stateRevision }).ok, false);
   assert.ok(ok(store.bindSession(input)).replayed);
   assert.equal(ok(store.getBinding('a')).data?.nativeSessionId, 'thread-b');
+});
+
+test('M06-05 two Workers race to claim, crash after sending and reconnect without a second delivery', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-window-'));
+  const stateFile = join(root, 'fault.json');
+  const entry = join(root, 'drop.cjs');
+  await writeFile(stateFile, JSON.stringify({ rules: [{
+    requestId: 'stop-after-send', type: 'mutate', operation: 'pull', stage: 'after_commit', action: 'exit'
+  }] }));
+  await writeFile(entry, 'globalThis.__EXTENSOR_FAULT__=' + JSON.stringify({ stateFile }) +
+    ';require(' + JSON.stringify(resolve('tests/fixtures/faulty-worker.cjs')) + ');');
+  const clients = [entry, resolve('dist/collaboration-worker.cjs')].map(file => new CollaborationWorkerClient(file));
+  t.after(async () => {
+    await Promise.all(clients.map(client => client.dispose()));
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const a = await clients[0].open(root, projectId);
+  const b = await clients[1].open(root, projectId);
+  assert.ok(a.ok && b.ok);
+  const sessionId = 'shared';
+  const target = { groupId: 'g', membershipId: 'm' };
+  assert.ok((await a.data.mutate('createSession', { id: sessionId, agent: 'Codex', name: 'A', role: 'Dev' })).ok);
+  assert.ok((await a.data.mutate('createGroup', { id: 'g', name: 'G' })).ok);
+  assert.ok((await a.data.mutate('joinGroup', { ...target, sessionId, topics: ['api'], joinedAtMs: 1 })).ok);
+  assert.ok((await a.data.mutate('bindSession', { sessionId, source, expectedStateRevision: 3 })).ok);
+  assert.ok((await a.data.mutate('publishRevision', { groupId: 'g', subject: 'item', topic: 'api', title: 'Item',
+    body: 'shared', status: 'active', risk: 'normal', publishedAtMs: 1 })).ok);
+  const batch = await a.data.query('getDeliverableRevisions', { ...target, seqs: [1] });
+  assert.ok(batch.ok);
+  const data = /** @type {import('../src/collaboration/storage/types').DeliverableBatch} */ (batch.data);
+  assert.ok(data.binding);
+  const bindingId = data.binding.id;
+  const result = await a.data.mutate('approveContext', { ...target, seqs: [1], criticalSeqs: [], bindingId,
+    expectedStateRevision: batch.stateRevision, digest: formatHandoffPayload(data, batch.stateRevision).digest,
+    deadlineMs: Date.now() + 30000 });
+  assert.ok(result.ok);
+  const channel = { bindingId, owner: 'verified' };
+  assert.ok((await a.data.mutate('pull', { action: 'connect', ...channel })).ok);
+  const claim = { action: 'claim', ...channel, tokens: 4096, deadline: Date.now() + 30000 };
+  const attempts = await Promise.all([a.data, b.data].map(conn => conn.mutate('pull', claim)));
+  const winners = attempts.filter(r => r.ok && r.data);
+  assert.equal(winners.length, 1);
+  const winner = winners[0];
+  assert.ok(winner.ok && winner.data && typeof winner.data === 'object' && 'planId' in winner.data);
+  const send = { ...claim, action: 'send', planId: winner.data.planId };
+  const sent = await a.data.mutate('pull', send, 'stop-after-send');
+  assert.ok(!sent.ok && 'outcome' in sent && sent.outcome === 'unknown');
+  await clients[0].dispose();
+  const late = await b.data.mutate('pull', send);
+  assert.ok(late.ok && late.data === null);
+  const next = await b.data.mutate('pull', claim);
+  assert.ok(next.ok && next.data === null);
 });
 
 test('M06-02 two independent window workers race on one database, stale revoke loses', async t => {

@@ -19,6 +19,7 @@ export type CollaborationQueryOperation =
   | 'getRestoreBundle';
 
 export type CollaborationMutationOperation =
+  | 'pull'
   | 'approveContext'
   | 'revokeApproval'
   | 'bindSession'

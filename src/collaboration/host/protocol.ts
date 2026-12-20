@@ -185,6 +185,8 @@ function decodePayload(
       }
       return { ok: true, request: { ...envelope, type, payload: { groupId: payload.groupId, seq: payload.seq } } };
 
+    case 'collab.openPull':
+    case 'collab.stopPull':
     case 'collab.pairSession':
     case 'collab.unpairSession':
       if (!hasOnlyKeys(payload, ['sessionId']) || !isOpaqueId(payload.sessionId) ||

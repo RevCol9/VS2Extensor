@@ -338,7 +338,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       approve.id = 'btn-approve-context';
       approve.disabled = criticalSeqs.length > 0;
       container.append(element('div', 'field-hint', '仅限 ' + preview.targetName + '（…' + bindingSuffix +
-        '）读取本次共享上下文，有效 15 分钟。当前不会自动发送，也不会确认收到。'));
+        '）读取本次共享上下文，有效 15 分钟。已连接的终端可按需拉取，读取不代表确认收到。'));
       for (const seq of criticalSeqs) {
         const row = element('label', 'check-row');
         const box = element('input');
