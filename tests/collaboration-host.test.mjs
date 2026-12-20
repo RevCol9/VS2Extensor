@@ -27,8 +27,31 @@ function createFaultWorkerEntry(base, rules) {
     `globalThis.__EXTENSOR_FAULT__ = { stateFile: ${JSON.stringify(stateFile)} };`,
     `require(${JSON.stringify(FAULTY_WORKER_FIXTURE)});`
   ].join('\n'));
+  // A slow CI runner can take longer than the injected timeout just to open
+  // SQLite. Only shorten the request whose reply the fixture will drop.
+  const workerClient = new CollaborationWorkerClient(entryPath, { lateReplyGraceMs: 100 });
+  const open = workerClient.open.bind(workerClient);
+  const pendingDrops = rules.filter(rule => rule.action === 'drop');
+  /** @param {'query' | 'mutate'} type @param {string} operation @param {string} [requestId] */
+  function dropTimeout(type, operation, requestId) {
+    const index = pendingDrops.findIndex(rule =>
+      rule.type === type && rule.operation === operation && rule.requestId === requestId);
+    if (index < 0) return undefined;
+    pendingDrops.splice(index, 1);
+    return 500;
+  }
+  workerClient.open = async (...args) => {
+    const result = await open(...args);
+    if (!result.ok) return result;
+    const { query, mutate } = result.data;
+    result.data.query = (op, payload, timeout) =>
+      query(op, payload, dropTimeout('query', op) ?? timeout);
+    result.data.mutate = (op, payload, id, timeout) =>
+      mutate(op, payload, id, dropTimeout('mutate', op, id) ?? timeout);
+    return result;
+  };
   return {
-    entryPath,
+    workerClient,
     /** @param {Record<string, unknown>} rule */
     addRule(rule) {
       const current = JSON.parse(readFileSync(stateFile, 'utf8'));
@@ -40,7 +63,7 @@ function createFaultWorkerEntry(base, rules) {
 
 /**
  * @param {import('node:test').TestContext} t
- * @param {{ approvePairing?: import('../src/collaboration/host/pairing').ApprovePairing, environmentId?: string, trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean, clipboardFails?: boolean, onCopy?: () => Promise<void>, workerPath?: string, workerOptions?: { defaultTimeoutMs?: number, lateReplyGraceMs?: number } }} [options]
+ * @param {{ approvePairing?: import('../src/collaboration/host/pairing').ApprovePairing, environmentId?: string, trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean, clipboardFails?: boolean, onCopy?: () => Promise<void>, workerClient?: CollaborationWorkerClient }} [options]
  */
 async function setupHost(t, options = {}) {
   const base = await mkdtemp(join(tmpdir(), 'extensor-m04-'));
@@ -69,10 +92,7 @@ async function setupHost(t, options = {}) {
       ]
       : [{ id: 'root-0', label: 'repo-a', fsPath: rootA, scheme: 'file' }];
 
-  const workerClient = new CollaborationWorkerClient(
-    options.workerPath ?? WORKER_PATH,
-    options.workerOptions
-  );
+  const workerClient = options.workerClient ?? new CollaborationWorkerClient(WORKER_PATH);
   const controller = new CollaborationHostController({
     workerClient,
     approvePairing: options.approvePairing,
@@ -897,10 +917,7 @@ test('host controller recovers read queries after dropped reply and worker exit'
   const fault = createFaultWorkerEntry(faultDir, [
     { type: 'query', operation: 'listGroups', action: 'drop', stage: 'reply', once: true }
   ]);
-  const env = await setupHost(t, {
-    workerPath: fault.entryPath,
-    workerOptions: { defaultTimeoutMs: 500, lateReplyGraceMs: 100 }
-  });
+  const env = await setupHost(t, { workerClient: fault.workerClient });
   const viewId = 'recover-read-view';
   env.controller.bindView(viewId);
 
@@ -931,11 +948,7 @@ for (const stage of /** @type {const} */ (['before_commit', 'after_commit'])) {
     const fault = createFaultWorkerEntry(faultDir, [
       { type: 'mutate', operation: 'createGroup', requestId: reqId, action: 'drop', stage, once: true }
     ]);
-    const env = await setupHost(t, {
-      multiRoot: true,
-      workerPath: fault.entryPath,
-      workerOptions: { defaultTimeoutMs: 500, lateReplyGraceMs: 100 }
-    });
+    const env = await setupHost(t, { multiRoot: true, workerClient: fault.workerClient });
     const viewId = 'recover-write-view';
     env.controller.bindView(viewId);
 
@@ -982,12 +995,11 @@ test('host controller preserves handoff preview across same-project worker recon
   t.after(() => rm(faultDir, { recursive: true, force: true }));
   const execReqId = 'handoff-exec-drop';
   const fault = createFaultWorkerEntry(faultDir, [
+    // Exercise startup slower than the 500 ms lost-reply deadline (CI #7).
+    { type: 'open', action: 'delay', delayMs: 650, once: true },
     { type: 'mutate', operation: 'createSession', requestId: execReqId, action: 'drop', stage: 'after_commit', once: true }
   ]);
-  const env = await setupHost(t, {
-    workerPath: fault.entryPath,
-    workerOptions: { defaultTimeoutMs: 500, lateReplyGraceMs: 100 }
-  });
+  const env = await setupHost(t, { workerClient: fault.workerClient });
   const viewId = 'handoff-recover-view';
   env.controller.bindView(viewId);
 
