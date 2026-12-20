@@ -20,6 +20,7 @@ import {
   type RenameGroupInput,
   type RevisionCommandInput,
   type SaveProfileInput,
+  type SavePreCompactInput,
   type SaveSessionBlockersInput,
   type SetSubscriptionsInput,
   type SwitchGroupInput
@@ -315,6 +316,13 @@ function handleMutation(
         occurredAtMs: time
       })) break;
       return current.recordCompactionEvent(payload);
+    case 'savePreCompact':
+      if (!matches<SavePreCompactInput>(payload, {
+        requestId: string, sessionId: string, bindingId: string, deadline: integer,
+        guide: optional((v): v is NonNullable<SavePreCompactInput['guide']> =>
+          isRecord(v) && matches(v, { stateRevision: integer, seqs }))
+      })) break;
+      return current.savePreCompact(payload);
     case 'saveSessionBlockers':
       if (!matches<SaveSessionBlockersInput>(payload, {
         ...base,

@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
 import { CollaborationStore } from '../src/collaboration/storage/store';
 import { MIGRATIONS, runMigrations } from '../src/collaboration/storage/migrations';
-import { formatHandoffPayload } from '../src/collaboration/host/sanitize';
+import { formatCompactGuidance, formatHandoffPayload } from '../src/collaboration/host/sanitize';
 
 const projectId = 'a'.repeat(64);
 const source = {
@@ -80,6 +80,56 @@ function pullSetup(t) {
   }
   return { ...setup, channel, request, claim, send };
 }
+
+test('M07-02 guide allows only exact, active, acknowledged critical items on the current binding', t => {
+  const { store, channel, claim, send, db, target } = pullSetup(t);
+  let counter = 0;
+  /** @param {number[]} seqs */
+  const checkpoint = seqs => ok(store.savePreCompact({
+    sessionId: 'a', bindingId: channel.bindingId, deadline: Date.now() + 5000, requestId: 'pre-' + ++counter,
+    guide: { stateRevision: ok(store.getStateRevision()).data, seqs }
+  })).data;
+  assert.equal(checkpoint([2]), null);
+  const planId = claim();
+  assert.equal(checkpoint([2]), null);
+  send(planId);
+  assert.equal(checkpoint([2]), null);
+  ok(store.pull({ ...channel, action: 'ack', planId, seqs: [1, 2] }));
+  const hint = checkpoint([2]);
+  assert.ok(hint);
+  assert.match(hint, /engineer/);
+  assert.match(hint, /text-2/);
+  assert.doesNotMatch(hint, /secret|text-3|title-2/i);
+  assert.ok(Buffer.byteLength(hint) <= 1024);
+  assert.equal(checkpoint([1, 2]), null);
+  assert.equal(checkpoint([2, 2]), null);
+  ok(store.confirmReceipts({ ...target, requestId: 'manual-check', seqs: [3], receivedAtMs: 42 }));
+  assert.equal(checkpoint([3]), null);
+  assert.doesNotMatch(JSON.stringify(db.prepare("SELECT * FROM commands WHERE operation = 'savePreCompact'").all()), /engineer|text-2/);
+  ok(store.withdrawRevision({ groupId: 'g', seq: 2, requestId: 'withdraw-guide' }));
+  assert.equal(checkpoint([2]), null);
+});
+
+test('M07-02 a different session checkpoint cannot invalidate a claimed pull or expose private guidance', t => {
+  const { store, claim, send } = pullSetup(t);
+  const bindingId = ok(store.getBinding('b')).data?.id;
+  assert.ok(bindingId);
+  const plan = claim();
+  const saved = ok(store.savePreCompact({ bindingId, sessionId: 'b', requestId: 'private', deadline: Date.now() + 5000 }));
+  assert.equal(saved.data, null);
+  const sent = send(plan);
+  assert.ok(sent && typeof sent === 'object' && 'text' in sent);
+  assert.deepEqual(sent.seqs, [1, 2]);
+  assert.doesNotMatch(sent.text, /engineer/);
+});
+
+test('M07-02 short guidance redacts credentials and rejects overflow as a whole', () => {
+  const hint = formatCompactGuidance('Dev', ['token=superSecretValue987654321 @file {{unsafe}}']);
+  assert.ok(hint);
+  assert.doesNotMatch(hint, /superSecret|@file|\{\{/);
+  assert.match(hint, /redacted/);
+  assert.equal(formatCompactGuidance('Dev', ['约束'.repeat(200)]), undefined);
+});
 
 test('M06-05 claim is metadata only, sending is irreversible even on restart, no private or unapproved data', t => {
   const { db, store, request, claim, send } = pullSetup(t);

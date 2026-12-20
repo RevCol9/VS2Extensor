@@ -19,6 +19,7 @@ import * as approvals from './store-approvals';
 import { runPull, type PullCommand } from './store-pull';
 import * as bindings from './store-bindings';
 import * as contextStore from './store-context';
+import { savePreCompact, type SavePreCompactInput } from './store-precompact';
 import * as members from './store-members';
 import * as revisions from './store-revisions';
 import type {
@@ -64,6 +65,7 @@ export type {
 } from './store-context';
 
 export type SqliteLoader = () => Promise<typeof import('node:sqlite')>;
+export type { SavePreCompactInput };
 
 export interface OpenStoreOptions {
   dataRoot: string;
@@ -342,6 +344,10 @@ export class CollaborationStore {
 
   recordCompactionEvent(input: contextStore.RecordCompactionEventInput): StorageResult<string> {
     return contextStore.recordCompactionEvent(this.ctx, input);
+  }
+
+  savePreCompact(input: SavePreCompactInput) {
+    return savePreCompact(this.ctx, input);
   }
 
   saveSessionBlockers(input: contextStore.SaveSessionBlockersInput): StorageResult<string> {

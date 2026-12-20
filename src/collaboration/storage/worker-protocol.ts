@@ -39,6 +39,7 @@ export type CollaborationMutationOperation =
   | 'deleteRevisionContent'
   | 'confirmReceipts'
   | 'recordCompactionEvent'
+  | 'savePreCompact'
   | 'saveSessionBlockers'
   | 'recordRestoreResult';
 

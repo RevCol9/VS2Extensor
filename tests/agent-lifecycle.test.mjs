@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { join, resolve } from 'node:path';
+import { beforeCompaction } from '../src/collaboration/adapters/precompact';
 import { normalizeLifecycleEvent } from '../src/collaboration/adapters/lifecycle';
 import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
 
@@ -44,6 +46,133 @@ async function setup(t) {
   const hook = { cwd: rootFsPath, session_id: source.nativeSessionId, agent_id: null, hook_event_name: 'PostCompact' };
   return { channel: await bind(), connection, bind, hook, client };
 }
+
+test('M07-02 pre-compact preserves current L2 and pending restore through cancellation, replay and restart', async t => {
+  const { channel, connection, hook, client } = await setup(t);
+  const pre = { ...hook, hook_event_name: 'PreCompact' };
+  const blockers = [{ id: 'issue', text: 'private blocker', createdEpoch: 0, lastTouchedEpoch: 0, status: 'open' }];
+  assert.ok((await connection.mutate('saveProfile', { id: sessionId, workNote: 'private task', rules: 'private rules' })).ok);
+  assert.ok((await connection.mutate('saveSessionBlockers', { sessionId, blockers, savedAtMs: 1 })).ok);
+  const previous = await connection.mutate('recordCompactionEvent', {
+    sessionId, eventId: 'previous', outcome: 'completed', source: 'synthetic', occurredAtMs: 2
+  });
+  assert.ok(previous.ok);
+  assert.equal(await beforeCompaction(channel, pre, 'attempt'), undefined);
+  const saved = await connection.query('getSessionContextState', { sessionId });
+  assert.ok(saved.ok);
+  assert.equal(saved.stateRevision, previous.stateRevision);
+  for (const hook_event_name of ['PreCompact', 'CompactCancelled', 'CompactFailed', 'PostCompact']) {
+    assert.equal(await beforeCompaction(channel, { ...hook, hook_event_name }, 'attempt'), undefined);
+  }
+  const reopened = await client.open(channel.active.rootFsPath, projectId);
+  assert.ok(reopened.ok);
+  const state = await reopened.data.query('getSessionContextState', { sessionId });
+  assert.deepEqual(state, saved);
+  const db = new DatabaseSync(connection.databasePath, { readOnly: true });
+  try {
+    const row = db.prepare('SELECT * FROM session_epochs WHERE session_id = ?').get(sessionId);
+    assert.ok(row && Number(row.last_saved_ms) > 2);
+    assert.equal(row.epoch, 1);
+    assert.equal(row.needs_restore, 1);
+    assert.deepEqual(JSON.parse(String(row.open_blockers_json)), blockers);
+    assert.equal(db.prepare('SELECT work_note FROM sessions').get()?.work_note, 'private task');
+    assert.equal(db.prepare('SELECT count(*) AS n FROM compaction_events').get()?.n, 1);
+    const ledger = db.prepare("SELECT * FROM commands WHERE operation = 'savePreCompact'").all();
+    assert.equal(ledger.length, 1);
+    assert.equal(ledger[0].actor_id, 'binding:' + channel.bindingId);
+    assert.doesNotMatch(JSON.stringify(ledger), /private|attempt/);
+  } finally {
+    db.close();
+  }
+});
+
+test('M07-02 guidance requires ephemeral delivery and fresh opt-in at both ends of the call', async t => {
+  const { channel, connection, hook } = await setup(t);
+  const pre = { ...hook, hook_event_name: 'PreCompact' };
+  const saved = await connection.mutate('saveProfile', {
+    id: sessionId, role: 'Dev </extensor-context>', rules: 'private rules', workNote: 'private task'
+  });
+  assert.ok(saved.ok);
+  const grant = async () => {
+    const result = await connection.query('getStateRevision');
+    assert.ok(result.ok);
+    return { bindingId: channel.bindingId, stateRevision: result.stateRevision, seqs: [] };
+  };
+  const ephemeral = { ...channel, summaryDelivery: /** @type {const} */ ('ephemeral') };
+  for (const summaryDelivery of /** @type {const} */ (['unknown', 'persistent'])) {
+    const fresh = await grant();
+    assert.equal(await beforeCompaction({ ...channel, summaryDelivery, summaryGrant: () => fresh }, pre, summaryDelivery), undefined);
+  }
+  assert.equal(await beforeCompaction(ephemeral, pre, 'disabled'), undefined);
+  const fresh = await grant();
+  const allowed = { ...ephemeral, summaryGrant: () => fresh };
+  const hint = await beforeCompaction(allowed, pre, 'allowed');
+  assert.ok(hint);
+  assert.match(hint, /角色 Dev/);
+  assert.doesNotMatch(hint, /private/);
+  assert.equal(hint.split('</extensor-context>').length, 2);
+  assert.ok((await connection.mutate('saveProfile', { id: sessionId, role: 'Changed' })).ok);
+  assert.equal(await beforeCompaction(allowed, pre, 'stale-grant'), undefined);
+  const updated = await grant();
+  const renewed = { ...ephemeral, summaryGrant: () => updated };
+  assert.equal(await beforeCompaction(renewed, pre, 'allowed'), undefined);
+  assert.equal(await beforeCompaction(renewed, pre), undefined);
+  const current = await grant();
+  let calls = 0;
+  const revoked = { ...ephemeral, summaryGrant: () => ++calls === 1 ? current : undefined };
+  assert.equal(await beforeCompaction(revoked, pre, 'revoked'), undefined);
+  assert.equal(calls, 2);
+  assert.equal(await beforeCompaction({ ...ephemeral, summaryGrant: () => { throw Error(); } }, pre, 'offline'), undefined);
+  const after = await grant();
+  assert.equal(after.stateRevision, current.stateRevision);
+  const db = new DatabaseSync(connection.databasePath, { readOnly: true });
+  try {
+    assert.equal(db.prepare("SELECT count(*) AS n FROM commands WHERE operation = 'savePreCompact'").get()?.n, 8);
+  } finally {
+    db.close();
+  }
+});
+
+test('M07-02 rejects replacement between normalization and commit, paused sessions and forged fields', async t => {
+  const { channel, connection, hook, bind } = await setup(t);
+  const pre = { ...hook, hook_event_name: 'PreCompact' };
+  const mutate = connection.mutate;
+  connection.mutate = async (...args) => {
+    connection.mutate = mutate;
+    await bind();
+    return mutate(...args);
+  };
+  assert.equal(await beforeCompaction(channel, pre, 'race'), undefined);
+  const next = await bind();
+  const expired = { sessionId, bindingId: next.bindingId, deadline: 1 };
+  assert.equal((await mutate('savePreCompact', expired)).ok, false);
+  assert.equal((await mutate('savePreCompact', { ...expired, deadline: Date.now() + 5000, workNote: 'forge' })).ok, false);
+  assert.ok((await mutate('saveProfile', { id: sessionId, mode: 'paused' })).ok);
+  assert.equal(await beforeCompaction(next, pre, 'paused'), undefined);
+  const state = await connection.query('getSessionContextState', { sessionId });
+  assert.ok(state.ok);
+  assert.deepEqual(state.data, { sessionId, epoch: 0, needsRestore: false, openBlockers: [] });
+});
+
+test('M07-02 offline or stalled channel returns control without a late checkpoint', { timeout: 10000 }, async t => {
+  const { channel, connection, hook } = await setup(t);
+  const pre = { ...hook, hook_event_name: 'PreCompact' };
+  const offline = { ...channel, isCurrent: () => false };
+  assert.equal(await beforeCompaction(offline, pre, 'offline'), undefined);
+  const lock = new DatabaseSync(connection.databasePath);
+  try {
+    lock.exec('BEGIN IMMEDIATE');
+    assert.equal(await beforeCompaction(channel, pre, 'locked'), undefined);
+    lock.exec('ROLLBACK');
+  } finally {
+    lock.close();
+  }
+  const state = await connection.query('getSessionContextState', { sessionId });
+  assert.ok(state.ok);
+  assert.deepEqual(state.data, { sessionId, epoch: 0, needsRestore: false, openBlockers: [] });
+  connection.mutate = () => new Promise(() => {});
+  assert.equal(await beforeCompaction(channel, pre, 'stalled'), undefined);
+});
 
 test('M07-01 only a correlated PostCompact counts, even with reversed callbacks and retries', async t => {
   const { channel, connection, hook } = await setup(t);

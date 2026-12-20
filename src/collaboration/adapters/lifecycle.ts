@@ -5,7 +5,7 @@ import { isNativeSource } from '../storage/store-bindings';
 import { isOpaqueId } from '../storage/validation';
 
 /** Captured by the authenticated adapter. Never deserialize this from a Hook or Webview. */
-interface LifecycleChannel {
+export interface LifecycleChannel {
   readonly active: Pick<ActiveProjectBinding, 'projectId' | 'rootFsPath' | 'connection'>;
   readonly sessionId: string;
   readonly bindingId: string;
@@ -69,7 +69,7 @@ function classify(adapter: string, name: string, key?: string): Signal | undefin
  * their transaction and only pass 'completed' to the epoch reducer.
  */
 export async function normalizeLifecycleEvent(
-  channel: LifecycleChannel, raw: unknown, verifiedCompactionId?: string
+  channel: LifecycleChannel, raw: unknown, verifiedCompactionId?: string, timeoutMs?: number
 ): Promise<LifecycleEvent | undefined> {
   const { active: { connection, projectId, rootFsPath }, bindingId, sessionId } = channel;
   const hook = parseHook(raw, rootFsPath);
@@ -79,7 +79,7 @@ export async function normalizeLifecycleEvent(
   const current = () => connection.isActive() && channel.isCurrent();
   try {
     if (!current()) return;
-    const result = await connection.query('getBinding', { sessionId });
+    const result = await connection.query('getBinding', { sessionId }, timeoutMs);
     if (!result.ok || !current()) return;
     const binding = asRecord(result.data);
     if (!binding || binding.id !== bindingId) return;
