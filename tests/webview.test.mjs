@@ -462,6 +462,24 @@ test('concurrent Webview retries keep the original waiter and reject changed pay
   assert.ok((await first).ok);
 });
 
+test('M07-03 session card distinguishes a missing checkpoint and unconfirmed handoff', () => {
+  /** @type {string[]} */
+  const labels = [];
+  function element(/** @type {string} */ tag, /** @type {string} */ style, /** @type {string} */ label) {
+    if (label) labels.push(label);
+    return { append() {}, addEventListener() {}, setAttribute() {} };
+  }
+  const render = new Script(COLLAB_CONTEXT_PAGES_SCRIPT + '\nrenderSessionContextCard').runInNewContext({
+    element, section: element, collabMain: { append() {} }
+  });
+  const contextState = { epoch: 2, needsRestore: true, missingCheckpoint: true, latestRestore: { epoch: 2, status: 'handed_off' } };
+  render({ contextState }, {}, undefined);
+  assert.match(labels.join(' '), /当前仅支持手动恢复.*已交接待确认.*最近本地保存时间 未知/);
+  labels.length = 0;
+  render({ contextState: { ...contextState, missingCheckpoint: false } }, {}, undefined);
+  assert.doesNotMatch(labels.join(' '), /未记录本次/);
+});
+
 /** @param {'success' | 'conflict' | 'unrecorded' | 'replacement'} scenario */
 function restorePage(scenario) {
   /** @type {Map<string, () => Promise<void>>} */

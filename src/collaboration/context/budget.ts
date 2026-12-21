@@ -62,12 +62,13 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
   const start = performance.now();
   const selection = classifyContextCandidates(input);
   const orderedResult = orderContextWithDependencies(input, selection);
+  const nativeRestore = input.purpose === 'restore' && input.hasPullChannel === true;
 
   let redactions = 0;
   const clean = (raw: string): string => {
     const res = sanitizeUntrustedSegment(raw);
     redactions += res.redactions;
-    return res.text;
+    return nativeRestore ? res.text.replaceAll('@', '＠') : res.text;
   };
   const sanitizeNoticeText = (raw: string): string => sanitizeUntrustedSegment(raw).text;
   const sanitizeWarnings = (list: typeof orderedResult.warnings) => list.map(w => ({
@@ -124,10 +125,17 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
 
   const roleLines = [
     `## 本会话角色`,
-    `- 目标会话: ${clean(input.target.sessionName)} (${clean(input.target.role)} / ${clean(input.target.agent)})`,
+    nativeRestore ? `- 本轮职责: ${clean(input.target.role)}` :
+      `- 目标会话: ${clean(input.target.sessionName)} (${clean(input.target.role)} / ${clean(input.target.agent)})`,
     ...(input.target.groupName ? [`- 协作组: ${clean(input.target.groupName)}`] : []),
-    `- 用途: ${purposeLabel} · 代次 #${input.target.contextEpoch} · 状态版本 r${input.target.stateRevision}`,
-    `- ${channelNote}`,
+    `- 用途: ${purposeLabel} · 代次 #${input.target.contextEpoch}` +
+      (nativeRestore ? '' : ` · 状态版本 r${input.target.stateRevision}`),
+    ...(nativeRestore ? [] : [`- ${channelNote}`]),
+    ...(input.fallbackSavedAtMs === undefined ? [] : [
+      '未记录本次压缩前保存。最近本地保存时间' +
+      (input.fallbackSavedAtMs === null || input.fallbackSavedAtMs > 8.64e15
+        ? '未知' : ' ' + new Date(input.fallbackSavedAtMs).toISOString())
+    ]),
     ...(input.target.rules.trim() ? [`- 私有会话规则:\n${clean(input.target.rules.trim())}`] : [])
   ];
   const roleBlock = makeBlock('role', 'role', roleLines.join('\n'));

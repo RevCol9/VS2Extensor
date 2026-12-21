@@ -111,10 +111,17 @@ function isRestoreStatus(value: unknown): value is RestoreRecordStatus {
   return value === 'generated' || value === 'handed_off' || value === 'confirmed';
 }
 
-function readContextStateInternal(ctx: StoreContext, sessionId: string): SessionContextState {
+export function readContextStateInternal(ctx: StoreContext, sessionId: string): SessionContextState {
   const row = ctx.database.prepare(`
-    SELECT epoch, needs_restore, open_blockers_json, last_saved_ms
-    FROM session_epochs WHERE session_id = ?
+    SELECT e.epoch, e.needs_restore, e.open_blockers_json, e.last_saved_ms,
+      n.binding_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM commands WHERE actor_id = 'binding:' || b.id
+        AND request_id = 'pre:' || n.correlation_key AND operation = 'savePreCompact'
+      ) AS missing_checkpoint
+    FROM session_epochs e
+    LEFT JOIN bindings b ON b.session_id = e.session_id
+    LEFT JOIN native_restores n ON n.binding_id = b.id AND n.epoch = e.epoch
+    WHERE e.session_id = ?
   `).get(sessionId);
 
   const latestRow = ctx.database.prepare(`
@@ -143,6 +150,7 @@ function readContextStateInternal(ctx: StoreContext, sessionId: string): Session
     sessionId,
     epoch: row ? integer(row.epoch) : 0,
     needsRestore: row ? integer(row.needs_restore) === 1 : false,
+    ...(row?.missing_checkpoint === 1 ? { missingCheckpoint: true } : {}),
     openBlockers: row ? parseBlockers(row.open_blockers_json) : [],
     ...(row && row.last_saved_ms !== null ? { lastSavedAtMs: integer(row.last_saved_ms) } : {}),
     ...(latestRestore ? { latestRestore } : {})
@@ -189,7 +197,8 @@ export function getSessionContextState(
  */
 export function recordCompactionEvent(
   ctx: StoreContext,
-  input: RecordCompactionEventInput
+  input: RecordCompactionEventInput,
+  bindingId?: string
 ): StorageResult<string> {
   const occurredAtMs = commandTime(input.occurredAtMs);
   const eventId = normalizeLabel(input.eventId, 128);
@@ -255,9 +264,15 @@ export function recordCompactionEvent(
         VALUES (?, ?, ?, ?, ?, ?)
       `).run(input.sessionId, canonicalKey, source, input.outcome, nextEpoch, occurredAtMs);
 
+      if (bindingId !== undefined && isCompleted) {
+        ctx.database.prepare(`
+          INSERT INTO native_restores (binding_id, epoch, correlation_key) VALUES (?, ?, ?)
+        `).run(bindingId, nextEpoch, eventId);
+      }
       const ref = resultRef([input.sessionId, nextEpoch, input.outcome]);
       return isCompleted ? changed(ref) : unchanged(ref);
-    }
+    },
+    bindingId
   );
 }
 

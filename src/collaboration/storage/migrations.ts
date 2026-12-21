@@ -236,6 +236,22 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
           CHECK (outcome IS NULL OR (lease_until_ms IS NULL AND outcome IN ('handedOff', 'failed', 'unknown')));
       `);
     }
+  },
+  {
+    version: 7,
+    up(database) {
+      database.exec(`
+        CREATE TABLE native_restores (
+          binding_id TEXT NOT NULL REFERENCES bindings(id) ON DELETE CASCADE,
+          epoch INTEGER NOT NULL CHECK (epoch > 0),
+          correlation_key TEXT NOT NULL,
+          restore_id TEXT UNIQUE REFERENCES restore_records(id) ON DELETE CASCADE,
+          owner TEXT,
+          CHECK ((restore_id IS NULL) = (owner IS NULL)),
+          PRIMARY KEY (binding_id, epoch)
+        ) STRICT;
+      `);
+    }
   }
 ]);
 
@@ -265,6 +281,9 @@ const v3Columns = {
 };
 
 function columnsForVersion(version: number): Record<string, string> {
+  if (version >= 7) return {
+    ...columnsForVersion(6), native_restores: 'binding_id, epoch, correlation_key, restore_id, owner'
+  };
   if (version >= 6) {
     const prior = columnsForVersion(5);
     return { ...prior, receipts: prior.receipts + ', source', context_claims: prior.context_claims + ', outcome' };

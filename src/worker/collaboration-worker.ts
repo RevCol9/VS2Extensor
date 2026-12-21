@@ -1,5 +1,6 @@
 import { parentPort } from 'node:worker_threads';
 import { isPullCommand } from '../collaboration/storage/store-pull';
+import { isRestoreCommand } from '../collaboration/storage/store-native-restore';
 import type { CommandTime } from '../collaboration/storage/command';
 import { isNameCursor } from '../collaboration/storage/validation';
 import { isNativeSource, type BindSessionInput, type RevokeBindingInput } from '../collaboration/storage/store-bindings';
@@ -323,6 +324,11 @@ function handleMutation(
           isRecord(v) && matches(v, { stateRevision: integer, seqs }))
       })) break;
       return current.savePreCompact(payload);
+    case 'nativeRestore': {
+      const { requestId, ...command } = payload;
+      if (typeof requestId !== 'string' || !isRestoreCommand(command)) break;
+      return current.nativeRestore(command);
+    }
     case 'saveSessionBlockers':
       if (!matches<SaveSessionBlockersInput>(payload, {
         ...base,

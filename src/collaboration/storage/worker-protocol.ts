@@ -40,6 +40,7 @@ export type CollaborationMutationOperation =
   | 'confirmReceipts'
   | 'recordCompactionEvent'
   | 'savePreCompact'
+  | 'nativeRestore'
   | 'saveSessionBlockers'
   | 'recordRestoreResult';
 

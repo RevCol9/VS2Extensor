@@ -76,6 +76,7 @@ function buildRestorePlanInput(
   const approvedNewSet = new Set(options.allowedNewSeqs ?? []);
   return {
     purpose: 'restore',
+    ...(bundle.contextState.missingCheckpoint ? { fallbackSavedAtMs: bundle.contextState.lastSavedAtMs ?? null } : {}),
     target: {
       projectId,
       ...(membership ? { groupId: membership.groupId, groupName: membership.groupName, membershipId: membership.membershipId } : {}),

@@ -216,6 +216,7 @@ export interface SessionContextState {
   needsRestore: boolean;
   openBlockers: StoredOpenBlocker[];
   lastSavedAtMs?: number;
+  missingCheckpoint?: boolean;
   latestRestore?: RestoreRecordSummary;
 }
 

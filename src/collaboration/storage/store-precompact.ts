@@ -55,6 +55,11 @@ export function savePreCompact(ctx: StoreContext, input: SavePreCompactInput): S
         AND b.environment_id = ?
     `).get(sessionId, 'local:' + process.platform);
     if (!row) return notAuthorized('Unavailable pre-compact target.');
+    if (input.requestId.startsWith('pre:') && ctx.database.prepare(
+      'SELECT 1 FROM commands WHERE actor_id = ? AND request_id = ?'
+    ).get('binding:' + bindingId, 'post:' + input.requestId.slice(4))) {
+      return invalidState('Compaction already completed.');
+    }
     if (Date.now() >= deadline) return invalidState('Checkpoint expired.');
     hint = guidance(ctx, input, text(row.role), row.state_rev);
     const saved = Date.now();

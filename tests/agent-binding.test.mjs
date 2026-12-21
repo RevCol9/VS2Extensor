@@ -81,6 +81,67 @@ function pullSetup(t) {
   return { ...setup, channel, request, claim, send };
 }
 
+test('M07-03 restore known agreements only, never re-deliver a replaced body or a pending update', t => {
+  const { store, db, channel, claim, send, approve } = pullSetup(t);
+  const planId = claim();
+  send(planId);
+  assert.equal(ok(store.pull({ ...channel, planId, action: 'ack', seqs: [1, 2] })).data, true);
+  const target = { bindingId: channel.bindingId, sessionId: 'a' };
+  const key = 'd'.repeat(64);
+  ok(store.savePreCompact({ ...target, requestId: 'pre:' + key, deadline: Date.now() + 5000 }));
+  ok(store.publishRevision({ requestId: 'new-critical', groupId: 'g', subject: 'api-2', baseSeq: 2,
+    topic: 'api', title: 'PENDING-NEW', body: 'HIDDEN-NEW', risk: 'critical', status: 'active', publishedAtMs: 7 }));
+  const batch = ok(store.getDeliverableRevisions('g', 'ma', [3]));
+  ok(store.approveContext({ ...approve, requestId: 'allow-third', seqs: [3], criticalSeqs: [3],
+    expectedStateRevision: batch.stateRevision, digest: formatHandoffPayload(batch.data, batch.stateRevision).digest }));
+  const completed = ok(store.nativeRestore({ ...target, action: 'complete', key }));
+  const prepare = { ...target, key, action: /** @type {const} */ ('prepare'), owner: 'live',
+    deadline: Date.now() + 5000, stateRevision: completed.stateRevision, tokens: 4096 };
+  assert.equal(ok(store.nativeRestore({ ...prepare, seqs: [1, 4] })).data, null);
+  assert.equal(ok(store.nativeRestore({ ...prepare, seqs: [3] })).data, null);
+  const data = ok(store.nativeRestore({ ...prepare, seqs: [1, 2] })).data;
+  assert.ok(data && typeof data === 'object');
+  assert.deepEqual(data.restoreRefs, [1]);
+  assert.match(data.text, /title-1/);
+  assert.match(data.text, /旧版已失效/);
+  assert.doesNotMatch(data.text, /superSecret|title-2|text-2|PENDING|HIDDEN|title-3/);
+  assert.equal(ok(store.nativeRestore({ ...target, action: 'ack', epoch: 1, owner: 'live', restoreId: data.restoreId })).data, true);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM receipts').get()?.n, 2);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM context_claims').get()?.n, 2);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM restore_records').get()?.n, 1);
+  assert.equal(ok(store.getSessionContextState('a')).data.needsRestore, false);
+  const delivery = send(claim());
+  assert.ok(delivery && typeof delivery === 'object' && 'text' in delivery);
+  assert.deepEqual(delivery.seqs, [3]);
+  assert.doesNotMatch(delivery.text, /title-1|title-2|PENDING|HIDDEN/);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM receipts').get()?.n, 2);
+  assert.equal(ok(store.pull({ ...channel, action: 'ack', planId: delivery.planId, seqs: [3] })).data, true);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM receipts').get()?.n, 3);
+});
+
+test('M07-03 v6 migration rolls back safely and never converts a manual epoch into an automatic grant', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const old = MIGRATIONS.slice(0, 6);
+  assert.ok(runMigrations(db, projectId, { migrations: old }).ok);
+  db.exec(`
+    INSERT INTO sessions (id, agent, name, role) VALUES ('a','Codex','A','Dev');
+    INSERT INTO session_epochs (session_id, epoch, needs_restore) VALUES ('a',2,1);
+    INSERT INTO bindings VALUES ('a','b','local:${process.platform}','codex','install','thread','',NULL);
+  `);
+  const broken = { version: 7, up(/** @type {DatabaseSync} */ database, /** @type {string} */ id) {
+    MIGRATIONS[6].up(database, id);
+    throw Error('interruption');
+  } };
+  assert.equal(runMigrations(db, projectId, { migrations: [...old, broken] }).ok, false);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 6);
+  assert.ok(runMigrations(db, projectId).ok);
+  const store = new CollaborationStore(db, projectId, ':memory:');
+  assert.equal(ok(store.getSessionContextState('a')).data.epoch, 2);
+  assert.equal(ok(store.nativeRestore({ sessionId: 'a', bindingId: 'b', action: 'prepare', seqs: [],
+    stateRevision: 0, owner: 'live', tokens: 4096, deadline: Date.now() + 5000 })).data, null);
+});
+
 test('M07-02 guide allows only exact, active, acknowledged critical items on the current binding', t => {
   const { store, channel, claim, send, db, target } = pullSetup(t);
   let counter = 0;

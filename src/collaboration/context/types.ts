@@ -100,6 +100,8 @@ export interface ContextPlanInput {
   includeWorkNote?: boolean;
   /** Whether a real active Extensor pull channel exists (false in manual mode). */
   hasPullChannel?: boolean;
+  /** Native restore only. Null denotes no recorded save time. */
+  fallbackSavedAtMs?: number | null;
   budget?: ContextBudgetConstraints;
   /** Optional explicit token overrides per block id (used for exact §14.2 synthetic replay). */
   blockTokenOverrides?: Readonly<Record<string, number>>;

@@ -20,6 +20,7 @@ import { runPull, type PullCommand } from './store-pull';
 import * as bindings from './store-bindings';
 import * as contextStore from './store-context';
 import { savePreCompact, type SavePreCompactInput } from './store-precompact';
+import { isRestoreCommand, runNativeRestore, type RestoreCommand } from './store-native-restore';
 import * as members from './store-members';
 import * as revisions from './store-revisions';
 import type {
@@ -348,6 +349,19 @@ export class CollaborationStore {
 
   savePreCompact(input: SavePreCompactInput) {
     return savePreCompact(this.ctx, input);
+  }
+
+  nativeRestore(input: RestoreCommand): StorageResult<ReturnType<typeof runNativeRestore>> {
+    if (!isRestoreCommand(input)) return invalidInput('Invalid restore command.');
+    if (input.action === 'complete') {
+      const { sessionId, bindingId, key } = input;
+      const result = contextStore.recordCompactionEvent(this.ctx, {
+        requestId: 'post:' + key, sessionId, eventId: key, source: 'PostCompact',
+        outcome: 'completed', occurredAtMs: 'now'
+      }, bindingId);
+      return result.ok ? { ...result, data: true } : result;
+    }
+    return this.read(revision => runNativeRestore(this.ctx, this.projectId, revision, input), true);
   }
 
   saveSessionBlockers(input: contextStore.SaveSessionBlockersInput): StorageResult<string> {

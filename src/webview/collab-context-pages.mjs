@@ -11,14 +11,18 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       const statusRow = element('div', 'btn-row');
       statusRow.append(
         element('span', 'tag' + (ctxState.needsRestore ? ' critical' : ' ok'), ctxState.needsRestore ? '检测到新代次 · 待恢复' : '当前代次 #' + ctxState.epoch),
-        element('span', 'tag', '手动通道 · 无自动 Hook')
+        element('span', 'tag', '当前仅支持手动恢复')
       );
       if (ctxState.latestRestore) {
         const lr = ctxState.latestRestore;
-        const stLabel = lr.status === 'confirmed' ? '已确认恢复' : lr.status === 'handed_off' ? '已复制待确认' : '已生成预览';
+        const stLabel = lr.status === 'confirmed' ? '已确认恢复' : lr.status === 'handed_off' ? '已交接待确认' : '已生成待核实';
         statusRow.append(element('span', 'tag', '最近: #' + lr.epoch + ' ' + stLabel));
       }
       body.append(statusRow);
+      if (ctxState.needsRestore && ctxState.missingCheckpoint) {
+        const saved = ctxState.lastSavedAtMs == null ? '未知' : new Date(ctxState.lastSavedAtMs).toLocaleString();
+        body.append(element('div', 'field-hint', '未记录本次压缩前保存。最近本地保存时间 ' + saved + '。恢复前请核对任务进度。'));
+      }
 
       const blockerTitle = element('div', 'field-label', '未关闭阻塞清单（keep-until-closed · ' + openBlockers.length + '/12）');
       body.append(blockerTitle);

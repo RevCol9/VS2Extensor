@@ -1,6 +1,6 @@
 # Agent 会话识别与接入可行性
 
-2026-12-20 · M06-01 至 M07-02 · Windows x64
+2026-12-21 · M06-01 至 M07-03 · Windows x64
 
 **当前支持本机 Codex 根会话档案映射与受控拉取。** 仅对用户从 Extensor 明确启动的 Windows x64 Codex 终端开放拉取。其他入口仍使用手工交接，拉取后可由同一连接逐项回执。
 
@@ -90,6 +90,18 @@ npm run test:codex -- "C:\Path\To\Code.exe" (Get-Command codex.exe).Source
 - **失败处理**　从身份查询起预留 250 ms。返回 `undefined` 时原工具直接继续，不等待重试。已发出的事务可能在回复丢失前提交，超时不能认定保存失败或压缩完成。未开始写入的过期请求在事务内拒绝。
 
 复验使用 [生命周期与故障测试](../../../tests/agent-lifecycle.test.mjs) 和 [绑定及回执测试](../../../tests/agent-binding.test.mjs)。先执行 `npm run build`，再运行 `node --import tsx --test tests/agent-lifecycle.test.mjs tests/agent-binding.test.mjs`。
+
+## 压缩后恢复
+
+[恢复适配器](restore.ts)已通过合成通知验收。尚未注册真实 Hook。当前侧栏仍然手动恢复，终端的 `get_context` 只读获准新增的修订。
+
+1. 每条已认证连接创建一个 `createRestoreAdapter(channel)`。断开、换根、失信时必须让 `isCurrent()` 立即失效。只对已经实测且不会持久写入聊天历史的入口设置 `timing` 和 `handoff`。不能从通知推断能力或授权。
+2. 调用 `handle(raw, verifiedCompactionId)`。只有可信 `PostCompact` 加稳定压缩标识才登记新代次。完成通知不返回正文。返回 `same-turn` 表示可在匹配的 `SessionStart(compact)` 检查，也可等下一次用户输入。返回 `next-input` 时只在 `UserPromptSubmit` 检查。返回 `manual` 时保留手工预览。启动先于完成、无法关联的启动和旧代次启动均不发送。下一次用户输入可不带压缩标识，只检查当前绑定的待恢复代次。
+3. `restoreGrant()` 由 Host 按用户明确授权和当前策略提供，缺省无权。范围包括当前绑定、业务版本、本会话私有工作状态、所选已知修订序号及 1–4096 Token 上限。完成后需重新核对当前业务版本，禁止直接给旧许可换版本号。空序号只恢复本会话职责、规则、笔记和阻塞项。最多 100 项，逐条核验当前成员、订阅及作者身份或同一绑定上的 Agent 回执。旧版失效只提示核实，不混入待审批替代内容。
+4. [Worker](../storage/store-native-restore.ts)在短事务内用 M05 组装并独占当前代次，正文上限 12 KiB。预算不足返回 `overflow`，不占用交付机会。缺少本次前置保存时说明最近本地保存时间，未知就明确标注。出库后复核绑定、业务版本、许可和通道，不扫描聊天或调用模型。
+5. 同步 `handoff` 只将 `text` 交给已核验入口。用 `restoreId` 和 `epoch` 关联回执，`restoreRefs` 只表示重载的旧修订。返回 true 只代表已交接。目标明确确认后由原连接调用 `acknowledge({ restoreId, epoch })`。丢失确认、重连或结果不明时先人工核实，不自动重发。旧回执不能清除新的待恢复状态。新增内容单独用 M06 领取和逐项签收。
+
+**复验**　`npm test` 包含[双 Worker、回调乱序与断线](../../../tests/agent-lifecycle.test.mjs)、[授权隔离、投递结算与迁移回滚](../../../tests/agent-binding.test.mjs)和[侧栏提示](../../../tests/webview.test.mjs)。时机返回值供后续驱动展示，不能凭工具名称宣称支持自动恢复。
 
 ## 如何解读结果
 

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { join, resolve } from 'node:path';
 import { beforeCompaction } from '../src/collaboration/adapters/precompact';
+import { createRestoreAdapter } from '../src/collaboration/adapters/restore';
 import { normalizeLifecycleEvent } from '../src/collaboration/adapters/lifecycle';
 import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
 
@@ -18,9 +19,16 @@ const source = {
 /** @param {import('node:test').TestContext} t */
 async function setup(t) {
   const rootFsPath = await mkdtemp(join(tmpdir(), 'extensor-lifecycle-'));
-  const client = new CollaborationWorkerClient(resolve('dist/collaboration-worker.cjs'));
+  /** @type {CollaborationWorkerClient[]} */
+  const clients = [];
+  function newClient() {
+    const client = new CollaborationWorkerClient(resolve('dist/collaboration-worker.cjs'));
+    clients.push(client);
+    return client;
+  }
+  const client = newClient();
   t.after(async () => {
-    await client.dispose();
+    await Promise.all(clients.map(worker => worker.dispose()));
     await rm(rootFsPath, { recursive: true, force: true, maxRetries: 5 });
   });
   const opened = await client.open(rootFsPath, projectId);
@@ -44,8 +52,147 @@ async function setup(t) {
     return { active, sessionId, bindingId: binding.data.id, isCurrent: () => true };
   };
   const hook = { cwd: rootFsPath, session_id: source.nativeSessionId, agent_id: null, hook_event_name: 'PostCompact' };
-  return { channel: await bind(), connection, bind, hook, client };
+  return { channel: await bind(), connection, bind, hook, client, newClient };
 }
+
+/** @typedef {{ restoreId: string; epoch: number; text: string; restoreRefs: number[] }} Payload */
+
+/** @param {import('node:test').TestContext} t @param {'same-turn' | 'next-input'} timing */
+async function recovery(t, timing) {
+  const env = await setup(t);
+  const { channel, hook, connection } = env;
+  const start = { ...hook, hook_event_name: 'SessionStart', source: 'compact' };
+  const prompt = { ...hook, hook_event_name: 'UserPromptSubmit', prompt: 'SECRET-PROMPT' };
+  const pre = { ...hook, hook_event_name: 'PreCompact' };
+  /** @type {Payload[]} */
+  const sent = [];
+  /** @type {{bindingId: string; stateRevision: number; tokens: number; seqs: number[]} | undefined} */
+  let grant;
+  const transport = {
+    ...channel, timing,
+    restoreGrant: () => grant,
+    handoff(/** @type {Payload} */ payload) { sent.push(payload); return true; }
+  };
+  const adapter = createRestoreAdapter(transport);
+  async function state() {
+    const result = await connection.query('getSessionContextState', { sessionId });
+    assert.ok(result.ok);
+    return /** @type {import('../src/collaboration/storage/types').SessionContextState} */ (result.data);
+  }
+  async function allow(tokens = 4096) {
+    const result = await connection.query('getStateRevision');
+    assert.ok(result.ok);
+    grant = { bindingId: channel.bindingId, stateRevision: result.stateRevision, tokens, seqs: [] };
+  }
+  return { ...env, start, prompt, pre, sent, adapter, transport, state, allow };
+}
+
+test('M07-03 same-turn resume uses fresh L2 once, checks matching completion and isolates late acknowledgements', async t => {
+  const { channel, connection, hook, start, pre, sent, adapter, allow, state, transport, newClient } = await recovery(t, 'same-turn');
+  await beforeCompaction(channel, pre, 'one');
+  assert.equal(await adapter.handle(start, 'one'), undefined);
+  assert.equal(await adapter.handle(hook), undefined);
+  assert.equal((await state()).epoch, 0);
+  assert.ok((await connection.mutate('saveProfile', { id: sessionId, workNote: 'NEW WORK', rules: 'RULE @file' })).ok);
+  assert.equal(await adapter.handle({ ...hook, compact_summary: 'SECRET-SUMMARY' }, 'one'), 'same-turn');
+  await allow();
+  assert.equal(await adapter.handle(start, 'wrong'), undefined);
+  assert.equal(await adapter.handle(start), undefined);
+  const secondWindow = newClient();
+  const opened = await secondWindow.open(channel.active.rootFsPath, projectId);
+  assert.ok(opened.ok);
+  const other = createRestoreAdapter({ ...transport, active: { ...channel.active, connection: opened.data } });
+  const results = await Promise.all([adapter.handle(start, 'one'), other.handle(start, 'one')]);
+  assert.equal(results.filter(x => x === 'handed-off').length, 1);
+  const [winner, loser] = results[0] ? [adapter, other] : [other, adapter];
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /NEW WORK/);
+  assert.match(sent[0].text, /RULE/);
+  assert.doesNotMatch(sent[0].text, /SECRET|@file|未记录本次|状态版本/);
+  assert.equal((await state()).latestRestore?.status, 'handed_off');
+  assert.equal((await state()).needsRestore, true);
+  assert.equal(await loser.acknowledge(sent[0]), false);
+  assert.equal(await winner.acknowledge({ ...sent[0], epoch: 2 }), false);
+  await adapter.handle(hook, 'two');
+  await adapter.handle(hook, 'one');
+  await allow();
+  assert.equal(await winner.acknowledge(sent[0]), true);
+  assert.equal((await state()).epoch, 2);
+  assert.equal((await state()).needsRestore, true);
+  await adapter.handle(start, 'one');
+  assert.equal(sent.length, 1);
+  await adapter.handle(start, 'two');
+  assert.equal(sent.length, 2);
+  assert.match(sent[1].text, /未记录本次压缩前保存。最近本地保存时间 \d{4}-/);
+  assert.equal(await adapter.acknowledge(sent[1]), true);
+  assert.equal(await adapter.acknowledge(sent[1]), true);
+  assert.equal((await state()).needsRestore, false);
+  assert.equal((await state()).latestRestore?.status, 'confirmed');
+});
+
+test('M07-03 waits for next input, refuses stale grants, overflow and repeat delivery across restart', async t => {
+  const { adapter, hook, pre, channel, transport, connection, client, start, prompt, allow, sent, state } = await recovery(t, 'next-input');
+  assert.equal(await adapter.handle(hook, 'next'), 'next-input');
+  await beforeCompaction(channel, pre, 'next');
+  assert.equal((await state()).missingCheckpoint, true);
+  await adapter.handle(prompt);
+  await allow();
+  assert.ok((await connection.mutate('saveProfile', { id: sessionId, role: 'Updated' })).ok);
+  await adapter.handle(prompt);
+  await allow(1);
+  assert.equal(await adapter.handle(prompt), 'overflow');
+  assert.equal((await state()).latestRestore, undefined);
+  await allow();
+  await adapter.handle(start, 'next');
+  assert.equal(sent.length, 0);
+  assert.equal(await adapter.handle(prompt), 'handed-off');
+  assert.match(sent[0].text, /Updated/);
+  assert.match(sent[0].text, /最近本地保存时间未知/);
+  assert.doesNotMatch(sent[0].text, /SECRET-PROMPT/);
+  const opened = await client.open(channel.active.rootFsPath, projectId);
+  assert.ok(opened.ok);
+  const reopened = createRestoreAdapter({ ...transport, active: { ...transport.active, connection: opened.data } });
+  await reopened.handle(hook, 'next');
+  await reopened.handle(prompt);
+  assert.equal(await reopened.acknowledge(sent[0]), false);
+  assert.equal(await adapter.acknowledge(sent[0]), false);
+  assert.equal(sent.length, 1);
+});
+
+test('M07-03 manual fallback, rebind and revoked grants never forward an old private plan', async t => {
+  const { hook, channel, transport, prompt, bind, sent, state } = await recovery(t, 'next-input');
+  assert.equal(await createRestoreAdapter(channel).handle(hook, 'old'), 'manual');
+  const next = await bind();
+  const revision = await next.active.connection.query('getStateRevision');
+  assert.ok(revision.ok);
+  const grant = { bindingId: next.bindingId, seqs: [], stateRevision: revision.stateRevision, tokens: 4096 };
+  const current = { ...transport, ...next, restoreGrant: () => grant };
+  await createRestoreAdapter(current).handle(prompt);
+  assert.equal(sent.length, 0);
+  let calls = 0;
+  const revoked = createRestoreAdapter({ ...current, restoreGrant: () => ++calls === 1 ? grant : undefined });
+  await revoked.handle(hook, 'new');
+  grant.stateRevision++;
+  await revoked.handle(prompt);
+  assert.equal(calls, 2);
+  assert.equal((await state()).latestRestore?.status, 'generated');
+  await createRestoreAdapter(current).handle(prompt);
+  assert.equal(sent.length, 0);
+  assert.equal((await state()).needsRestore, true);
+});
+
+test('M07-03 uncertain handoff cannot be silently retried or confirmed after revocation', async t => {
+  const { hook, transport, prompt, allow, sent, state, bind } = await recovery(t, 'next-input');
+  const adapter = createRestoreAdapter({ ...transport, handoff(payload) { sent.push(payload); return false; } });
+  await adapter.handle(hook, 'attempt');
+  await allow();
+  assert.equal(await adapter.handle(prompt), 'unknown');
+  await adapter.handle(prompt);
+  assert.equal(sent.length, 1);
+  assert.equal((await state()).needsRestore, true);
+  await bind();
+  assert.equal(await adapter.acknowledge(sent[0]), false);
+});
 
 test('M07-02 pre-compact preserves current L2 and pending restore through cancellation, replay and restart', async t => {
   const { channel, connection, hook, client } = await setup(t);
