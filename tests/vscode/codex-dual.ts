@@ -88,7 +88,7 @@ export async function run() {
         });
       }
     });
-    const viewId = randomUUID();
+    let viewId = randomUUID();
     controller.bindView(viewId);
     async function send<T = unknown>(op: string, payload: object, revision?: number) {
       const result = await controller.handleRawMessage({ type: 'collab.' + op, protocol: 1, viewId,
@@ -97,7 +97,11 @@ export async function run() {
       return { data: result.data as T, revision: result.stateRevision };
     }
     const session = (sessionId: string) => send<CollabSessionDetailData>('getSession', { sessionId });
-    return { controller, send, session, async change(op: string, sessionId: string) {
+    function rotateView() {
+      viewId = randomUUID();
+      controller.bindView(viewId);
+    }
+    return { controller, send, session, rotateView, async change(op: string, sessionId: string) {
       await send(op, { sessionId }, (await session(sessionId)).revision);
     } };
   }
@@ -132,16 +136,21 @@ export async function run() {
     await Promise.all([a.next(), b.next()]);
     assert.equal(channels, 2);
     assert.equal((await inbox(right)).counts.received, 0);
-    stage = 'B only';
+    stage = 'B only after sidebar rotation';
+    main.rotateView();
+    assert.equal(channels, 2);
     assert.ok((await a.call('get_context')) === '', 'A must get empty content');
     const one = plan(await b.call('get_context'), 1);
     assert.equal((await inbox(right)).counts.received, 0);
     stage = 'wrong connection';
     assert.ok(!(await a.call('acknowledge', one)).includes('Acknowledged'));
     assert.equal((await inbox(right)).counts.received, 0);
-    stage = 'receipt';
+    stage = 'receipt after sidebar rotation';
+    main.rotateView();
+    assert.equal(channels, 2);
     assert.ok((await b.call('acknowledge', one)).includes('Acknowledged'));
     assert.equal((await inbox(right)).items[0].evidence, 'agent');
+    report.sidebarRotations = 2;
     assert.equal((await inbox(left)).counts.received, 0);
     stage = 'A only';
     await grant(left, 2);
@@ -189,8 +198,11 @@ export async function run() {
     report.idleCalls = 0;
     stage = 'teardown';
     await main.change('stopPull', right.sessionId);
-    await other.change('stopPull', right.sessionId);
+    assert.equal(channels, 1);
+    terminals.at(-1)!.dispose();
+    for (let i = 0; i < 100 && channels; i++) await delay(100);
     assert.equal(channels, 0);
+    report.terminalClose = true;
     report.passed = true;
   } catch (error) {
     report.failedStage = stage;

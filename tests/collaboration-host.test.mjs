@@ -703,6 +703,89 @@ test('M04-08 outbound safety exit frames content, neutralizes forged tags, strip
   assert.equal(benign.redactions, 0);
 });
 
+test('F06 sidebar rotation preserves live pulls, rejects stale controls and cancels pending launches', async t => {
+  const environmentId = 'local:win32';
+  const channels = /** @type {{signal: AbortSignal, current: () => Promise<boolean>, closed: () => void}[]} */ ([]);
+  const env = await setupHost(t, {
+    environmentId,
+    approvePairing: async ({ revoke }) => revoke ? 'revoke' : ({
+      environmentId, adapterId: 'codex', installationId: 'installed',
+      nativeSessionId: 'root-thread-123456', nativeAgentId: null
+    }),
+    async openPull(_active, _binding, signal, current, closed) {
+      channels.push({ signal, current, closed });
+      if (channels.length === 2) env.controller.bindView('during-launch');
+      return true;
+    }
+  });
+  env.controller.bindView('first');
+  const created = await env.send('first', 'collab.createSession', { agent: 'Codex', name: 'A', role: 'dev' });
+  assert.ok(created.ok && created.data && 'sessionId' in created.data);
+  const payload = { sessionId: created.data.sessionId };
+  const pair = await env.send('first', 'collab.pairSession', payload, created.stateRevision);
+  assert.ok(pair.ok);
+  const change = (/** @type {string} */ view, /** @type {string} */ op) =>
+    env.send(view, 'collab.' + op, payload, pair.stateRevision);
+  assert.ok((await change('first', 'openPull')).ok);
+  for (let i = 0; i < 30; i++) {
+    env.controller.bindView('reveal-' + i);
+    assert.equal(channels[0].signal.aborted, false);
+    assert.ok(await channels[0].current());
+  }
+  const stale = await change('first', 'stopPull');
+  assert.ok(!stale.ok && stale.error.code === 'INVALID_VIEW');
+  assert.equal(channels.length, 1);
+  assert.ok(await channels[0].current());
+  assert.ok((await change('reveal-29', 'stopPull')).ok);
+  assert.ok(channels[0].signal.aborted);
+  assert.equal(await channels[0].current(), false);
+
+  assert.equal((await change('reveal-29', 'openPull')).ok, false);
+  assert.ok(channels[1].signal.aborted);
+  assert.ok((await change('during-launch', 'openPull')).ok);
+  env.controller.bindView('again');
+  channels[2].closed();
+  assert.equal(await channels[2].current(), false);
+  assert.ok((await change('again', 'openPull')).ok);
+  env.controller.bindView('final');
+  assert.ok((await change('final', 'unpairSession')).ok);
+  assert.ok(channels[3].signal.aborted);
+});
+
+for (const op of ['unpairSession', 'deleteSession']) {
+  test('F06 ' + op + ' closes the channel when the sidebar rotates after commit', async t => {
+    const environmentId = 'local:win32';
+    const signals = /** @type {AbortSignal[]} */ ([]);
+    const env = await setupHost(t, {
+      environmentId,
+      approvePairing: async ({ revoke }) => revoke ? 'revoke' : ({
+        environmentId, adapterId: 'codex', installationId: 'installed',
+        nativeSessionId: 'root-thread-123456', nativeAgentId: null
+      }),
+      async openPull({ connection }, _binding, signal) {
+        signals.push(signal);
+        const mutate = connection.mutate;
+        connection.mutate = async (...args) => {
+          const result = await mutate(...args);
+          if (result.ok) env.controller.bindView('new');
+          return result;
+        };
+        return true;
+      }
+    });
+    env.controller.bindView('old');
+    const created = await env.send('old', 'collab.createSession', { agent: 'Codex', name: 'A', role: 'dev' });
+    assert.ok(created.ok && created.data && 'sessionId' in created.data);
+    const payload = { sessionId: created.data.sessionId };
+    const pair = await env.send('old', 'collab.pairSession', payload, created.stateRevision);
+    assert.ok(pair.ok);
+    assert.ok((await env.send('old', 'collab.openPull', payload, pair.stateRevision)).ok);
+    const result = await env.send('old', 'collab.' + op, payload, pair.stateRevision);
+    assert.ok(!result.ok && result.error.code === 'INVALID_VIEW');
+    assert.ok(signals[0].aborted);
+  });
+}
+
 test('M06-07 view teardown and root switches release only the current terminal connection', async t => {
   const environmentId = 'local:win32';
   const channels = /** @type {{signal: AbortSignal, closed: () => void}[]} */ ([]);

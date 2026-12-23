@@ -52,7 +52,7 @@ export async function startCodexTerminal(relay: string, active: ActiveProjectBin
       '工作区 ' + active.rootFsPath, '线程 ' + binding.nativeSessionId,
       '将启动本机 Codex CLI 并恢复该线程，接替此档案的旧连接。请先停止其他窗口对同一线程的操作。',
       'Codex 会使用自己的登录状态、网络和历史记录。调用 get_context 后，已批准的内容可能进入对话并发往模型。',
-      '仅为本次启动添加工具，不修改配置。关闭终端或停止拉取可断开连接。'
+      '仅为本次启动添加工具，不修改配置。连接建立后，隐藏侧栏仍可拉取和回执。关闭终端或选择「停止拉取」可断开连接。'
     ].join('\n')
   }, action);
   if (choice !== action || signal.aborted || !await current() || signal.aborted) return false;

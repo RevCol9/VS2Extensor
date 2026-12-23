@@ -59,12 +59,18 @@ type ResolvedTarget =
   | { ok: true; active: ActiveProjectBinding; roots: WorkspaceRootOption[] }
   | { ok: false; context: CollabProjectContext; error: CollabError };
 
+interface PullChannel {
+  controller: AbortController;
+  bindingId: string;
+  connected: boolean;
+}
+
 export class CollaborationHostController {
   private readonly resolveRealPath: (path: string) => Promise<string>;
   private readonly clipboard: ClipboardRequests;
   private readonly previews: PreviewStore;
   private readonly pairing = new Pairing();
-  private readonly channels = new Map<string, AbortController>();
+  private readonly channels = new Map<string, PullChannel>();
   private readonly restorePreviews: RestorePreviewStore;
   private activeViewId: string | undefined;
   private selectedRootId: string | undefined;
@@ -82,16 +88,30 @@ export class CollaborationHostController {
     this.selectedRootId = deps.getPersistedRootId?.();
   }
 
-  private stopPull(sessionId?: string) {
+  private stopPull(sessionId: string) {
+    const channel = this.channels.get(sessionId);
+    this.channels.delete(sessionId);
+    channel?.controller.abort();
+  }
+
+  // A write can revoke a binding even when its Webview is gone by the time it completes.
+  private async closeRevokedPulls(active: ActiveProjectBinding, sessionId?: string) {
     for (const [id, channel] of this.channels) {
-      if (sessionId !== undefined && id !== sessionId) continue;
-      channel.abort();
-      this.channels.delete(id);
+      if (this.activeProject !== active) return;
+      if (sessionId !== undefined && sessionId !== id) continue;
+      const binding = await active.connection.query('getBinding', { sessionId: id }) as
+        WorkerQueryResult<{ id: string } | undefined>;
+      if ((!binding.ok || binding.data?.id !== channel.bindingId) && this.channels.get(id) === channel) {
+        this.stopPull(id);
+      }
     }
   }
 
-  private clearViewRequests(): void {
-    this.stopPull();
+  private clearViewRequests(reason: 'rotate' | 'reset' = 'reset'): void {
+    // A discarded Webview loses pending approvals. Established terminals survive page rotation.
+    for (const [id, channel] of this.channels) {
+      if (reason === 'reset' || !channel.connected) this.stopPull(id);
+    }
     this.pairing.clear();
     this.previews.clear();
     this.restorePreviews.clear();
@@ -100,7 +120,7 @@ export class CollaborationHostController {
 
   bindView(viewId: string): CollabProjectContext {
     this.activeViewId = viewId;
-    this.clearViewRequests();
+    this.clearViewRequests('rotate');
     return this.describeContextSync();
   }
 
@@ -224,10 +244,10 @@ export class CollaborationHostController {
       return failureResponse(request.requestId, request.viewId, 0, resolved.error);
     }
 
-    const stillCurrent = async () => {
-      if (!this.isStillCurrent(request.viewId, versionAtStart)) return false;
+    const sameProject = async () => {
+      if (this.bindingVersion !== versionAtStart || this.activeProject !== resolved.active) return false;
       const current = await this.ensureProject(versionAtStart);
-      return current.ok && current.active === resolved.active && this.isStillCurrent(request.viewId, versionAtStart);
+      return current.ok && current.active === resolved.active && this.bindingVersion === versionAtStart;
     };
     if (request.type === 'collab.openPull' || request.type === 'collab.stopPull') {
       const { requestId, viewId, payload: { sessionId }, expectedStateRevision } = request;
@@ -243,43 +263,61 @@ export class CollaborationHostController {
       const result = await resolved.active.connection.query('getBinding', { sessionId }) as
         WorkerQueryResult<(NativeSource & { id: string }) | undefined>;
       if (!result.ok || !result.data || result.stateRevision !== expectedStateRevision ||
-          !this.isStillCurrent(viewId, versionAtStart)) return unavailable();
+          !this.isStillCurrent(viewId, versionAtStart) || this.activeProject !== resolved.active) return unavailable();
       this.stopPull(sessionId);
       const controller = new AbortController();
-      this.channels.set(sessionId, controller);
+      const channel = { controller, bindingId: result.data.id, connected: false };
+      this.channels.set(sessionId, channel);
+      const ownsChannel = () => this.channels.get(sessionId) === channel;
+      const current = async () => ownsChannel() && await sameProject() && ownsChannel();
       const closed = () => {
-        if (this.channels.get(sessionId) === controller) this.channels.delete(sessionId);
+        if (ownsChannel()) this.channels.delete(sessionId);
       };
-      const connected = await open(resolved.active, result.data, controller.signal, stillCurrent, closed).catch(() => false);
-      if (!connected || this.channels.get(sessionId) !== controller) {
-        if (this.channels.get(sessionId) === controller) this.stopPull(sessionId);
+      const connected = await open(resolved.active, result.data, controller.signal, current, closed).catch(() => false);
+      if (!connected || !ownsChannel()) {
+        if (ownsChannel()) this.stopPull(sessionId);
         return unavailable();
       }
+      channel.connected = true;
       return successResponse(requestId, viewId, expectedStateRevision, null);
     }
 
     // User approvals cannot be transparently retried after a Worker reconnect.
     if (request.type === 'collab.pairSession' || request.type === 'collab.unpairSession') {
+      const stillCurrent = async () => this.isStillCurrent(request.viewId, versionAtStart) &&
+        await sameProject() && this.isStillCurrent(request.viewId, versionAtStart);
       const response = await this.pairing.change(request, resolved.active,
         this.deps.getWorkspaceState().environmentId, this.deps.approvePairing, stillCurrent);
+      if (response.ok) {
+        await this.closeRevokedPulls(resolved.active, request.payload.sessionId);
+      } else if (response.error.outcome === 'unknown' && this.activeProject === resolved.active) {
+        this.stopPull(request.payload.sessionId);
+      }
       if (!this.isStillCurrent(request.viewId, versionAtStart)) {
         return failureResponse(request.requestId, request.viewId, 0, { code: 'INVALID_VIEW', message: '项目已切换。' });
       }
       if (response.ok || response.error.outcome === 'unknown') {
-        this.stopPull(request.payload.sessionId);
         this.previews.clear();
         this.restorePreviews.clear();
       }
       return response;
     }
 
-    let response = await dispatchCollabCommand(request, {
-      active: resolved.active,
-      roots: resolved.roots,
-      previews: this.previews,
-      restorePreviews: this.restorePreviews,
-      clipboard: this.clipboard
-    });
+    const dispatch = async (target: Extract<ResolvedTarget, { ok: true }>) => {
+      const response = await dispatchCollabCommand(request, {
+        active: target.active,
+        roots: target.roots,
+        previews: this.previews,
+        restorePreviews: this.restorePreviews,
+        clipboard: this.clipboard
+      });
+      if (response.ok && (request.type === 'collab.leave' || request.type === 'collab.switchGroup' ||
+          request.type === 'collab.deleteSession' || request.type === 'collab.deleteGroup')) {
+        await this.closeRevokedPulls(target.active);
+      }
+      return response;
+    };
+    let response = await dispatch(resolved);
     if (!this.isStillCurrent(request.viewId, versionAtStart)) {
       return failureResponse(request.requestId, request.viewId, 0, {
         code: 'INVALID_VIEW',
@@ -307,13 +345,7 @@ export class CollaborationHostController {
           }
           return failureResponse(request.requestId, request.viewId, 0, reconnected.error);
         }
-        response = await dispatchCollabCommand(request, {
-          active: reconnected.active,
-          roots: reconnected.roots,
-          previews: this.previews,
-          restorePreviews: this.restorePreviews,
-          clipboard: this.clipboard
-        });
+        response = await dispatch(reconnected);
         if (!this.isStillCurrent(request.viewId, versionAtStart)) {
           return failureResponse(request.requestId, request.viewId, 0, {
             code: 'INVALID_VIEW',
@@ -333,14 +365,6 @@ export class CollaborationHostController {
         return failureResponse(request.requestId, request.viewId, 0, { code: 'INVALID_VIEW', message: '项目已切换。' });
       }
       response.data.pullAvailable = available === true;
-    }
-    if (response.ok && (request.type === 'collab.leave' || request.type === 'collab.switchGroup' ||
-        request.type === 'collab.deleteSession' || request.type === 'collab.deleteGroup')) {
-      // Membership removal revokes its binding transactionally, close its live transport as well.
-      for (const [id, channel] of this.channels) {
-        const binding = await resolved.active.connection.query('getBinding', { sessionId: id });
-        if ((!binding.ok || !binding.data) && this.channels.get(id) === channel) this.stopPull(id);
-      }
     }
     return response;
   }
