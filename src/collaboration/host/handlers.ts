@@ -433,6 +433,7 @@ export async function dispatchCollabCommand(
     }
 
     case 'collab.handoffPreview':
+    case 'collab.reviewHandoff':
       return restorePreviews.createHandoffPreview(request, active);
 
     case 'collab.executeHandoff':

@@ -172,8 +172,8 @@ function handleQuery(
       if (!matches(payload, { sessionId: string })) break;
       return current.getSessionContextState(payload.sessionId);
     case 'getRestoreBundle':
-      if (!matches(payload, { sessionId: string })) break;
-      return current.getRestoreBundle(payload.sessionId);
+      if (!matches(payload, { sessionId: string, targetSessionId: optional(string) })) break;
+      return current.getRestoreBundle(payload.sessionId, payload.targetSessionId);
     default:
       return invalid('Unsupported query operation.');
   }

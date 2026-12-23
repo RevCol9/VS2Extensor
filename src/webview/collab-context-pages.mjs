@@ -494,7 +494,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       for (const item of [
         { key: 'includeRole', label: '职责说明' },
         { key: 'includeBlockers', label: '未关闭阻塞' },
-        { key: 'includeAgreements', label: '已知有效约定' },
+        { key: 'includeAgreements', label: '同组共享约定' },
         { key: 'includeWorkNote', label: '源私有工作笔记（默认关）' }
       ]) {
         const lbl = element('label', 'check-item');
@@ -509,7 +509,8 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         lbl.append(box, element('span', undefined, item.label));
         grid.append(lbl);
       }
-      optField.append(grid);
+      optField.append(grid, element('div', 'field-hint',
+        '仅包含双方均订阅且已知的有效约定。目标尚未接收的约定需逐项核对。独立会话不带出组内约定。'));
       body.append(optField);
 
       function invalidateHandoff() {
@@ -523,22 +524,15 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       const genBtn = element('button', 'primary-button full', '生成受限接续预览');
       genBtn.id = 'btn-gen-handoff';
       genBtn.type = 'button';
-      genBtn.addEventListener('click', async () => {
+      async function requestPreview(type, payload, options) {
         const request = {};
         page.loadingRequest = request;
+        page.preview = null;
+        collabMain.querySelector('#handoff-preview')?.remove();
         genBtn.disabled = true;
-        const res = await sendCollab('collab.handoffPreview', {
-          sourceSessionId: src.id,
-          targetMode: page.targetMode,
-          ...(page.targetMode === 'existing' && page.targetSessionId ? { targetSessionId: page.targetSessionId } : {}),
-          targetAgent: page.targetAgent || AGENTS[0],
-          ...(page.targetMode === 'new' ? { targetName: page.targetName, targetRole: page.targetRole } : {}),
-          includeRole: page.includeRole,
-          includeBlockers: page.includeBlockers,
-          includeAgreements: page.includeAgreements,
-          includeWorkNote: page.includeWorkNote
-        });
+        const res = await sendCollab(type, payload, options);
         if (state.stack.at(-1)?.page !== page || page.loadingRequest !== request) return;
+        page.loadingRequest = null;
         genBtn.disabled = false;
         if (!res.ok) {
           setNotice('error', '生成接续预览失败', res.error?.message || '');
@@ -547,7 +541,18 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         state.stateRevision = res.stateRevision;
         page.preview = res.data;
         renderWorkspace();
-      });
+      }
+      genBtn.addEventListener('click', () => requestPreview('collab.handoffPreview', {
+        sourceSessionId: src.id,
+        targetMode: page.targetMode,
+        ...(page.targetMode === 'existing' && page.targetSessionId ? { targetSessionId: page.targetSessionId } : {}),
+        targetAgent: page.targetAgent || AGENTS[0],
+        ...(page.targetMode === 'new' ? { targetName: page.targetName, targetRole: page.targetRole } : {}),
+        includeRole: page.includeRole,
+        includeBlockers: page.includeBlockers,
+        includeAgreements: page.includeAgreements,
+        includeWorkNote: page.includeWorkNote
+      }));
       body.append(genBtn, element('div', 'field-hint', '预览不会自动启动外部工具，取消后原会话与审批状态保持不变。'));
       card.append(body);
       collabMain.append(card);
@@ -565,9 +570,52 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         const execBtn = element('button', 'primary-button', page.targetMode === 'new' ? '创建独立目标并复制' : '确认接续并复制');
         execBtn.id = 'btn-exec-handoff';
         execBtn.type = 'button';
+        const selected = pv.selectedSeqs ??= new Set();
+        if (pv.reviewableRevisions?.length) {
+          const choices = element('div', 'field');
+          choices.append(
+            element('div', 'field-label', '目标尚未接收的约定'),
+            element('div', 'field-hint', '请对照共享记忆逐项核对。每次最多选 100 条，仅用于本次接续，不记为已接收，也不会授予读取许可。')
+          );
+          const review = element('button', 'secondary-button', '确认所选并更新预览');
+          review.id = 'btn-review-handoff';
+          review.type = 'button';
+          function updateButtons() {
+            review.disabled = selected.size === 0 || selected.size > 100;
+            execBtn.disabled = selected.size !== 0 || pv.status !== 'ready';
+          }
+          for (const item of pv.reviewableRevisions) {
+            const label = element('label', 'check-item');
+            const check = element('input');
+            check.type = 'checkbox';
+            check.id = 'handoff-review-' + item.seq;
+            check.checked = selected.has(item.seq);
+            check.addEventListener('change', () => {
+              if (check.checked) selected.add(item.seq);
+              else selected.delete(item.seq);
+              updateButtons();
+            });
+            label.append(check, element('span', undefined, 'v' + item.seq + ' · ' + topicLabel(item.topic) +
+              (item.risk === 'critical' ? ' · 关键约定' : ' · 普通约定')));
+            choices.append(label);
+          }
+          review.addEventListener('click', () => {
+            if (review.disabled || page.preview !== pv || state.stack.at(-1)?.page !== page) return;
+            return requestPreview('collab.reviewHandoff', {
+              previewId: pv.previewId, seqs: Array.from(selected)
+            }, { expectedStateRevision: pv.stateRevision });
+          });
+          updateButtons();
+          choices.append(review);
+          pBody.append(choices);
+        }
+        if (pv.status !== 'ready') {
+          execBtn.disabled = true;
+          pBody.append(element('div', 'banner warn', '接续内容超出预算，请减少移交内容后重新生成预览。'));
+        }
         pv.execReqId ??= nextRequestId('hnd');
         execBtn.addEventListener('click', async () => {
-          if (page.preview !== pv || state.stack.at(-1)?.page !== page) return;
+          if (execBtn.disabled || selected.size || page.preview !== pv || state.stack.at(-1)?.page !== page) return;
           execBtn.disabled = true;
           const res = await sendCollab('collab.executeHandoff', {
             previewId: pv.previewId

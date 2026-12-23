@@ -339,8 +339,8 @@ export class CollaborationStore {
     return contextStore.getSessionContextState(this.ctx, sessionId);
   }
 
-  getRestoreBundle(sessionId: string): StorageResult<RestoreBundle> {
-    return contextStore.getRestoreBundle(this.ctx, sessionId);
+  getRestoreBundle(sessionId: string, targetSessionId?: string): StorageResult<RestoreBundle> {
+    return contextStore.getRestoreBundle(this.ctx, sessionId, targetSessionId);
   }
 
   recordCompactionEvent(input: contextStore.RecordCompactionEventInput): StorageResult<string> {

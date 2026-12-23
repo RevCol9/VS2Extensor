@@ -140,6 +140,7 @@ export interface CollabRestorePreviewData {
 }
 
 export interface CollabHandoffPreviewData {
+  reviewableRevisions: { seq: number; topic: string; risk: 'normal' | 'critical' }[];
   previewId: string;
   sourceSessionId: string;
   sourceSessionName: string;
@@ -304,7 +305,6 @@ export type CollabRequest =
       budgetTokens?: number;
       maxUtf8Bytes?: number;
       taskRequiredSeqs?: number[];
-      allowedNewSeqs?: number[];
     };
   })
   | (CollabEnvelopeBase & {
@@ -336,6 +336,11 @@ export type CollabRequest =
       includeWorkNote?: boolean;
       budgetTokens?: number;
     };
+  })
+  | (CollabEnvelopeBase & {
+    type: 'collab.reviewHandoff';
+    expectedStateRevision: number;
+    payload: { previewId: string; seqs: number[] };
   })
   | (CollabEnvelopeBase & {
     type: 'collab.executeHandoff';

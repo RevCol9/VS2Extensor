@@ -428,12 +428,11 @@ function decodePayload(
         ? undefined
         : (Array.isArray(payload.taskRequiredSeqs) && payload.taskRequiredSeqs.every(v => typeof v === 'number')
           ? normalizeSequences(payload.taskRequiredSeqs) : null);
-      const allowedNew = payload.allowedNewSeqs === undefined
-        ? undefined
-        : (Array.isArray(payload.allowedNewSeqs) && payload.allowedNewSeqs.every(v => typeof v === 'number')
-          ? normalizeSequences(payload.allowedNewSeqs) : null);
+      // Legacy clients may send a selection, but it never grants restore access.
+      const validLegacySelection = payload.allowedNewSeqs === undefined ||
+        (Array.isArray(payload.allowedNewSeqs) && normalizeSequences(payload.allowedNewSeqs));
       if (!hasOnlyKeys(payload, ['sessionId', 'budgetTokens', 'maxUtf8Bytes', 'taskRequiredSeqs', 'allowedNewSeqs']) ||
-        !isOpaqueId(payload.sessionId) || !validBudget || !validBytes || taskReq === null || allowedNew === null) {
+        !isOpaqueId(payload.sessionId) || !validBudget || !validBytes || taskReq === null || !validLegacySelection) {
         return invalid(requestId, viewId, 'Invalid restore preview request.');
       }
       return {
@@ -445,11 +444,20 @@ function decodePayload(
             sessionId: payload.sessionId,
             ...(budgetTokens === undefined ? {} : { budgetTokens: budgetTokens as number }),
             ...(maxUtf8Bytes === undefined ? {} : { maxUtf8Bytes: maxUtf8Bytes as number }),
-            ...(taskReq === undefined ? {} : { taskRequiredSeqs: taskReq }),
-            ...(allowedNew === undefined ? {} : { allowedNewSeqs: allowedNew })
+            ...(taskReq === undefined ? {} : { taskRequiredSeqs: taskReq })
           }
         }
       };
+    }
+
+    case 'collab.reviewHandoff': {
+      const seqs = Array.isArray(payload.seqs) && normalizeSequences(payload.seqs);
+      if (!hasOnlyKeys(payload, ['previewId', 'seqs']) || !isOpaqueId(payload.previewId) ||
+          envelope.expectedStateRevision === undefined || !seqs) {
+        return invalid(requestId, viewId, 'Invalid handoff review.');
+      }
+      return { ok: true, request: { ...envelope, type, expectedStateRevision: envelope.expectedStateRevision,
+        payload: { previewId: payload.previewId, seqs } } };
     }
 
     case 'collab.copyRestore':

@@ -526,6 +526,61 @@ function restorePage(scenario) {
   return { state, contextState, clicks, seen };
 }
 
+test('F02 handoff review starts unchecked, binds to the preview and ignores late responses after a target switch', async () => {
+  const controls = new Map();
+  function element() {
+    return {
+      id: '', append() {}, setAttribute() {}, querySelector() {},
+      addEventListener(/** @type {string} */ event, /** @type {Function} */ callback) {
+        if (this.id) controls.set(this.id, { node: this, invoke: callback });
+      }
+    };
+  }
+  const preview = {
+    previewId: 'old', stateRevision: 7, digest: 'd'.repeat(64), status: 'ready',
+    reviewableRevisions: [{ seq: 1, topic: 'api', risk: 'critical' }, { seq: 2, topic: 'api', risk: 'normal' }]
+  };
+  const page = { sourceSession: { id: 'A' }, targetMode: 'existing', targetSessionId: 'B', preview };
+  const state = { stack: [{ page }], stateRevision: 9, independentSessions: [],
+    activeGroup: { members: [{ sessionId: 'B' }, { sessionId: 'C' }] } };
+  /** @type {any[]} */
+  const requests = [];
+  const render = new Script(COLLAB_CONTEXT_PAGES_SCRIPT + '\nrenderHandoffToolPage').runInNewContext({
+    state, element, section: element, pageHeader: element, collabMain: element(),
+    shortId: String, topicLabel: String, nextRequestId: () => 'exec',
+    renderWorkspace() { controls.clear(); render(page); },
+    sendCollab(/** @type {string} */ type, /** @type {object} */ payload, /** @type {object} */ options) {
+      return new Promise(resolve => requests.push({ type, payload, options, resolve }));
+    }
+  });
+  render(page);
+  const review = controls.get('btn-review-handoff');
+  const first = controls.get('handoff-review-1');
+  assert.equal(review.node.disabled, true);
+  assert.equal(first.node.checked, false);
+  assert.equal(controls.get('handoff-review-2').node.checked, false);
+  first.node.checked = true;
+  first.invoke();
+  assert.equal(review.node.disabled, false);
+  const copy = controls.get('btn-exec-handoff');
+  assert.equal(copy.node.disabled, true);
+  await copy.invoke();
+  const pending = review.invoke();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].type, 'collab.reviewHandoff');
+  assert.equal(requests[0].options.expectedStateRevision, 7);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0].payload)), { previewId: 'old', seqs: [1] });
+  const target = controls.get('select-handoff-existing');
+  target.node.value = 'C';
+  target.invoke();
+  requests[0].resolve({ ok: true, stateRevision: 7, data: { ...preview, previewId: 'checked' } });
+  await pending;
+  assert.equal(page.preview, null);
+  assert.equal(controls.has('btn-exec-handoff'), false);
+  await review.invoke();
+  assert.equal(requests.length, 1);
+});
+
 test('replacement warning offers a fresh preview without approving the update or confirming restore', async () => {
   const { clicks, seen, state } = restorePage('replacement');
   await clicks.get('btn-refresh-restore')?.();

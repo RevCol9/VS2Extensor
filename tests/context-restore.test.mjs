@@ -195,6 +195,137 @@ function restoreHost() {
   };
 }
 
+/** @param {import('node:test').TestContext} t */
+async function handoffPair(t) {
+  const host = restoreHost();
+  t.after(() => host.dispose());
+  /** @param {string} type @param {Record<string,unknown>} payload @param {number} [revision] */
+  async function run(type, payload, revision) {
+    const result = await host.send('collab.' + type, payload, revision);
+    assert.ok(result?.ok, JSON.stringify(result));
+    return /** @type {any} */ (result.data);
+  }
+  const { groupId } = await run('createGroup', { name: 'SOURCE_TEAM' });
+  const create = async (/** @type {string} */ name) =>
+    (await run('createSession', { name, role: 'dev', agent: 'Codex', mode: 'confirm' })).sessionId;
+  const sourceSessionId = await create('A');
+  const targetSessionId = await create('B');
+  const { membershipId: sourceMemberId } = await run('join', { groupId, sessionId: sourceSessionId, topics: ['api'] });
+  const { membershipId } = await run('join', { groupId, sessionId: targetSessionId, topics: ['api'] });
+  for (const [i, risk] of ['critical', 'critical', 'normal'].entries()) {
+    await run('publish', { groupId, sourceMemberId, subject: 'rule.' + i, topic: 'api', risk,
+      title: 'TITLE_' + i, body: 'BODY_' + i });
+  }
+  const preview = (options = {}) => run('handoffPreview', {
+    sourceSessionId, targetMode: 'existing', targetSessionId, targetAgent: 'Codex', ...options
+  });
+  return { host, run, preview, create, groupId, membershipId, targetSessionId, sourceMemberId, sourceSessionId };
+}
+
+test('F02 subscription and raw restore sequence lists do not approve or acknowledge updates', async t => {
+  const { host, run, preview, targetSessionId } = await handoffPair(t);
+  for (const mode of ['confirm', 'auto']) {
+    await run('saveProfile', { sessionId: targetSessionId, mode });
+    const pv = await preview();
+    assert.deepEqual(pv.includedSeqs, []);
+    assert.doesNotMatch(JSON.stringify(pv), /TITLE_|BODY_/);
+    assert.deepEqual(pv.reviewableRevisions.map((/** @type {any} */ r) => r.seq), [1, 2, 3]);
+    await run('executeHandoff', { previewId: pv.previewId });
+    assert.equal(host.clipboard, pv.text);
+    const restore = await run('restorePreview', { sessionId: targetSessionId, allowedNewSeqs: [1, 3] });
+    assert.deepEqual(restore.includedSeqs, []);
+    assert.doesNotMatch(JSON.stringify(restore), /TITLE_|BODY_/);
+    await run('copyRestore', { previewId: restore.previewId });
+    assert.equal(host.clipboard, restore.text);
+  }
+});
+
+test('F02 receipt and one-off review are distinct and only the selected new revision can be copied', async t => {
+  const { host, run, preview, groupId, membershipId, targetSessionId } = await handoffPair(t);
+  await run('confirmReceipt', { groupId, membershipId, seqs: [1] });
+  const pv = await preview();
+  assert.deepEqual(pv.includedSeqs, [1]);
+  assert.match(pv.text, /BODY_0/);
+  const selection = { previewId: pv.previewId, seqs: [2] };
+  for (const payload of [{ ...selection, seqs: [1] }, { ...selection, seqs: [2, 99] },
+    { ...selection, targetSessionId: 'other' }, { ...selection, seqs: [2, 2] }]) {
+    assert.equal((await host.send('collab.reviewHandoff', payload, pv.stateRevision))?.ok, false);
+  }
+  const checked = await run('reviewHandoff', selection, pv.stateRevision);
+  assert.notEqual(checked.digest, pv.digest);
+  assert.deepEqual(checked.includedSeqs, [1, 2]);
+  assert.match(checked.text, /BODY_1/);
+  assert.doesNotMatch(JSON.stringify(checked), /TITLE_2|BODY_2/);
+  assert.equal(host.clipboard, '');
+  assert.equal((await host.send('collab.executeHandoff', { previewId: pv.previewId }))?.ok, false);
+  await run('executeHandoff', { previewId: checked.previewId });
+  assert.equal(host.clipboard, checked.text);
+  assert.deepEqual((await preview()).includedSeqs, [1]);
+  assert.deepEqual((await run('restorePreview', { sessionId: targetSessionId })).includedSeqs, [1]);
+});
+
+test('F02 target authorship does not bypass source knowledge or current subscription', async t => {
+  const { run, preview, groupId, membershipId, sourceMemberId, sourceSessionId } = await handoffPair(t);
+  await run('publish', { groupId, sourceMemberId: membershipId, subject: 'from.target', topic: 'api',
+    risk: 'critical', title: 'TARGET_TITLE', body: 'TARGET_BODY' });
+  const unknown = await preview();
+  assert.doesNotMatch(JSON.stringify(unknown), /TARGET_TITLE|TARGET_BODY|from\.target/);
+  assert.equal((await run('getSession', { sessionId: sourceSessionId })).inbox.counts.received, 0);
+  await run('confirmReceipt', { groupId, membershipId: sourceMemberId, seqs: [4] });
+  const known = await preview();
+  assert.deepEqual(known.includedSeqs, [4]);
+  assert.match(known.text, /TARGET_BODY/);
+  await run('saveProfile', { sessionId: sourceSessionId, groupId, membershipId: sourceMemberId, topics: [] });
+  const unsubscribed = await preview();
+  assert.deepEqual(unsubscribed.includedSeqs, []);
+  assert.deepEqual(unsubscribed.reviewableRevisions, []);
+  assert.doesNotMatch(JSON.stringify(unsubscribed), /TARGET_TITLE|TARGET_BODY|from\.target/);
+});
+
+test('F02 an external state change invalidates both pending review and reviewed copy', async t => {
+  const { host, run, preview, targetSessionId } = await handoffPair(t);
+  const first = await preview();
+  const pending = await preview();
+  const checked = await run('reviewHandoff', { previewId: first.previewId, seqs: [1] }, first.stateRevision);
+  await host.compact(targetSessionId, 'other-writer');
+  const late = await host.send('collab.reviewHandoff', { previewId: pending.previewId, seqs: [2] }, pending.stateRevision);
+  assert.ok(late && !late.ok && late.error.code === 'PREVIEW_STALE');
+  const copy = await host.send('collab.executeHandoff', { previewId: checked.previewId });
+  assert.ok(copy && !copy.ok && copy.error.code === 'PREVIEW_STALE');
+  assert.equal(host.clipboard, '');
+});
+
+test('F02 stale or disabled review cannot include paused, unsubscribed, independent or cross-group updates', async t => {
+  const { host, run, preview, create, groupId, membershipId, targetSessionId } = await handoffPair(t);
+  const first = await preview();
+  const selection = { previewId: first.previewId, seqs: [1] };
+  for (const version of [undefined, first.stateRevision + 1]) {
+    assert.equal((await host.send('collab.reviewHandoff', selection, version))?.ok, false);
+  }
+  await run('confirmReceipt', { groupId, membershipId, seqs: [1] });
+  assert.equal((await host.send('collab.reviewHandoff', selection, first.stateRevision))?.ok, false);
+  const excluded = [await preview({ includeAgreements: false }), await preview({ targetMode: 'new', targetSessionId: undefined })];
+  const other = await create('other');
+  excluded.push(await preview({ targetSessionId: other }));
+  const otherGroup = await run('createGroup', { name: 'Other' });
+  await run('join', { groupId: otherGroup.groupId, sessionId: other, topics: ['api'] });
+  excluded.push(await preview({ targetSessionId: other }));
+  await run('saveProfile', { sessionId: targetSessionId, mode: 'paused' });
+  excluded.push(await preview());
+  await run('saveProfile', { sessionId: targetSessionId, mode: 'auto', groupId, membershipId, topics: [] });
+  excluded.push(await preview());
+  for (const pv of excluded) {
+    assert.deepEqual(pv.includedSeqs, []);
+    assert.deepEqual(pv.reviewableRevisions, []);
+    assert.doesNotMatch(JSON.stringify(pv), /TITLE_|BODY_|rule\./);
+    if (pv.targetSessionId !== targetSessionId) assert.doesNotMatch(pv.text, /SOURCE_TEAM/);
+  }
+  const latest = excluded.at(-1);
+  assert.equal((await host.send('collab.reviewHandoff', { previewId: latest.previewId, seqs: [2] }, latest.stateRevision))?.ok, false);
+  await run('executeHandoff', { previewId: latest.previewId });
+  assert.equal(host.clipboard, latest.text);
+});
+
 test('restore and copy distinguish a missing normal replacement from withdrawal across subscription changes', async t => {
   const host = restoreHost();
   t.after(() => host.dispose());

@@ -241,4 +241,8 @@ export interface RestoreBundle {
   detail: SessionDetail;
   contextState: SessionContextState;
   revisions: RestoreBundleRevision[];
+  handoffTarget?: Pick<SessionRecord, 'id' | 'agent' | 'name' | 'role' | 'mode'> & {
+    membership?: ActiveMembershipDetail;
+    receivedSeqs: number[];
+  };
 }

@@ -1,6 +1,6 @@
 import { buildContextPlan, type ContextPlanInput } from '../context';
 import type { AccessPermissions } from '../domain/types';
-import type { RestoreBundle, SessionDetail } from '../storage/types';
+import type { RestoreBundle } from '../storage/types';
 import type { WorkerQueryResult } from '../storage/worker-protocol';
 import { failureResponse, firstRef, isWorkerTransportFailure, mapFailure, sanitizeStorageError, successResponse } from './errors';
 import type { PreviewContext } from './previews';
@@ -34,11 +34,15 @@ interface StoredRestorePreview {
   budgetTokens?: number;
   maxUtf8Bytes?: number;
   taskRequiredSeqs?: number[];
-  allowedNewSeqs?: number[];
   expiresAtMs: number;
 }
 
+type HandoffPayload = Extract<CollabRequest, { type: 'collab.handoffPreview' }>['payload'];
+
 interface StoredHandoffPreview {
+  targetMembershipId?: string;
+  reviewableSeqs: number[];
+  confirmedSeqs: number[];
   creationRequestId?: string;
   previewId: string;
   viewId: string;
@@ -69,11 +73,9 @@ function buildRestorePlanInput(
     budgetTokens?: number;
     maxUtf8Bytes?: number;
     taskRequiredSeqs?: readonly number[];
-    allowedNewSeqs?: readonly number[];
   }
 ): ContextPlanInput {
   const { session, membership } = bundle.detail;
-  const approvedNewSet = new Set(options.allowedNewSeqs ?? []);
   return {
     purpose: 'restore',
     ...(bundle.contextState.missingCheckpoint ? { fallbackSavedAtMs: bundle.contextState.lastSavedAtMs ?? null } : {}),
@@ -111,10 +113,9 @@ function buildRestorePlanInput(
       subscribed: rev.subscribed,
       wasReceived: rev.wasReceived,
       isAuthor: rev.isAuthor,
-      approval: rev.wasReceived || rev.isAuthor || approvedNewSet.has(rev.seq) ? 'approved' : 'pending'
+      approval: rev.wasReceived || rev.isAuthor ? 'approved' : 'pending'
     })),
     ...(options.taskRequiredSeqs ? { taskRequiredSeqs: options.taskRequiredSeqs } : {}),
-    ...(options.allowedNewSeqs ? { allowedNewSeqs: options.allowedNewSeqs } : {}),
     openBlockers: bundle.contextState.openBlockers,
     includeWorkNote: true,
     hasPullChannel: false,
@@ -129,90 +130,60 @@ function buildHandoffPlanInput(
   projectId: string,
   sourceBundle: RestoreBundle,
   stateRevision: number,
-  target: {
-    sessionId: string;
-    name: string;
-    role: string;
-    agent: string;
-    groupId?: string;
-    groupName?: string;
-    membershipId?: string;
-    mode: 'confirm' | 'auto' | 'paused';
-    topics?: readonly string[];
-  },
-  options: {
-    includeRole: boolean;
-    includeBlockers: boolean;
-    includeAgreements: boolean;
-    includeWorkNote: boolean;
-    budgetTokens?: number;
-  }
+  options: Pick<StoredHandoffPreview, 'targetName' | 'targetAgent' | 'targetRole' | 'includeRole' |
+    'includeBlockers' | 'includeAgreements' | 'includeWorkNote' | 'budgetTokens' | 'confirmedSeqs'>
 ): ContextPlanInput {
-  const sourceSession = sourceBundle.detail.session;
-  const sourceMembership = sourceBundle.detail.membership;
-  const sameGroup = Boolean(
-    sourceMembership && target.groupId && sourceMembership.groupId === target.groupId
-  );
-  const targetTopicSet = target.topics ? new Set(target.topics) : undefined;
-  const handoffRevisions = options.includeAgreements
-    ? sourceBundle.revisions
-      .filter(rev => rev.wasReceived || rev.isAuthor)
-      .map(rev => {
-        // When handing off to an existing member in another group, do not leak source group agreements.
-        const targetPermitted = !target.groupId
-          ? true
-          : (sameGroup && (!targetTopicSet || targetTopicSet.has(rev.topic)));
-        return {
-          seq: rev.seq,
-          subject: rev.subject,
-          ...(rev.hasCurrentRevision ? { hasCurrentRevision: true } : {}),
-          topic: rev.topic,
-          title: rev.title,
-          body: rev.body,
-          risk: rev.risk,
-          status: rev.status,
-          ...(rev.baseSeq !== undefined ? { baseSeq: rev.baseSeq } : {}),
-          ...(rev.authorMembershipId ? { authorMembershipId: rev.authorMembershipId } : {}),
-          ...(rev.authorName ? { authorName: rev.authorName } : {}),
-          subscribed: targetPermitted,
-          wasReceived: targetPermitted,
-          isAuthor: false,
-          approval: targetPermitted ? 'approved' as const : 'pending' as const
-        };
-      })
-    : [];
-
-  const targetGroupHeader = target.groupId
-    ? { groupId: target.groupId, ...(target.groupName ? { groupName: target.groupName } : {}) }
-    : (sourceMembership ? { groupId: sourceMembership.groupId, groupName: sourceMembership.groupName } : {});
+  const { session: sourceSession, membership: sourceMembership } = sourceBundle.detail;
+  const target = sourceBundle.handoffTarget;
+  const membership = target?.membership;
+  const sameGroup = !!membership && membership.groupId === sourceMembership?.groupId;
+  const received = new Set(target?.receivedSeqs);
+  const confirmed = new Set(options.confirmedSeqs);
+  const handoffRevisions: ContextPlanInput['revisions'] =
+    options.includeAgreements && sameGroup && target?.mode !== 'paused'
+      ? sourceBundle.revisions
+        .filter(rev => (rev.wasReceived || rev.isAuthor) && rev.subscribed && membership.topics.includes(rev.topic))
+        .map(rev => {
+          const wasReceived = received.has(rev.seq);
+          const isAuthor = rev.authorMembershipId === membership.membershipId;
+          return {
+            ...rev, subscribed: true, wasReceived, isAuthor,
+            approval: wasReceived || isAuthor || confirmed.has(rev.seq) ? 'approved' : 'pending'
+          };
+        })
+      : [];
+  const sessionId = target?.id ?? 'new-session-pending';
+  const agent = target?.agent ?? options.targetAgent;
+  const role = target?.role ?? options.targetRole;
 
   return {
     purpose: 'handoff',
     target: {
       projectId,
-      ...targetGroupHeader,
-      ...(target.membershipId ? { membershipId: target.membershipId } : {}),
-      sessionId: target.sessionId,
-      sessionName: target.name,
-      role: options.includeRole ? target.role : `${target.role}（未附带源职责说明）`,
-      agent: target.agent,
+      ...(membership ? { groupId: membership.groupId, groupName: membership.groupName,
+        membershipId: membership.membershipId } : {}),
+      sessionId,
+      sessionName: target?.name ?? options.targetName,
+      role: options.includeRole ? role : role + '（未附带源职责说明）',
+      agent,
       // M05-07.1: Never leak other sessions' private rules as shared handoff rules.
       rules: options.includeRole && sourceSession.rules.trim()
         ? `源会话（${sourceSession.name}）移交职责说明：${sourceSession.role}`
         : '',
       workNote: sourceSession.workNote,
-      mode: target.mode,
+      mode: target?.mode ?? 'confirm',
       trusted: true,
       projectMatches: true,
-      groupMatches: true,
+      groupMatches: sameGroup,
       bindingMatches: true,
-      membershipActive: true,
+      membershipActive: !!membership,
       permissions: MANUAL_PERMISSIONS,
       contextEpoch: 0,
       stateRevision,
-      policyVersion: `handoff:${sourceSession.id}->${target.agent}:${target.sessionId}`
+      policyVersion: `handoff:${sourceSession.id}->${agent}:${sessionId}`
     },
     revisions: handoffRevisions,
+    allowedNewSeqs: options.confirmedSeqs,
     openBlockers: options.includeBlockers ? sourceBundle.contextState.openBlockers : [],
     // M05-07.1: Private workNote is OFF by default and only included when explicitly checked.
     includeWorkNote: options.includeWorkNote,
@@ -252,7 +223,6 @@ export class RestorePreviewStore {
       ...(request.payload.budgetTokens !== undefined ? { budgetTokens: request.payload.budgetTokens } : {}),
       ...(request.payload.maxUtf8Bytes !== undefined ? { maxUtf8Bytes: request.payload.maxUtf8Bytes } : {}),
       ...(request.payload.taskRequiredSeqs ? { taskRequiredSeqs: request.payload.taskRequiredSeqs } : {}),
-      ...(request.payload.allowedNewSeqs ? { allowedNewSeqs: request.payload.allowedNewSeqs } : {})
     });
     const plan = buildContextPlan(planInput);
     const previewId = `rprv-${this.newId()}`;
@@ -274,7 +244,6 @@ export class RestorePreviewStore {
       ...(request.payload.budgetTokens !== undefined ? { budgetTokens: request.payload.budgetTokens } : {}),
       ...(request.payload.maxUtf8Bytes !== undefined ? { maxUtf8Bytes: request.payload.maxUtf8Bytes } : {}),
       ...(request.payload.taskRequiredSeqs ? { taskRequiredSeqs: [...request.payload.taskRequiredSeqs] } : {}),
-      ...(request.payload.allowedNewSeqs ? { allowedNewSeqs: [...request.payload.allowedNewSeqs] } : {}),
       expiresAtMs
     });
 
@@ -352,7 +321,6 @@ export class RestorePreviewStore {
       ...(preview.budgetTokens !== undefined ? { budgetTokens: preview.budgetTokens } : {}),
       ...(preview.maxUtf8Bytes !== undefined ? { maxUtf8Bytes: preview.maxUtf8Bytes } : {}),
       ...(preview.taskRequiredSeqs ? { taskRequiredSeqs: preview.taskRequiredSeqs } : {}),
-      ...(preview.allowedNewSeqs ? { allowedNewSeqs: preview.allowedNewSeqs } : {})
     }));
 
     const currentMemberId = verify.data.detail.membership?.membershipId;
@@ -408,98 +376,76 @@ export class RestorePreviewStore {
   }
 
   async createHandoffPreview(
-    request: Extract<CollabRequest, { type: 'collab.handoffPreview' }>,
+    request: Extract<CollabRequest, { type: 'collab.handoffPreview' | 'collab.reviewHandoff' }>,
     ctx: PreviewContext
   ): Promise<CollabResponseMessage> {
-    const p = request.payload;
+    const stale = (revision: number) => failureResponse(request.requestId, request.viewId, revision, {
+      code: 'PREVIEW_STALE', message: '接续预览或所选修订已失效，请重新生成预览。'
+    });
+    let prior: StoredHandoffPreview | undefined;
+    let p: HandoffPayload;
+    let confirmedSeqs: number[] = [];
+    if (request.type === 'collab.reviewHandoff') {
+      prior = this.handoffEntries.get(request.payload.previewId);
+      if (!prior || prior.viewId !== request.viewId || prior.projectId !== ctx.projectId ||
+          this.now() >= prior.expiresAtMs || prior.stateRevision !== request.expectedStateRevision) return stale(0);
+      const reviewable = new Set(prior.reviewableSeqs);
+      if (!request.payload.seqs.every(seq => reviewable.has(seq))) return stale(prior.stateRevision);
+      // Only the stored preview can supply the source, target and inclusion options.
+      p = prior;
+      confirmedSeqs = request.payload.seqs;
+    } else {
+      p = request.payload;
+    }
+    if (p.targetMode === 'existing' && (!p.targetSessionId || p.targetSessionId === p.sourceSessionId)) {
+      return failureResponse(request.requestId, request.viewId, 0, {
+        code: 'INVALID_INPUT', message: '请选择一个不同于当前源会话的目标会话。'
+      });
+    }
     const sourceRes = await ctx.connection.query('getRestoreBundle', {
-      sessionId: p.sourceSessionId
+      sessionId: p.sourceSessionId,
+      ...(p.targetMode === 'existing' ? { targetSessionId: p.targetSessionId } : {})
     }) as WorkerQueryResult<RestoreBundle>;
     if (!sourceRes.ok) return mapFailure(request, sourceRes);
+    const { detail, handoffTarget: target } = sourceRes.data;
+    if (p.targetMode === 'existing' && target?.id !== p.targetSessionId) return stale(sourceRes.stateRevision);
+    if (prior && (this.handoffEntries.get(prior.previewId) !== prior || this.now() >= prior.expiresAtMs ||
+        prior.stateRevision !== sourceRes.stateRevision || prior.sourceMembershipId !== detail.membership?.membershipId ||
+        prior.targetMembershipId !== target?.membership?.membershipId)) return stale(sourceRes.stateRevision);
 
-    let targetSessionId = 'new-session-pending';
-    let targetAgent = p.targetAgent;
-    let targetName = p.targetName?.trim() || `${sourceRes.data.detail.session.name} (接续)`;
-    let targetRole = p.targetRole?.trim() || sourceRes.data.detail.session.role;
-    let targetGroupId: string | undefined;
-    let targetGroupName: string | undefined;
-    let targetMembershipId: string | undefined;
-    let targetTopics: string[] | undefined;
-    let targetMode: 'confirm' | 'auto' | 'paused' = 'confirm';
-
-    if (p.targetMode === 'existing') {
-      if (!p.targetSessionId || p.targetSessionId === p.sourceSessionId) {
-        return failureResponse(request.requestId, request.viewId, sourceRes.stateRevision, {
-          code: 'INVALID_INPUT',
-          message: '请选择一个不同于当前源会话的目标会话。'
-        });
-      }
-      const targetRes = await ctx.connection.query('getSessionDetail', {
-        sessionId: p.targetSessionId
-      }) as WorkerQueryResult<SessionDetail>;
-      if (!targetRes.ok) return mapFailure(request, targetRes);
-      targetSessionId = targetRes.data.session.id;
-      targetAgent = targetRes.data.session.agent;
-      targetName = targetRes.data.session.name;
-      // M05-07.2: Preserve target's existing role — never overwrite!
-      targetRole = targetRes.data.session.role;
-      targetMode = targetRes.data.session.mode;
-      if (targetRes.data.membership) {
-        targetGroupId = targetRes.data.membership.groupId;
-        targetGroupName = targetRes.data.membership.groupName;
-        targetMembershipId = targetRes.data.membership.membershipId;
-        targetTopics = targetRes.data.membership.topics;
-      }
-    }
-
-    const includeRole = p.includeRole !== false;
-    const includeBlockers = p.includeBlockers !== false;
-    const includeAgreements = p.includeAgreements !== false;
-    // M05-07.1: Private workNote defaults to FALSE.
-    const includeWorkNote = p.includeWorkNote === true;
-
-    const plan = buildContextPlan(buildHandoffPlanInput(
-      ctx.projectId,
-      sourceRes.data,
-      sourceRes.stateRevision,
-      {
-        sessionId: targetSessionId,
-        name: targetName,
-        role: targetRole,
-        agent: targetAgent,
-        ...(targetGroupId ? { groupId: targetGroupId, groupName: targetGroupName } : {}),
-        ...(targetMembershipId ? { membershipId: targetMembershipId } : {}),
-        ...(targetTopics ? { topics: targetTopics } : {}),
-        mode: targetMode
-      },
-      {
-        includeRole,
-        includeBlockers,
-        includeAgreements,
-        includeWorkNote,
-        ...(p.budgetTokens !== undefined ? { budgetTokens: p.budgetTokens } : {})
-      }
-    ));
-
-    const previewId = `hprv-${this.newId()}`;
-    const expiresAtMs = this.now() + PREVIEW_TTL_MS;
+    const targetName = target?.name ?? (p.targetName?.trim() || detail.session.name + ' (接续)');
+    const targetRole = target?.role ?? (p.targetRole?.trim() || detail.session.role);
+    const targetAgent = target?.agent ?? p.targetAgent;
+    const options = {
+      targetName, targetRole, targetAgent, confirmedSeqs,
+      includeRole: p.includeRole !== false,
+      includeBlockers: p.includeBlockers !== false,
+      includeAgreements: p.includeAgreements !== false,
+      includeWorkNote: p.includeWorkNote === true,
+      budgetTokens: p.budgetTokens
+    };
+    const input = buildHandoffPlanInput(ctx.projectId, sourceRes.data, sourceRes.stateRevision, options);
+    const candidates = input.revisions.filter(rev => rev.status === 'active' && !rev.isAuthor && !rev.wasReceived);
+    const candidateSeqs = new Set(candidates.map(rev => rev.seq));
+    if (!confirmedSeqs.every(seq => candidateSeqs.has(seq))) return stale(sourceRes.stateRevision);
+    const plan = buildContextPlan(input);
+    // Unreviewed items expose no subject, title or body to the Webview.
+    const reviewableRevisions = prior ? [] : candidates.map(({ seq, topic, risk }) => ({ seq, topic, risk }));
+    const previewId = 'hprv-' + this.newId();
+    const expiresAtMs = prior?.expiresAtMs ?? this.now() + PREVIEW_TTL_MS;
+    if (prior) this.handoffEntries.delete(prior.previewId);
     this.prune(this.handoffEntries);
     this.handoffEntries.set(previewId, {
       previewId,
       viewId: request.viewId,
       projectId: ctx.projectId,
       sourceSessionId: p.sourceSessionId,
-      ...(sourceRes.data.detail.membership ? { sourceMembershipId: sourceRes.data.detail.membership.membershipId } : {}),
+      sourceMembershipId: detail.membership?.membershipId,
       targetMode: p.targetMode,
-      ...(p.targetMode === 'existing' ? { targetSessionId } : {}),
-      targetAgent,
-      targetName,
-      targetRole,
-      includeRole,
-      includeBlockers,
-      includeAgreements,
-      includeWorkNote,
-      ...(p.budgetTokens !== undefined ? { budgetTokens: p.budgetTokens } : {}),
+      targetSessionId: target?.id,
+      targetMembershipId: target?.membership?.membershipId,
+      ...options,
+      reviewableSeqs: reviewableRevisions.map(rev => rev.seq),
       stateRevision: sourceRes.stateRevision,
       digest: plan.digest,
       text: plan.text,
@@ -511,7 +457,8 @@ export class RestorePreviewStore {
       sourceSessionId: p.sourceSessionId,
       sourceSessionName: sourceRes.data.detail.session.name,
       targetMode: p.targetMode,
-      ...(p.targetMode === 'existing' ? { targetSessionId } : {}),
+      ...(target ? { targetSessionId: target.id } : {}),
+      reviewableRevisions,
       targetAgent,
       targetName,
       targetRole,
@@ -547,7 +494,8 @@ export class RestorePreviewStore {
     }
 
     const sourceVerify = await ctx.connection.query('getRestoreBundle', {
-      sessionId: preview.sourceSessionId
+      sessionId: preview.sourceSessionId,
+      ...(preview.targetSessionId ? { targetSessionId: preview.targetSessionId } : {})
     }) as WorkerQueryResult<RestoreBundle>;
     if (!sourceVerify.ok) {
       if (isWorkerTransportFailure(sourceVerify.code)) return mapFailure(request, sourceVerify);
@@ -558,69 +506,19 @@ export class RestorePreviewStore {
       });
     }
 
-    let targetGroupId: string | undefined;
-    let targetGroupName: string | undefined;
-    let targetMembershipId: string | undefined;
-    let targetTopics: string[] | undefined;
-    let targetMode: 'confirm' | 'auto' | 'paused' = 'confirm';
-    let targetName = preview.targetName;
-    let targetRole = preview.targetRole;
-    let targetAgent = preview.targetAgent;
-
-    if (preview.targetMode === 'existing' && preview.targetSessionId) {
-      const targetVerify = await ctx.connection.query('getSessionDetail', {
-        sessionId: preview.targetSessionId
-      }) as WorkerQueryResult<SessionDetail>;
-      if (!targetVerify.ok) {
-        if (isWorkerTransportFailure(targetVerify.code)) return mapFailure(request, targetVerify);
-        this.handoffEntries.delete(preview.previewId);
-        return failureResponse(request.requestId, request.viewId, sourceVerify.stateRevision, {
-          code: 'PREVIEW_STALE',
-          message: '目标会话已不可用，请重新选择目标。'
-        });
-      }
-      targetName = targetVerify.data.session.name;
-      targetRole = targetVerify.data.session.role;
-      targetAgent = targetVerify.data.session.agent;
-      targetMode = targetVerify.data.session.mode;
-      if (targetVerify.data.membership) {
-        targetGroupId = targetVerify.data.membership.groupId;
-        targetGroupName = targetVerify.data.membership.groupName;
-        targetMembershipId = targetVerify.data.membership.membershipId;
-        targetTopics = targetVerify.data.membership.topics;
-      }
-    }
-
     // A successful create advances the version once, even if its response or clipboard write failed.
     // Rebuild the original preview, then require SQLite to prove this exact request committed.
     const retryCreation = preview.targetMode === 'new' && preview.creationRequestId === request.requestId &&
       sourceVerify.stateRevision === preview.stateRevision + 1;
     const rebuilt = buildContextPlan(buildHandoffPlanInput(
-      ctx.projectId,
-      sourceVerify.data,
-      preview.stateRevision,
-      {
-        sessionId: preview.targetSessionId ?? 'new-session-pending',
-        name: targetName,
-        role: targetRole,
-        agent: targetAgent,
-        ...(targetGroupId ? { groupId: targetGroupId, groupName: targetGroupName } : {}),
-        ...(targetMembershipId ? { membershipId: targetMembershipId } : {}),
-        ...(targetTopics ? { topics: targetTopics } : {}),
-        mode: targetMode
-      },
-      {
-        includeRole: preview.includeRole,
-        includeBlockers: preview.includeBlockers,
-        includeAgreements: preview.includeAgreements,
-        includeWorkNote: preview.includeWorkNote,
-        ...(preview.budgetTokens !== undefined ? { budgetTokens: preview.budgetTokens } : {})
-      }
+      ctx.projectId, sourceVerify.data, preview.stateRevision, preview
     ));
 
     if (this.handoffEntries.get(preview.previewId) !== preview || this.now() >= preview.expiresAtMs ||
       (!retryCreation && sourceVerify.stateRevision !== preview.stateRevision) ||
       sourceVerify.data.detail.membership?.membershipId !== preview.sourceMembershipId ||
+      sourceVerify.data.handoffTarget?.id !== preview.targetSessionId ||
+      sourceVerify.data.handoffTarget?.membership?.membershipId !== preview.targetMembershipId ||
       rebuilt.status !== 'ready' ||
       rebuilt.digest !== preview.digest) {
       this.handoffEntries.delete(preview.previewId);

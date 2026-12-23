@@ -394,16 +394,29 @@ export function recordRestoreResult(
  */
 export function getRestoreBundle(
   ctx: StoreContext,
-  sessionId: string
+  sessionId: string,
+  targetSessionId?: string
 ): StorageResult<RestoreBundle> {
-  if (!isOpaqueId(sessionId)) return invalidInput('Invalid session id.');
+  if (!isOpaqueId(sessionId) || (targetSessionId !== undefined &&
+    (!isOpaqueId(targetSessionId) || targetSessionId === sessionId))) return invalidInput('Invalid session id.');
 
   return ctx.read(() => {
     const detail = readSessionDetail(ctx, sessionId);
     const contextState = readContextStateInternal(ctx, sessionId);
     const membership = detail.membership;
+    // The target identity, subscriptions and receipts must share the source snapshot.
+    const bundle: RestoreBundle = { detail, contextState, revisions: [] };
+    if (targetSessionId !== undefined) {
+      const { session, membership: target } = readSessionDetail(ctx, targetSessionId);
+      const { id, name, agent, role, mode } = session;
+      const receivedSeqs = target && target.groupId === membership?.groupId
+        ? ctx.database.prepare('SELECT seq FROM receipts WHERE group_id = ? AND member_id = ?')
+          .all(target.groupId, target.membershipId).map(row => integer(row.seq))
+        : [];
+      bundle.handoffTarget = { id, name, agent, role, mode, membership: target, receivedSeqs };
+    }
     if (!membership) {
-      return { detail, contextState, revisions: [] };
+      return bundle;
     }
 
     const topicSet = new Set(membership.topics);
@@ -454,6 +467,6 @@ export function getRestoreBundle(
       };
     });
 
-    return { detail, contextState, revisions };
+    return { ...bundle, revisions };
   });
 }

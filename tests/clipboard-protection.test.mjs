@@ -405,7 +405,7 @@ test('06 both clipboard paths keep preview===clipboard, enforce isolation, and s
   assert.ok(handoffDefault.ok && handoffDefault.data && 'previewId' in handoffDefault.data && 'text' in handoffDefault.data);
   assert.equal(handoffDefault.data.text.includes('B_NOTE_UNCHECKED_BY_DEFAULT'), false);
   assert.equal(handoffDefault.data.text.includes('PRIVATE_RULE_OF_B_KEY'), false);
-  assert.ok(handoffDefault.data.text.includes('GROUP_A_CONFIDENTIAL_BODY'));
+  assert.doesNotMatch(JSON.stringify(handoffDefault.data), /GROUP_A_CONFIDENTIAL|AlphaTeam/);
 
   // Path 2b (new target, checked workNote): sanitize workNote secrets/triggers and clipboard matches preview
   const handoffWithNote = await host.send(viewId, 'collab.handoffPreview', {
@@ -420,6 +420,7 @@ test('06 both clipboard paths keep preview===clipboard, enforce isolation, and s
   assert.equal(execWithNote.ok, true);
   assert.equal(host.clipboardWrites.at(-1), handoffWithNote.data.text);
   assert.ok(handoffWithNote.data.text.includes('B_NOTE_UNCHECKED_BY_DEFAULT'));
+  assert.doesNotMatch(host.clipboardWrites.at(-1) ?? '', /GROUP_A_CONFIDENTIAL|AlphaTeam/);
   assert.equal(handoffWithNote.data.text.includes(workNoteSecret), false);
   assert.equal(handoffWithNote.data.text.includes('{{{'), false);
 
