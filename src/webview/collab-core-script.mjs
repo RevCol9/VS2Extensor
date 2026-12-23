@@ -30,6 +30,7 @@ export const COLLAB_CORE_SCRIPT = `
       activeGroupId: undefined,
       activeGroupByRoot: {},
       activeGroup: undefined,
+      groupRevision: undefined,
       revisions: [],
       revisionsCursor: undefined,
       revisionsFilter: 'active',
@@ -314,6 +315,7 @@ export const COLLAB_CORE_SCRIPT = `
       state.independentSessions = [];
       state.nextGroupCursor = state.nextIndependentCursor = undefined;
       state.activeGroup = state.activeGroupId = undefined;
+      state.groupRevision = undefined;
       state.switching = false;
       state.revisionsQuery = '';
       state.notice = null;
@@ -350,7 +352,7 @@ export const COLLAB_CORE_SCRIPT = `
       return Array.from(byId.values());
     }
 
-    function applySnapshotData(data, options) {
+    function applySnapshotData(data, options, revision) {
       const nextGroup = data.activeGroup?.group.id || data.groups[0]?.id;
       const changed = state.context.selectedRootId !== data.context.selectedRootId ||
         (state.activeGroupId && state.activeGroupId !== nextGroup);
@@ -389,7 +391,11 @@ export const COLLAB_CORE_SCRIPT = `
         };
       } else if (!paging) {
         state.activeGroup = data.activeGroup;
+      } else if (state.activeGroup && data.activeGroup) {
+        // Keep the displayed group and its version together even on list-only refreshes.
+        state.activeGroup = { ...state.activeGroup, group: data.activeGroup.group };
       }
+      state.groupRevision = data.activeGroup ? revision : undefined;
       state.activeGroupId = nextGroup;
       const rootKey = data.context?.selectedRootId || 'default';
       if (state.activeGroupId) {
@@ -433,8 +439,15 @@ export const COLLAB_CORE_SCRIPT = `
         return;
       }
       const sameGroup = state.activeGroupId === res.data.activeGroup?.group.id;
-      applySnapshotData(res.data, options);
+      applySnapshotData(res.data, options, res.stateRevision);
       state.stateRevision = res.stateRevision;
+      const page = state.stack.at(-1)?.page;
+      if (page?.kind === 'manageGroup' && page.revision !== state.groupRevision) {
+        // Revoke even a confirmation waiting for the draft-discard prompt.
+        if (!page.stale) state.pendingSwitch = null;
+        renderWorkspace();
+        return;
+      }
       if (options?.appendGroups && state.context.status === 'ready' && sameGroup) {
         const target = document.getElementById('session-group-target');
         if (target) fillGroupOptions(target, target.value, state.stack.at(-1)?.page.detail?.membership?.groupId);
@@ -530,6 +543,11 @@ export const COLLAB_CORE_SCRIPT = `
       return more;
     }
 
+    function manageGroupPage(draftName) {
+      return { kind: 'manageGroup', group: state.activeGroup.group, revision: state.groupRevision,
+        confirmDelete: false, draftName };
+    }
+
     function renderContextBar() {
       contextBar.replaceChildren();
       const ctx = state.context;
@@ -586,11 +604,7 @@ export const COLLAB_CORE_SCRIPT = `
           manageBtn.type = 'button';
           manageBtn.title = '重命名或删除当前协作组';
           manageBtn.setAttribute('aria-label', '管理当前协作组');
-          manageBtn.addEventListener('click', () => pushPage({
-            kind: 'manageGroup',
-            group: state.activeGroup.group,
-            confirmDelete: false
-          }, manageBtn));
+          manageBtn.addEventListener('click', () => pushPage(manageGroupPage(), manageBtn));
           row.append(manageBtn);
         }
         const addGroupBtn = element('button', 'secondary-button', '+ 组');
@@ -616,6 +630,7 @@ export const COLLAB_CORE_SCRIPT = `
         discard.type = 'button';
         discard.addEventListener('click', () => {
           const run = state.pendingSwitch;
+          if (!run) return;
           state.pendingSwitch = null;
           state.draftDirty = false;
           const page = state.stack.at(-1)?.page;
@@ -625,7 +640,7 @@ export const COLLAB_CORE_SCRIPT = `
             delete page.draft;
           }
           renderContextBar();
-          if (run) run();
+          run();
         });
         const keep = element('button', 'secondary-button', '继续编辑');
         keep.id = 'btn-keep-draft';

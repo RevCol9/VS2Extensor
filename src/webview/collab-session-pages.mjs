@@ -41,6 +41,51 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
     function renderManageGroupPage(page, focusHeading) {
       const group = page.group;
       collabMain.append(pageHeader('管理协作组 · ' + group.name, focusHeading));
+      const isCurrent = () => state.stack.at(-1)?.page === page && !page.stale && page.revision !== undefined &&
+        group.id === state.activeGroup?.group.id && page.revision === state.groupRevision;
+      if (!isCurrent()) {
+        page.confirmDelete = false;
+        page.stale = true;
+        const latest = state.activeGroup?.group;
+        const latestRevision = state.groupRevision;
+        const canReview = latest?.id === group.id && latestRevision !== undefined && latestRevision !== page.revision;
+        const warning = element('div', 'banner warn');
+        warning.setAttribute('role', 'alert');
+        warning.append(element('div', 'banner-title', '协作数据已变化，请重新核对后再操作。'));
+        if (canReview) warning.append(element('div', undefined, '当前组名「' + latest.name + '」'));
+        if (page.draftName !== undefined) warning.append(element('div', undefined, '已保留改名草稿「' + page.draftName + '」'));
+        const review = element('button', 'secondary-button', canReview ? '重新核对协作组' : '刷新协作组');
+        review.id = 'btn-review-group';
+        review.type = 'button';
+        review.addEventListener('click', () => {
+          const entry = state.stack.at(-1);
+          if (entry?.page !== page || latestRevision !== state.groupRevision) return;
+          if (!canReview) return refreshCollaboration();
+          state.pendingSwitch = null;
+          entry.page = manageGroupPage(page.draftName);
+          renderWorkspace(true);
+        });
+        warning.append(review);
+        collabMain.append(warning);
+        return;
+      }
+
+      function showFailure(title, error) {
+        if (error?.code === 'CONFLICT') {
+          page.stale = true;
+          state.pendingSwitch = null;
+          renderWorkspace();
+          return;
+        }
+        setNotice('error', title, error?.message || '');
+      }
+
+      function requestDelete(action) {
+        if (!isCurrent()) return;
+        return requestNavigation(() => {
+          if (isCurrent()) return action();
+        });
+      }
 
       const renameCard = element('section', 'card');
       const renameForm = element('form', 'card-body');
@@ -64,15 +109,17 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
 
       renameForm.addEventListener('submit', async event => {
         event.preventDefault();
+        if (!isCurrent()) return;
         renameBtn.disabled = true;
         const res = await sendCollab('collab.renameGroup', {
           groupId: group.id,
           name: nameInput.value
-        }, { requestId: renameReqId, expectedStateRevision: state.stateRevision });
+        }, { requestId: renameReqId, expectedStateRevision: page.revision });
+        if (!isCurrent()) return;
         renameBtn.disabled = false;
         if (!res.ok) {
           if (res.error?.outcome !== 'unknown') renameReqId = nextRequestId('rng');
-          setNotice('error', '重命名失败', res.error?.message || '');
+          showFailure('重命名失败', res.error);
           return;
         }
         renameReqId = nextRequestId('rng');
@@ -93,7 +140,10 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         const delBtn = element('button', 'secondary-button danger', '删除当前协作组');
         delBtn.id = 'btn-delete-group';
         delBtn.type = 'button';
-        delBtn.addEventListener('click', () => requestNavigation(() => { page.confirmDelete = true; renderWorkspace(); }));
+        delBtn.addEventListener('click', () => requestDelete(() => {
+          page.confirmDelete = true;
+          renderWorkspace();
+        }));
         dangerBody.append(delBtn);
       } else {
         const warn = element('div', 'banner warn');
@@ -106,15 +156,17 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         confirmBtn.id = 'btn-confirm-delete-group';
         confirmBtn.type = 'button';
         let delReqId = nextRequestId('delg');
-        confirmBtn.addEventListener('click', () => requestNavigation(async () => {
+        confirmBtn.addEventListener('click', () => requestDelete(async () => {
+          if (!page.confirmDelete) return;
           confirmBtn.disabled = true;
           const res = await sendCollab('collab.deleteGroup', {
             groupId: group.id
-          }, { requestId: delReqId, expectedStateRevision: state.stateRevision });
+          }, { requestId: delReqId, expectedStateRevision: page.revision });
+          if (!isCurrent()) return;
           confirmBtn.disabled = false;
           if (!res.ok) {
             if (res.error?.outcome !== 'unknown') delReqId = nextRequestId('delg');
-            setNotice('error', '删除协作组失败', res.error?.message || '');
+            showFailure('删除协作组失败', res.error);
             return;
           }
           delReqId = nextRequestId('delg');

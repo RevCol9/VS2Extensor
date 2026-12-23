@@ -208,10 +208,12 @@ export type CollabRequest =
   })
   | (CollabEnvelopeBase & {
     type: 'collab.renameGroup';
+    expectedStateRevision: number;
     payload: { groupId: string; name: string };
   })
   | (CollabEnvelopeBase & {
     type: 'collab.deleteGroup';
+    expectedStateRevision: number;
     payload: { groupId: string };
   })
   | (CollabEnvelopeBase & {

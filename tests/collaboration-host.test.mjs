@@ -160,6 +160,52 @@ async function setupHost(t, options = {}) {
   };
 }
 
+test('F01 group mutations require a snapshot revision', () => {
+  for (const type of ['collab.renameGroup', 'collab.deleteGroup']) {
+    const payload = type === 'collab.renameGroup' ? { groupId: 'g', name: 'next' } : { groupId: 'g' };
+    const request = { protocol: 1, type, requestId: 'req', viewId: 'view', payload };
+    assert.equal(decodeCollabRequest(request).ok, false);
+    assert.equal(decodeCollabRequest({ ...request, expectedStateRevision: 0 }).ok, true);
+  }
+});
+
+test('F01 a stale window cannot rename or delete a group after another window publishes', async t => {
+  const env = await setupHost(t);
+  env.controller.bindView('first');
+  const created = await env.send('first', 'collab.createGroup', { name: 'old' });
+  assert.ok(created.ok && created.data && 'groupId' in created.data);
+  const groupId = created.data.groupId;
+  const before = await env.send('first', 'collab.snapshot', { groupId });
+  assert.ok(before.ok);
+  const second = new CollaborationHostController({
+    workerClient: new CollaborationWorkerClient(WORKER_PATH),
+    getWorkspaceState: () => ({ trusted: true, environmentId: 'local:test',
+      roots: [{ id: 'root-0', label: 'repo-a', fsPath: env.rootA, scheme: 'file' }] }),
+    getDataRoot: () => env.dataRoot, writeClipboard: async () => {}
+  });
+  try {
+    second.bindView('second');
+    const published = await second.handleRawMessage({
+      protocol: 1, requestId: 'publish', viewId: 'second', type: 'collab.publish',
+      payload: { groupId, subject: 'api', topic: 'api', title: 'new', body: 'body', risk: 'normal' }
+    });
+    assert.ok(published?.ok);
+    const rename = await env.send('first', 'collab.renameGroup', { groupId, name: 'stale' }, before.stateRevision);
+    const remove = await env.send('first', 'collab.deleteGroup', { groupId }, before.stateRevision);
+    assert.ok(!rename.ok && rename.error.code === 'CONFLICT');
+    assert.ok(!remove.ok && remove.error.code === 'CONFLICT');
+    const after = await env.send('first', 'collab.snapshot', { groupId });
+    assert.ok(after.ok && after.data && 'activeGroup' in after.data);
+    assert.equal(after.data.activeGroup?.group.name, 'old');
+    const list = await env.send('first', 'collab.listRevisions', { groupId });
+    assert.ok(list.ok && list.data && 'revisions' in list.data);
+    assert.equal(list.data.revisions[0].title, 'new');
+    assert.equal((await env.send('first', 'collab.deleteGroup', { groupId }, after.stateRevision)).ok, true);
+  } finally {
+    await second.dispose();
+  }
+});
+
 test('M06-03 manager pairing projects only a suffix, rejects forged selectors and revokes', async t => {
   let prompts = 0;
   const nativeSessionId = 'private-thread-12345678';

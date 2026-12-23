@@ -568,23 +568,36 @@ test('an uncertain record write warns that the clipboard already changed', async
 function scopeUi() {
   const events = new Map();
   const node = () => ({
-    id: '', childNodes: [], replaceChildren() {}, append() {}, setAttribute() {}, focus() {},
+    id: '', value: '', childNodes: [], replaceChildren() {}, append() {}, setAttribute() {}, focus() {},
     addEventListener(/** @type {string} */ event, /** @type {Function} */ callback) {
       if (event === 'click') events.set(this.id, callback);
+      if (event === 'input') {
+        events.set(this.id, this);
+        events.set('input', callback);
+      }
+      if (event === 'submit') events.set('submit', callback);
     }
   });
   const renders = { count: 0 };
   /** @type {object | undefined} */
   let persisted;
-  const ui = new Script(COLLAB_CORE_SCRIPT + `
+  const ui = new Script(COLLAB_CORE_SCRIPT + COLLAB_SESSION_PAGES_SCRIPT + `
     currentViewId = 'view';
-    renderWorkspace = () => { renders.count++; };
+    renderWorkspace = () => {
+      renders.count++;
+      const page = state.stack.at(-1)?.page;
+      if (page?.kind === 'manageGroup') {
+        events.clear();
+        renderContextBar();
+        renderManageGroupPage(page);
+      }
+    };
     renderCollabStats = () => {};
     updateTabCounts = () => {};
     ({ state, applySnapshotData, loadRevisions, refreshCollaboration, initCollaboration, pendingRequests,
-       switchTab, pushPage, popPage, persistUiState })
+       switchTab, pushPage, popPage, persistUiState, renderContextBar })
   `).runInNewContext({
-    renders, setTimeout, clearTimeout, crypto, tabButtons: [], window: { scrollTo() {} },
+    events, renders, setTimeout, clearTimeout, crypto, tabButtons: [], window: { scrollTo() {} },
     document: { createElement: node, getElementById: node },
     collabMain: node(), contextBar: node(), noticeSlot: node(), liveStatus: node(),
     vscode: { postMessage() {}, setState(/** @type {object} */ value) { persisted = value; } }
@@ -597,6 +610,112 @@ function scopeUi() {
   ui.applySnapshotData(snapshot('A'));
   return { ...ui, events, renders, snapshot, getSaved: () => persisted };
 }
+
+async function groupManager() {
+  const ui = scopeUi();
+  function takeRequest() {
+    const [key, request] = ui.pendingRequests.entries().next().value;
+    ui.pendingRequests.delete(key);
+    return { message: JSON.parse(request.signature), resolve: request.resolve };
+  }
+  async function refresh(/** @type {number} */ revision, name = 'old', options = {}) {
+    const data = ui.snapshot('A');
+    data.activeGroup.group.name = name;
+    const pending = ui.refreshCollaboration(options);
+    takeRequest().resolve({ ok: true, stateRevision: revision, data });
+    await pending;
+  }
+  await refresh(7);
+  ui.renderContextBar();
+  ui.events.get('btn-manage-group-top')();
+  return { ...ui, refresh, takeRequest };
+}
+
+test('F01 a new revision invalidates deletion even when the group name is unchanged', async () => {
+  const ui = await groupManager();
+  ui.events.get('btn-delete-group')();
+  await ui.refresh(7);
+  const oldConfirm = ui.events.get('btn-confirm-delete-group');
+  assert.equal(typeof oldConfirm, 'function');
+  await ui.refresh(8);
+  assert.equal(ui.events.has('btn-confirm-delete-group'), false);
+  ui.events.get('btn-review-group')();
+  assert.equal(ui.events.has('btn-confirm-delete-group'), false);
+  ui.events.get('btn-delete-group')();
+  void oldConfirm();
+  assert.equal(ui.pendingRequests.size, 0);
+  ui.state.stateRevision = 9;
+  void ui.events.get('btn-confirm-delete-group')();
+  const { message } = ui.takeRequest();
+  assert.equal(message.type, 'collab.deleteGroup');
+  assert.equal(message.payload.groupId, 'A');
+  assert.equal(message.expectedStateRevision, 8);
+});
+
+test('F01 a paged refresh cancels deferred deletion and preserves the rename draft for review', async () => {
+  const ui = await groupManager();
+  ui.events.get('btn-delete-group')();
+  ui.events.get('input-rename-group').value = 'my draft';
+  ui.events.get('input')();
+  ui.events.get('btn-confirm-delete-group')();
+  const deferred = ui.state.pendingSwitch;
+  const discard = ui.events.get('btn-discard-draft');
+  assert.equal(typeof deferred, 'function');
+  await ui.refresh(8, 'renamed', { appendGroups: true });
+  assert.equal(ui.state.pendingSwitch, null);
+  discard();
+  void deferred();
+  assert.equal(ui.pendingRequests.size, 0);
+  assert.equal(ui.events.has('btn-confirm-delete-group'), false);
+  ui.events.get('btn-review-group')();
+  assert.equal(ui.state.stack.at(-1).page.group.name, 'renamed');
+  assert.equal(ui.events.get('input-rename-group').value, 'my draft');
+  assert.equal(ui.state.draftDirty, true);
+  ui.state.stateRevision = 10;
+  void ui.events.get('submit')({ preventDefault() {} });
+  const { message } = ui.takeRequest();
+  assert.equal(message.type, 'collab.renameGroup');
+  assert.equal(message.payload.name, 'my draft');
+  assert.equal(message.expectedStateRevision, 8);
+});
+
+test('F01 rename conflict keeps the draft and an outdated review cannot accept a newer snapshot', async () => {
+  const ui = await groupManager();
+  ui.events.get('input-rename-group').value = 'draft';
+  ui.events.get('input')();
+  const submit = ui.events.get('submit');
+  const pending = submit({ preventDefault() {} });
+  ui.takeRequest().resolve({ ok: false, error: { code: 'CONFLICT' } });
+  await pending;
+  const refresh = ui.events.get('btn-review-group')();
+  const request = ui.takeRequest();
+  assert.equal(request.message.type, 'collab.snapshot');
+  request.resolve({ ok: true, stateRevision: 8, data: ui.snapshot('A') });
+  await refresh;
+  const review = ui.events.get('btn-review-group');
+  await ui.refresh(9, 'latest');
+  review();
+  assert.equal(ui.events.has('submit'), false);
+  ui.events.get('btn-review-group')();
+  assert.equal(ui.events.get('input-rename-group').value, 'draft');
+  assert.equal(ui.state.stack.at(-1).page.group.name, 'latest');
+  void submit({ preventDefault() {} });
+  assert.equal(ui.pendingRequests.size, 0);
+});
+
+test('F01 a delete conflict before refresh revokes the confirmation', async () => {
+  const ui = await groupManager();
+  ui.events.get('btn-delete-group')();
+  const confirm = ui.events.get('btn-confirm-delete-group');
+  const pending = confirm();
+  const request = ui.takeRequest();
+  assert.equal(request.message.expectedStateRevision, 7);
+  request.resolve({ ok: false, error: { code: 'CONFLICT' } });
+  await pending;
+  assert.equal(ui.events.has('btn-confirm-delete-group'), false);
+  void confirm();
+  assert.equal(ui.pendingRequests.size, 0);
+});
 
 test('M04-R3 a pinned group never duplicates and each list keeps its own cursor', () => {
   const ui = scopeUi();

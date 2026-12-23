@@ -223,7 +223,7 @@ function decodePayload(
       return { ok: true, request: { ...envelope, type: 'collab.createGroup', payload: { name: payload.name } } };
 
     case 'collab.renameGroup':
-      if (!hasOnlyKeys(payload, ['groupId', 'name']) ||
+      if (envelope.expectedStateRevision === undefined || !hasOnlyKeys(payload, ['groupId', 'name']) ||
         !isOpaqueId(payload.groupId) || !requiredString(payload.name, limits.group * 2)) {
         return invalid(requestId, viewId, 'Invalid group rename payload.');
       }
@@ -232,15 +232,17 @@ function decodePayload(
         request: {
           ...envelope,
           type: 'collab.renameGroup',
+          expectedStateRevision: envelope.expectedStateRevision,
           payload: { groupId: payload.groupId, name: payload.name }
         }
       };
 
     case 'collab.deleteGroup':
-      if (!hasOnlyKeys(payload, ['groupId']) || !isOpaqueId(payload.groupId)) {
+      if (envelope.expectedStateRevision === undefined || !hasOnlyKeys(payload, ['groupId']) || !isOpaqueId(payload.groupId)) {
         return invalid(requestId, viewId, 'Invalid group delete payload.');
       }
-      return { ok: true, request: { ...envelope, type: 'collab.deleteGroup', payload: { groupId: payload.groupId } } };
+      return { ok: true, request: { ...envelope, type, expectedStateRevision: envelope.expectedStateRevision,
+        payload: { groupId: payload.groupId } } };
 
     case 'collab.createSession':
       if (!hasOnlyKeys(payload, ['agent', 'name', 'role', 'mode']) ||
