@@ -282,11 +282,9 @@ export function orderContextWithDependencies(
       if (!bySeq.has(prereqSeq)) {
         // Prerequisite is missing, unapproved, withdrawn, or outside authorized scope.
         // Never leak unauthorized prerequisite title!
-        const rawPrereq = allRevBySeq.get(prereqSeq);
-        const subjectHint = rawPrereq?.subject ? `（${rawPrereq.subject}）` : '';
         blocked.set(seq, {
           reason: 'MISSING_PREREQUISITE',
-          detail: `v${seq} 依赖的必要前置 v${prereqSeq}${subjectHint} 未获准或已失效，已暂缓输出依赖结论。`
+          detail: `v${seq} 缺少必要前置 v${prereqSeq}，已暂缓输出。请核实前置版本仍有效且已获准纳入。`
         });
         visited.delete(seq);
         return false;

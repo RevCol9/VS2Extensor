@@ -7,6 +7,7 @@ import {
   isSequence,
   isTimestamp,
   limits,
+  normalizePrerequisites,
   normalizeSequences,
   normalizeTopics,
   type NameCursor
@@ -327,8 +328,10 @@ function decodePayload(
     case 'collab.saveProfile':
       return decodeSaveProfile(envelope, payload);
 
-    case 'collab.publish':
-      if (!hasOnlyKeys(payload, ['groupId', 'sourceMemberId', 'subject', 'baseSeq', 'topic', 'title', 'body', 'risk']) ||
+    case 'collab.publish': {
+      const requiresSeqs = normalizePrerequisites(payload.requiresSeqs);
+      if (!hasOnlyKeys(payload, ['groupId', 'sourceMemberId', 'subject', 'baseSeq', 'requiresSeqs', 'topic', 'title', 'body', 'risk']) ||
+        (payload.requiresSeqs !== undefined && !requiresSeqs) ||
         !isOpaqueId(payload.groupId) || !optionalOpaqueId(payload.sourceMemberId) ||
         !requiredString(payload.subject, limits.subject * 2) || !optionalSeq(payload.baseSeq) ||
         !requiredString(payload.topic, 32) || !requiredString(payload.title, limits.title * 2) ||
@@ -345,6 +348,7 @@ function decodePayload(
             ...(payload.sourceMemberId === undefined ? {} : { sourceMemberId: payload.sourceMemberId }),
             subject: payload.subject,
             ...(payload.baseSeq === undefined ? {} : { baseSeq: payload.baseSeq }),
+            ...(requiresSeqs ? { requiresSeqs } : {}),
             topic: payload.topic,
             title: payload.title,
             body: payload.body,
@@ -352,6 +356,7 @@ function decodePayload(
           }
         }
       };
+    }
 
     case 'collab.preview':
     case 'collab.confirmReceipt': {

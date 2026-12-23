@@ -56,6 +56,7 @@ export interface MemberSummary {
 }
 
 export interface RevisionSummary {
+  requiresSeqs?: number[];
   groupId: string;
   seq: number;
   subject: string;
@@ -145,6 +146,7 @@ export interface GroupOverviewPage {
 }
 
 export interface DeliverableRevision {
+  requiresSeqs?: number[];
   seq: number;
   subject: string;
   topic: string;
@@ -170,6 +172,7 @@ export interface DeliverableBatch {
 }
 
 export interface InboxItemSummary {
+  requiresSeqs?: number[];
   evidence?: DeliveryEvidence;
   approvalExpiresAtMs?: number;
   seq: number;
@@ -221,6 +224,7 @@ export interface SessionContextState {
 }
 
 export interface RestoreBundleRevision {
+  requiresSeqs?: number[];
   seq: number;
   subject: string;
   hasCurrentRevision?: boolean;

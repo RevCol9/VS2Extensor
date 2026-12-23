@@ -252,6 +252,22 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
         ) STRICT;
       `);
     }
+  },
+  {
+    version: 8,
+    up(database) {
+      database.exec(`
+        CREATE TABLE revision_dependencies (
+          group_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          required_seq INTEGER NOT NULL CHECK (required_seq > 0 AND required_seq < seq),
+          PRIMARY KEY (group_id, seq, required_seq),
+          FOREIGN KEY (group_id, seq) REFERENCES revisions(group_id, seq) ON DELETE CASCADE,
+          FOREIGN KEY (group_id, required_seq) REFERENCES revisions(group_id, seq) ON DELETE CASCADE
+        ) STRICT;
+        CREATE INDEX dependencies_by_required ON revision_dependencies(group_id, required_seq);
+      `);
+    }
   }
 ]);
 
@@ -281,6 +297,7 @@ const v3Columns = {
 };
 
 function columnsForVersion(version: number): Record<string, string> {
+  if (version >= 8) return { ...columnsForVersion(7), revision_dependencies: 'group_id, seq, required_seq' };
   if (version >= 7) return {
     ...columnsForVersion(6), native_restores: 'binding_id, epoch, correlation_key, restore_id, owner'
   };
@@ -298,6 +315,8 @@ function columnsForVersion(version: number): Record<string, string> {
 }
 
 function indexesForVersion(version: number): Record<string, string> {
+  if (version >= 8) return { ...indexesForVersion(7),
+    dependencies_by_required: 'CREATE INDEX dependencies_by_required ON revision_dependencies(group_id, required_seq)' };
   if (version >= 5) return { ...indexesForVersion(4), claims_plan: 'CREATE INDEX claims_plan ON context_claims(plan_id)' };
   if (version >= 4) return { ...v1Indexes, ...v2Indexes, ...approvalIndexes };
   return version >= 2 ? { ...v1Indexes, ...v2Indexes } : v1Indexes;

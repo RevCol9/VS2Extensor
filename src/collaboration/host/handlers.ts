@@ -316,6 +316,7 @@ export async function dispatchCollabCommand(
         ...(request.payload.sourceMemberId === undefined ? {} : { sourceMemberId: request.payload.sourceMemberId }),
         subject: request.payload.subject,
         ...(request.payload.baseSeq === undefined ? {} : { baseSeq: request.payload.baseSeq }),
+        ...(request.payload.requiresSeqs ? { requiresSeqs: request.payload.requiresSeqs } : {}),
         topic: request.payload.topic,
         title: request.payload.title,
         body: request.payload.body,

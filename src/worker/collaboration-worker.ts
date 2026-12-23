@@ -290,7 +290,7 @@ function handleMutation(
     case 'publishRevision':
       if (!matches<PublishRevisionInput>(payload, {
         ...base, groupId: string, sourceMemberId: optional(string), subject: string,
-        baseSeq: optional(integer), topic: string, title: string, body: string,
+        baseSeq: optional(integer), requiresSeqs: optional(seqs), topic: string, title: string, body: string,
         risk: (value): value is 'normal' | 'critical' => value === 'normal' || value === 'critical',
         status: (value): value is 'active' | 'review' => value === 'active' || value === 'review',
         publishedAtMs: time

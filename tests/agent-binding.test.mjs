@@ -81,6 +81,80 @@ function pullSetup(t) {
   return { ...setup, channel, request, claim, send };
 }
 
+for (const revoke of [true, false]) {
+  test('F05 reopened pull and native restore require approved prerequisites, revoked=' + revoke, async t => {
+    const { store: original, db, actor, approve, target } = approvalSetup(t);
+    ok(original.publishRevision({ groupId: 'g', requestId: 'dependent', subject: 'dependent', topic: 'api',
+      title: 'DEPENDENT', body: 'BODY_DEPENDENT', risk: 'critical', status: 'active', publishedAtMs: 4, requiresSeqs: [2] }));
+    const seqs = [1, 2, 4];
+    const batch = ok(original.getDeliverableRevisions('g', 'ma', seqs));
+    ok(original.approveContext({ ...approve, seqs, criticalSeqs: [2, 4], expectedStateRevision: batch.stateRevision,
+      digest: formatHandoffPayload(batch.data, batch.stateRevision).digest }));
+    const dir = await mkdtemp(join(tmpdir(), 'extensor-f05-'));
+    const path = join(dir, 'project.db');
+    db.prepare('VACUUM INTO ?').run(path);
+    const store = new CollaborationStore(new DatabaseSync(path), projectId, path);
+    t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+    if (revoke) ok(store.revokeApproval({ ...target, requestId: 'revoke', seq: 2,
+      expectedStateRevision: ok(store.getStateRevision()).data }));
+    const channel = { bindingId: actor.bindingId, owner: 'f05' };
+    ok(store.pull({ action: 'connect', ...channel }));
+    const args = { ...channel, tokens: 4096, deadline: Date.now() + 30000 };
+    const claim = ok(store.pull({ ...args, action: 'claim' })).data;
+    assert.ok(claim && typeof claim === 'object');
+    const sent = ok(store.pull({ ...args, action: 'send', planId: claim.planId })).data;
+    assert.ok(sent && typeof sent === 'object' && 'text' in sent);
+    assert.deepEqual(sent.seqs, revoke ? [1] : seqs);
+    if (revoke) {
+      assert.doesNotMatch(sent.text, /DEPENDENT|title-2|text-2/);
+      assert.deepEqual(store.authorizedContext(actor, { kind: 'id', seq: 4 }), []);
+      return;
+    }
+    assert.match(sent.text, /BODY_DEPENDENT/);
+    ok(store.pull({ ...channel, action: 'ack', planId: claim.planId, seqs }));
+    const guide = (/** @type {number[]} */ refs) => ok(store.savePreCompact({
+      sessionId: 'a', bindingId: actor.bindingId, requestId: 'guide-' + refs.join('-'), deadline: Date.now() + 5000,
+      guide: { stateRevision: ok(store.getStateRevision()).data, seqs: refs }
+    })).data;
+    assert.equal(guide([4]), null);
+    assert.match(guide([2, 4]) ?? '', /BODY_DEPENDENT/);
+    const key = '5'.repeat(64);
+    const native = { sessionId: 'a', bindingId: actor.bindingId, key };
+    const completed = ok(store.nativeRestore({ ...native, action: 'complete' }));
+    const restored = ok(store.nativeRestore({ ...native, action: 'prepare', seqs: [1, 4],
+      stateRevision: completed.stateRevision, owner: 'f05', deadline: Date.now() + 5000, tokens: 4096 })).data;
+    assert.ok(restored && typeof restored === 'object');
+    assert.deepEqual(restored.restoreRefs, [1]);
+    assert.doesNotMatch(restored.text, /BODY_DEPENDENT/);
+  });
+}
+
+test('F05 pull pagination keeps a prerequisite and its later dependent together', t => {
+  const { store, actor, approve } = approvalSetup(t);
+  for (const seq of [4, 5, 6]) {
+    ok(store.publishRevision({ requestId: 'item-' + seq, groupId: 'g', subject: 'item-' + seq, topic: 'api',
+      title: 'item-' + seq, body: '测'.repeat(560), status: 'active', risk: 'normal', publishedAtMs: seq,
+      ...(seq === 6 ? { requiresSeqs: [4] } : {}) }));
+  }
+  const seqs = [4, 5, 6];
+  const batch = ok(store.getDeliverableRevisions('g', 'ma', seqs));
+  ok(store.approveContext({ ...approve, seqs, criticalSeqs: [], expectedStateRevision: batch.stateRevision,
+    digest: formatHandoffPayload(batch.data, batch.stateRevision).digest }));
+  const channel = { bindingId: actor.bindingId, owner: 'paged' };
+  ok(store.pull({ action: 'connect', ...channel }));
+  const request = { ...channel, tokens: 1536, deadline: Date.now() + 30000 };
+  const pages = [];
+  for (let i = 0; i < 2; i++) {
+    const lease = ok(store.pull({ ...request, action: 'claim' })).data;
+    assert.ok(lease && typeof lease === 'object');
+    const sent = ok(store.pull({ ...request, action: 'send', planId: lease.planId })).data;
+    assert.ok(sent && typeof sent === 'object' && 'seqs' in sent);
+    assert.equal(sent.seqs.includes(4), sent.seqs.includes(6));
+    pages.push(...sent.seqs);
+  }
+  assert.deepEqual(pages.sort(), seqs);
+});
+
 test('M07-03 restore known agreements only, never re-deliver a replaced body or a pending update', t => {
   const { store, db, channel, claim, send, approve } = pullSetup(t);
   const planId = claim();

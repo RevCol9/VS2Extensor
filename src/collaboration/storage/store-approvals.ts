@@ -3,7 +3,7 @@ import type { AccessPermissions, AccessPurpose } from '../domain/types';
 import { formatHandoffPayload, sanitizeUntrustedSegment } from '../host/sanitize';
 import { commandHash, resultRef } from './command';
 import { readDeliverableBatch } from './store-revisions';
-import { changed, integer, invalidInput, mode, notAuthorized, text, type StoreContext } from './store-helpers';
+import { changed, integer, invalidInput, mode, notAuthorized, prerequisiteColumn, prerequisiteFields, text, type StoreContext } from './store-helpers';
 import { isOpaqueId, isSequence, isTimestamp, normalizeSequences } from './validation';
 import type { DeliverableRevision } from './types';
 
@@ -29,14 +29,17 @@ export interface ApproveContextInput extends ApprovalCommand {
 
 export interface RevokeApprovalInput extends ApprovalCommand { seq: number }
 
-type SharedItem = Pick<DeliverableRevision, 'seq' | 'subject' | 'topic' | 'title' | 'body' | 'risk'>;
+type SharedItem = Pick<DeliverableRevision, 'seq' | 'subject' | 'topic' | 'title' | 'body' | 'risk' | 'requiresSeqs'>;
 
 // No receipt, mutable clock or project-wide revision in the grant. Bump the policy
 // version when the target-context projection or its mandatory checks change.
 function itemDigest(target: Target, bindingId: string, policy: string, item: SharedItem) {
   const { groupId, membershipId } = target;
   const { seq, subject, topic, title, body, risk } = item;
-  return commandHash('target-context:v1', { groupId, membershipId, bindingId, policy, seq, subject, topic, title, body, risk });
+  return commandHash(item.requiresSeqs ? 'target-context:v2' : 'target-context:v1', {
+    groupId, membershipId, bindingId, policy, seq, subject, topic, title, body, risk,
+    ...(item.requiresSeqs ? { requiresSeqs: item.requiresSeqs } : {})
+  });
 }
 
 export function approveContext(ctx: StoreContext, input: ApproveContextInput) {
@@ -151,7 +154,7 @@ export function readAuthorized(ctx: StoreContext, projectId: string, actor: Veri
   ` : '';
   const { groupId, membershipId, bindingId, sessionId, environmentId } = actor;
   const rows = ctx.database.prepare(`
-    SELECT r.seq, r.subject, r.topic, r.title, r.body, r.critical, s.mode, a.digest, a.expires_ms
+    SELECT r.seq, r.subject, r.topic, r.title, r.body, r.critical, s.mode, a.digest, a.expires_ms, ${prerequisiteColumn}
     FROM approvals a
     JOIN bindings b ON b.id = a.binding_id
     JOIN memberships m ON m.group_id = a.group_id AND m.id = a.member_id AND m.session_id = b.session_id
@@ -163,12 +166,14 @@ export function readAuthorized(ctx: StoreContext, projectId: string, actor: Veri
       AND r.status = 'active' AND (r.author_member IS NULL OR r.author_member <> m.id)
       ${seqs.length ? 'AND a.seq IN (' + seqs.map(() => '?').join(',') + ')' : ''}
     ${pending}
-    ORDER BY a.seq DESC
+    ORDER BY a.seq ${pull ? 'ASC' : 'DESC'}
   `).iterate(groupId, membershipId, bindingId, sessionId, environmentId, Date.now(), ...seqs,
     ...(pull ? [Date.now(), pull.planId ?? ''] : []));
   const items: SharedItem[] = [];
+  const included = new Set<number>();
   for (const row of rows) {
     const item: SharedItem = {
+      ...prerequisiteFields(row),
       seq: integer(row.seq), risk: row.critical === 1 ? 'critical' : 'normal',
       topic: text(row.topic), subject: text(row.subject), title: text(row.title), body: text(row.body)
     };
@@ -184,8 +189,16 @@ export function readAuthorized(ctx: StoreContext, projectId: string, actor: Veri
     item.subject = sanitizeUntrustedSegment(item.subject).text;
     item.body = sanitizeUntrustedSegment(item.body).text;
     if (term && ![item.title, item.subject, item.body].some(value => value.toLowerCase().includes(term))) continue;
+    // Pull pages must be dependency-complete even after the budget trims a suffix.
+    if (pull && item.requiresSeqs?.some(seq => !included.has(seq))) continue;
+    included.add(item.seq);
     items.push(item);
     if (items.length === 100) break;
   }
-  return items;
+  if (pull) return items;
+  // Other reads preserve newest-first order, but never expose a dependent on its own.
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].requiresSeqs?.some(seq => !included.has(seq))) included.delete(items[i].seq);
+  }
+  return items.filter(item => included.has(item.seq));
 }

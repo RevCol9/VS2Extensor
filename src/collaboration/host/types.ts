@@ -140,7 +140,7 @@ export interface CollabRestorePreviewData {
 }
 
 export interface CollabHandoffPreviewData {
-  reviewableRevisions: { seq: number; topic: string; risk: 'normal' | 'critical' }[];
+  reviewableRevisions: { seq: number; topic: string; risk: 'normal' | 'critical'; requiresSeqs?: readonly number[] }[];
   previewId: string;
   sourceSessionId: string;
   sourceSessionName: string;
@@ -259,6 +259,7 @@ export type CollabRequest =
       sourceMemberId?: string;
       subject: string;
       baseSeq?: number;
+      requiresSeqs?: number[];
       topic: string;
       title: string;
       body: string;

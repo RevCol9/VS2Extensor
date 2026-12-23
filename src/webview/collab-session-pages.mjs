@@ -322,7 +322,11 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         return;
       }
       state.stateRevision = res.stateRevision;
-      pushPage({
+      pushPage(sessionDetailPage(res), triggerEl);
+    }
+
+    function sessionDetailPage(res) {
+      return {
         kind: 'sessionDetail',
         revision: res.stateRevision,
         detail: res.data.detail,
@@ -331,12 +335,54 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         bindingSuffix: res.data.bindingSuffix,
         pullAvailable: res.data.pullAvailable,
         confirmLeave: false
-      }, triggerEl);
+      };
+    }
+
+    async function reloadRestoreParent(page) {
+      if (page.restoreReload !== 'pending' || state.stack.at(-1)?.page !== page) return;
+      page.restoreReload = 'loading';
+      const sessionId = page.detail.session.id;
+      const res = await sendCollab('collab.getSession', { sessionId });
+      const entry = state.stack.at(-1);
+      if (entry?.page !== page) {
+        page.restoreReload = 'pending';
+        return;
+      }
+      if (!res.ok || res.data?.detail?.session?.id !== sessionId ||
+          !Number.isSafeInteger(res.stateRevision) || res.stateRevision < state.stateRevision) {
+        page.restoreReload = 'failed';
+        renderWorkspace();
+        return;
+      }
+      // Replace the form and its version together. Old callbacks retain their original revision.
+      entry.page = sessionDetailPage(res);
+      state.stateRevision = res.stateRevision;
+      renderWorkspace();
+      document.getElementById('btn-open-restore')?.focus();
     }
 
     function renderSessionDetailPage(page, focusHeading) {
       const { session, membership } = page.detail;
       collabMain.append(pageHeader(session.name + ' #' + shortId(session.id), focusHeading));
+      if (page.restoreReload) {
+        if (page.restoreReload !== 'failed') {
+          collabMain.append(element('div', 'loading', '正在读取最新会话详情…'));
+          void reloadRestoreParent(page);
+        } else {
+          const warning = element('div', 'banner warn', '未能读取最新会话详情，请重试或返回会话列表。');
+          const retry = element('button', 'secondary-button', '重新读取详情');
+          retry.id = 'btn-retry-session-detail';
+          retry.type = 'button';
+          retry.addEventListener('click', () => {
+            if (state.stack.at(-1)?.page !== page) return;
+            page.restoreReload = 'pending';
+            renderWorkspace();
+          });
+          warning.append(retry);
+          collabMain.append(warning);
+        }
+        return;
+      }
 
       const idBanner = element('div', 'banner');
       idBanner.append(

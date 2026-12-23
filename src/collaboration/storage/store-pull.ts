@@ -66,6 +66,20 @@ function settle({ database: db }: StoreContext, groupId: string, memberId: strin
 
 const LEASE_MS = 10_000;
 
+// A sent prerequisite cannot be automatically sent again on a later page.
+// Keep connected revisions in one batch, including shared and transitive prerequisites.
+function dependencyGroups(items: ReturnType<typeof readAuthorized>) {
+  const groups = new Map<number, Set<number>>();
+  for (const item of items) {
+    const group = new Set([item.seq]);
+    for (const required of item.requiresSeqs ?? []) {
+      for (const seq of groups.get(required) ?? []) group.add(seq);
+    }
+    for (const seq of group) groups.set(seq, group);
+  }
+  return new Set(groups.values());
+}
+
 // Runs entirely in the collaboration Worker under BEGIN IMMEDIATE. The two
 // transactions are separated by a Host lifecycle/trust check, never by model work.
 export function runPull(ctx: StoreContext, projectId: string, revision: number, input: PullCommand):
@@ -116,8 +130,7 @@ export function runPull(ctx: StoreContext, projectId: string, revision: number, 
   if (items.length === 0 || (sending && items.length !== claims.length)) return null;
   // Model clients may hide MCP _meta. Reserve the visible receipt header in both limits.
   const header = (seqs: number[]) => JSON.stringify({ planId, seqs }) + '\n';
-  const render = (count: number) => {
-    const selected = items.slice(0, count);
+  const render = (selected: typeof items) => {
     const seqs = selected.map(item => item.seq);
     const overhead = Buffer.byteLength(header(seqs));
     return buildContextPlan({
@@ -136,13 +149,23 @@ export function runPull(ctx: StoreContext, projectId: string, revision: number, 
   };
   // The M05 planner never truncates a required item. Find a whole page that fits.
   let count = items.length;
-  let plan = render(count);
-  if (!sending && plan.status !== 'ready') {
+  let plan = render(items);
+  if (!sending && plan.status !== 'ready' && items.some(item => item.requiresSeqs)) {
+    const chosen = new Set<number>();
+    for (const group of dependencyGroups(items)) {
+      if (Date.now() >= input.deadline) return null;
+      const candidate = render(items.filter(item => chosen.has(item.seq) || group.has(item.seq)));
+      if (candidate.status !== 'ready') continue;
+      for (const seq of group) chosen.add(seq);
+      plan = candidate;
+    }
+    count = chosen.size;
+  } else if (!sending && plan.status !== 'ready') {
     let low = 0;
     let high = count;
     while (low + 1 < high) {
       const mid = Math.floor((low + high) / 2);
-      const candidate = render(mid);
+      const candidate = render(items.slice(0, mid));
       if (candidate.status === 'ready') { low = mid; plan = candidate; }
       else high = mid;
     }

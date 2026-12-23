@@ -249,6 +249,11 @@ export const COLLAB_CORE_SCRIPT = `
 
     function popPage() {
       if (hasDraft()) return requestNavigation(popPage);
+      const current = state.stack.at(-1)?.page;
+      if (current?.kind === 'restorePreview' && current.saving) {
+        setNotice('warn', '正在保存恢复记录', '请等待保存完成后再返回会话详情。');
+        return;
+      }
       const popped = state.stack.pop();
       state.draftDirty = false;
       state.pendingSwitch = null;

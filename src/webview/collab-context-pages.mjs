@@ -279,9 +279,19 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
           copyBtn.disabled = saving || page.copyRevision !== undefined;
           confirmBtn.disabled = saving;
         }
+        function beginRestoreWrite() {
+          if (page.saving || page.requiresRefresh || page.preview !== pv || state.stack.at(-1)?.page !== page) return false;
+          // Re-read on return even if the write outcome is unknown or the preview is regenerated.
+          const parent = state.stack.at(-2)?.page;
+          if (parent?.kind === 'sessionDetail' && parent.detail.session.id === pv.sessionId) {
+            parent.restoreReload = 'pending';
+          }
+          setSaving(true);
+          return true;
+        }
         setSaving(Boolean(page.saving));
         copyBtn.addEventListener('click', async () => {
-          setSaving(true);
+          if (page.copyRevision !== undefined || !beginRestoreWrite()) return;
           const res = await sendCollab('collab.copyRestore', { previewId: pv.previewId });
           setSaving(false);
           if (page.preview !== pv || state.stack.at(-1)?.page !== page) return;
@@ -307,7 +317,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
 
         let confirmReqId = nextRequestId('crst');
         confirmBtn.addEventListener('click', async () => {
-          setSaving(true);
+          if (!beginRestoreWrite()) return;
           // A later background snapshot must not silently authorize an older preview.
           const res = await sendCollab('collab.confirmRestore', {
             sessionId: pv.sessionId,
@@ -330,14 +340,6 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
             return;
           }
           state.stateRevision = res.stateRevision;
-          const parent = state.stack.at(-2)?.page;
-          if (parent?.kind === 'sessionDetail' && parent.detail.session.id === pv.sessionId) {
-            const context = parent.contextState;
-            if (context?.epoch === pv.epoch) {
-              context.needsRestore = false;
-              context.latestRestore = { epoch: pv.epoch, status: 'confirmed' };
-            }
-          }
           setNotice('ok', '已确认代次 #' + pv.epoch + ' 恢复完成', '历史恢复记录已登记。');
           popPage();
         });
@@ -596,7 +598,8 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
               updateButtons();
             });
             label.append(check, element('span', undefined, 'v' + item.seq + ' · ' + topicLabel(item.topic) +
-              (item.risk === 'critical' ? ' · 关键约定' : ' · 普通约定')));
+              (item.risk === 'critical' ? ' · 关键约定' : ' · 普通约定') +
+              (item.requiresSeqs?.length ? ' · 前置 ' + prerequisiteLabel(item) : '')));
             choices.append(label);
           }
           review.addEventListener('click', () => {

@@ -9,6 +9,8 @@ import {
   mode,
   notAuthorized,
   notFound,
+  prerequisiteColumn,
+  prerequisiteFields,
   revisionConflict,
   revisionStatus,
   revisionSummary,
@@ -39,6 +41,7 @@ import {
   isTopic,
   limits,
   normalizeLabel,
+  normalizePrerequisites,
   normalizeSequences,
   validPage,
   type NameCursor
@@ -49,6 +52,7 @@ export interface PublishRevisionInput extends CommandInput {
   sourceMemberId?: string;
   subject: string;
   baseSeq?: number;
+  requiresSeqs?: readonly number[];
   topic: string;
   title: string;
   body: string;
@@ -79,6 +83,8 @@ export function publishRevision(
   const subject = normalizeLabel(input.subject, limits.subject);
   const title = normalizeLabel(input.title, limits.title);
   const { topic, body } = input;
+  const requested = normalizePrerequisites(input.requiresSeqs);
+  if (input.requiresSeqs !== undefined && !requested) return invalidInput('Invalid prerequisite sequences.');
   if (!subject || !title || !isTopic(topic) || !isText(body, limits.body) || !body.trim() ||
     !isTimestamp(publishedAtMs) || !isRisk(input.risk) ||
     (input.sourceMemberId !== undefined && !isOpaqueId(input.sourceMemberId)) ||
@@ -94,6 +100,7 @@ export function publishRevision(
       sourceMemberId: input.sourceMemberId ?? null,
       subject,
       baseSeq: input.baseSeq ?? null,
+      ...(requested && (requested.length || input.baseSeq !== undefined) ? { requiresSeqs: requested } : {}),
       topic,
       title,
       body,
@@ -135,6 +142,25 @@ export function publishRevision(
 
       if (staleView) return staleView;
 
+      // Omitted on replacement inherits the direct edges. An explicit [] clears them.
+      const required = requested ?? (current ? ctx.database.prepare(
+        'SELECT required_seq FROM revision_dependencies WHERE group_id = ? AND seq = ?'
+      ).all(input.groupId, integer(current.seq)).map(row => integer(row.required_seq)) : []);
+      if (required.length) {
+        // Validate the full chain before replacing the current head. All edges point backwards.
+        const invalid = ctx.database.prepare(`
+          WITH RECURSIVE needed(seq) AS (
+            SELECT value FROM json_each(?)
+            UNION
+            SELECT d.required_seq FROM revision_dependencies d JOIN needed n ON d.seq = n.seq
+            WHERE d.group_id = ?
+          )
+          SELECT 1 FROM needed n LEFT JOIN revisions r ON r.group_id = ? AND r.seq = n.seq
+          WHERE r.seq IS NULL OR r.status <> 'active' OR r.seq = ? OR r.seq >= ? LIMIT 1
+        `).get(JSON.stringify(required), input.groupId, input.groupId, input.baseSeq ?? null, nextSeq);
+        if (invalid) return invalidInput('Prerequisites must remain active in this group.');
+      }
+
       if (current) {
         const replaced = ctx.database.prepare(`
           UPDATE revisions SET status = 'replaced'
@@ -153,6 +179,12 @@ export function publishRevision(
         input.groupId, nextSeq, subject, input.baseSeq ?? null, input.sourceMemberId ?? null,
         topic, title, body, input.risk === 'critical' ? 1 : 0, input.status, publishedAtMs
       );
+      if (required.length) {
+        const insert = ctx.database.prepare(
+          'INSERT INTO revision_dependencies (group_id, seq, required_seq) VALUES (?, ?, ?)'
+        );
+        for (const seq of required) insert.run(input.groupId, nextSeq, seq);
+      }
       return changed(resultRef([input.groupId, nextSeq]));
     }
   );
@@ -307,7 +339,7 @@ export function readInbox(
   `).get(groupId, membershipId);
 
   const rows = ctx.database.prepare(`
-    SELECT r.seq, r.title, r.topic, r.critical, s.mode, rc.received_ms, ${evidenceColumn},
+    SELECT r.seq, r.title, r.topic, r.critical, s.mode, rc.received_ms, ${evidenceColumn}, ${prerequisiteColumn},
       (SELECT a.expires_ms FROM approvals a
        WHERE a.group_id = m.group_id AND a.member_id = m.id AND a.seq = r.seq) AS expires_ms
     ${visible} ${beforeSeq === undefined ? '' : 'AND r.seq < ?'}
@@ -319,6 +351,7 @@ export function readInbox(
   const hasMore = rows.length > limit;
   if (hasMore) rows.pop();
   const items = rows.map(row => ({
+    ...prerequisiteFields(row),
     ...deliveryEvidence(row.evidence),
     ...(row.expires_ms == null ? {} : { approvalExpiresAtMs: integer(row.expires_ms) }),
     seq: integer(row.seq),
@@ -423,8 +456,8 @@ export function projectGroupOverview(
              (SELECT COUNT(*) FROM memberships WHERE group_id = ? AND left_ms IS NULL) AS members
     `).get(groupId, groupId);
     const recentRows = ctx.database.prepare(`
-      SELECT group_id, seq, subject, topic, title, critical, status, published_ms
-      FROM revisions WHERE group_id = ?
+      SELECT group_id, seq, subject, topic, title, critical, status, published_ms, ${prerequisiteColumn}
+      FROM revisions r WHERE group_id = ?
       ORDER BY seq DESC LIMIT 5
     `).all(groupId);
 
@@ -491,13 +524,13 @@ export function listRevisions(
   return ctx.read(() => {
     const rows = beforeSeq !== undefined
       ? ctx.database.prepare(`
-        SELECT group_id, seq, subject, topic, title, critical, status, published_ms
-        FROM revisions WHERE group_id = ? AND seq < ?
+        SELECT group_id, seq, subject, topic, title, critical, status, published_ms, ${prerequisiteColumn}
+        FROM revisions r WHERE group_id = ? AND seq < ?
         ORDER BY seq DESC LIMIT ?
       `).all(groupId, beforeSeq, limit)
       : ctx.database.prepare(`
-        SELECT group_id, seq, subject, topic, title, critical, status, published_ms
-        FROM revisions WHERE group_id = ?
+        SELECT group_id, seq, subject, topic, title, critical, status, published_ms, ${prerequisiteColumn}
+        FROM revisions r WHERE group_id = ?
         ORDER BY seq DESC LIMIT ?
       `).all(groupId, limit);
     return rows.map(revisionSummary);
@@ -516,8 +549,8 @@ export function getRevision(
   return ctx.read(() => {
     const row = ctx.database.prepare(`
       SELECT group_id, seq, subject, base_seq, author_member, topic,
-        title, body, critical, status, published_ms
-      FROM revisions WHERE group_id = ? AND seq = ?
+        title, body, critical, status, published_ms, ${prerequisiteColumn}
+      FROM revisions r WHERE group_id = ? AND seq = ?
     `).get(groupId, seq);
     if (!row) throw storeFailure('NOT_FOUND', 'Revision not found.');
     const summary = revisionSummary(row);
@@ -616,7 +649,7 @@ export function readDeliverableBatch(
   const slots = normalized.map(() => '?').join(',');
   const rows = ctx.database.prepare(`
     SELECT r.seq, r.subject, r.topic, r.title, r.body, r.critical, r.published_ms,
-      rc.received_ms, author_s.name AS author_name
+      rc.received_ms, author_s.name AS author_name, ${prerequisiteColumn}
     FROM revisions r
     JOIN subscriptions t ON t.group_id = r.group_id
       AND t.member_id = ? AND t.topic = r.topic
@@ -632,6 +665,7 @@ export function readDeliverableBatch(
   if (rows.length !== normalized.length) {
     throw storeFailure('NOT_AUTHORIZED', 'One or more revisions are not deliverable to this member.');
   }
+  const selected = new Set(normalized);
   return {
     groupId,
     ...(target.binding_id == null ? {} : { binding: { id: text(target.binding_id), suffix: text(target.suffix) } }),
@@ -642,16 +676,23 @@ export function readDeliverableBatch(
     targetRole: text(target.role),
     targetAgent: text(target.agent),
     mode: mode(target.mode),
-    revisions: rows.map(row => ({
-      seq: integer(row.seq),
-      subject: text(row.subject),
-      topic: text(row.topic),
-      title: text(row.title),
-      body: text(row.body),
-      risk: integer(row.critical) === 1 ? 'critical' as const : 'normal' as const,
-      publishedAtMs: integer(row.published_ms),
-      ...(row.author_name === null ? {} : { authorName: text(row.author_name) }),
-      ...(row.received_ms === null ? {} : { receivedAtMs: integer(row.received_ms) })
-    }))
+    revisions: rows.map(row => {
+      const dependencies = prerequisiteFields(row);
+      if (dependencies.requiresSeqs?.some(seq => !selected.has(seq))) {
+        throw storeFailure('NOT_AUTHORIZED', 'Select all required revisions before delivery.');
+      }
+      return {
+        ...dependencies,
+        seq: integer(row.seq),
+        subject: text(row.subject),
+        topic: text(row.topic),
+        title: text(row.title),
+        body: text(row.body),
+        risk: integer(row.critical) === 1 ? 'critical' as const : 'normal' as const,
+        publishedAtMs: integer(row.published_ms),
+        ...(row.author_name === null ? {} : { authorName: text(row.author_name) }),
+        ...(row.received_ms === null ? {} : { receivedAtMs: integer(row.received_ms) })
+      };
+    })
   };
 }

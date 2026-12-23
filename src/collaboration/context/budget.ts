@@ -184,6 +184,7 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
     const text = [
       `### v${rev.seq} · ${clean(rev.title)}`,
       `- 业务键: ${clean(rev.subject)} · 主题: ${clean(rev.topic)} · ${riskLabel} · 归属: ${provLabels}`,
+      ...(rev.requiresSeqs?.length ? ['- 前置修订: ' + rev.requiresSeqs.map(seq => 'v' + seq).join('、')] : []),
       clean(rev.body)
     ].join('\n');
     return makeBlock(`rev:${rev.seq}`, 'agreement', text, { seq: rev.seq });

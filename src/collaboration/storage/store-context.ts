@@ -5,6 +5,8 @@ import {
   integer,
   invalidInput,
   notFound,
+  prerequisiteColumn,
+  prerequisiteFields,
   revisionStatus,
   storeFailure,
   text,
@@ -422,7 +424,7 @@ export function getRestoreBundle(
     const topicSet = new Set(membership.topics);
     const rows = ctx.database.prepare(`
       SELECT
-        r.seq, r.subject, r.base_seq, r.author_member, r.topic,
+        r.seq, r.subject, r.base_seq, r.author_member, r.topic, ${prerequisiteColumn},
         r.title, r.body, r.critical, r.status,
         rc.received_ms,
         CASE WHEN r.status IN ('replaced', 'withdrawn') THEN EXISTS (
@@ -459,6 +461,7 @@ export function getRestoreBundle(
         risk: integer(row.critical) === 1 ? 'critical' : 'normal',
         status: revisionStatus(row.status),
         ...(row.base_seq === null ? {} : { baseSeq: integer(row.base_seq) }),
+        ...prerequisiteFields(row),
         ...(row.author_member === null ? {} : { authorMembershipId: text(row.author_member) }),
         ...(row.author_name === null ? {} : { authorName: text(row.author_name) }),
         subscribed: topicSet.has(topic),

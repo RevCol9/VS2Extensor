@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { asRecord } from '../../model/usage';
 import { buildContextPlan, type ContextRevisionCandidate } from '../context';
 import { readContextStateInternal } from './store-context';
-import { integer, mode, revisionStatus, storeFailure, text, type StoreContext } from './store-helpers';
+import { integer, mode, prerequisiteColumn, prerequisiteFields, revisionStatus, storeFailure, text, type StoreContext } from './store-helpers';
 import { isOpaqueId, isSequence, isTimestamp, normalizeSequences } from './validation';
 
 type Target = { sessionId: string; bindingId: string };
@@ -39,7 +39,7 @@ function knownItems(ctx: StoreContext, input: Prepare, group: string, member: st
   const items: ContextRevisionCandidate[] = [];
   if (!input.seqs.length) return items;
   const rows = ctx.database.prepare(`
-    SELECT r.seq, r.subject, r.topic, r.status, r.critical,
+    SELECT r.seq, r.subject, r.topic, r.status, r.critical, ${prerequisiteColumn},
       CASE WHEN r.status = 'active' THEN r.title END AS title,
       CASE WHEN r.status = 'active' THEN r.body END AS body,
       r.author_member = ? AS own,
@@ -56,6 +56,7 @@ function knownItems(ctx: StoreContext, input: Prepare, group: string, member: st
   `).all(member, member, group, ...input.seqs, input.bindingId);
   for (const row of rows) {
     items.push({
+      ...prerequisiteFields(row),
       seq: integer(row.seq), subject: text(row.subject), topic: text(row.topic),
       title: text(row.title), body: text(row.body), status: revisionStatus(row.status),
       hasCurrentRevision: row.has_head === 1, risk: row.critical === 1 ? 'critical' : 'normal',

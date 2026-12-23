@@ -19,6 +19,11 @@ export function normalizeTopics(values: readonly string[]): string[] | undefined
   return unique.sort();
 }
 
+export function normalizePrerequisites(values: unknown): number[] | undefined {
+  if (!Array.isArray(values)) return;
+  return values.length ? normalizeSequences(values) : [];
+}
+
 export function normalizeSequences(values: readonly number[]): number[] | undefined {
   if (!Array.isArray(values) || !values.length || values.length > limits.receipts) return;
   const unique = [...new Set(values)];

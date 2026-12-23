@@ -60,8 +60,20 @@ export function sessionRecord(row: Record<string, unknown>): SessionRecord {
   };
 }
 
+// Use the revision's own group and sequence inside the caller's read transaction.
+export const prerequisiteColumn = `(
+  SELECT json_group_array(d.required_seq) FROM revision_dependencies d
+  WHERE d.group_id = r.group_id AND d.seq = r.seq
+) AS required_seqs`;
+
+export function prerequisiteFields(row: Record<string, unknown>): { requiresSeqs?: number[] } {
+  const requiresSeqs: number[] = JSON.parse(text(row.required_seqs));
+  return requiresSeqs.length ? { requiresSeqs: requiresSeqs.sort((a, b) => a - b) } : {};
+}
+
 export function revisionSummary(row: Record<string, unknown>): RevisionSummary {
   return {
+    ...prerequisiteFields(row),
     groupId: text(row.group_id),
     seq: integer(row.seq),
     subject: text(row.subject),

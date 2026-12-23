@@ -39,6 +39,56 @@ const revision = /** @type {const} */ ({
   topic: 'api', title: 'One', body: 'one', risk: 'normal', status: 'active', publishedAtMs: 1
 });
 
+test('F05 schema v8 migration is atomic and does not infer dependencies from historical base versions', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const old = MIGRATIONS.slice(0, 7);
+  assert.ok(runMigrations(db, PROJECT_ID, { migrations: old }).ok);
+  db.exec(`
+    INSERT INTO groups VALUES ('g', 'Group');
+    INSERT INTO revisions VALUES ('g',1,'one',NULL,NULL,'api','first','old',0,'replaced',1),
+      ('g',2,'one',1,NULL,'api','second','new',0,'active',2);
+  `);
+  const failed = runMigrations(db, PROJECT_ID, { migrations: [...old, {
+    version: 8, up(database, id) { MIGRATIONS[7].up(database, id); throw Error('interrupted'); }
+  }] });
+  assert.equal(failed.ok, false);
+  assert.equal(readUserVersion(db), 7);
+  assert.ok(runMigrations(db, PROJECT_ID).ok);
+  const store = new CollaborationStore(db, PROJECT_ID, ':memory:');
+  const item = assertResult(store.getRevision('g', 2)).data;
+  assert.equal(item.baseSeq, 1);
+  assert.equal(item.requiresSeqs, undefined);
+  assert.equal(item.body, 'new');
+});
+
+test('F05 prerequisite references are local, active, immutable, canonical and distinct from replacement', t => {
+  const { store, db } = memoryStore(t);
+  const groupId = revision.groupId;
+  assertResult(store.publishRevision(revision));
+  assertResult(store.publishRevision({ ...revision, subject: 'two', requestId: 'two' }));
+  const third = { ...revision, subject: 'three', requestId: 'three', requiresSeqs: [2, 1] };
+  assertResult(store.publishRevision(third));
+  assert.ok(assertResult(store.publishRevision({ ...third, requiresSeqs: [1, 2] })).replayed);
+  const mismatch = store.publishRevision({ ...third, requiresSeqs: [1] });
+  assert.ok(!mismatch.ok && mismatch.code === 'IDEMPOTENCY_MISMATCH');
+  assert.deepEqual(assertResult(store.listRevisions(groupId)).data[0].requiresSeqs, [1, 2]);
+  assert.equal(store.getDeliverableRevisions(groupId, 'member-a', [3]).ok, false);
+  assertResult(store.getDeliverableRevisions(groupId, 'member-a', [1, 2, 3]));
+  assertResult(store.createGroup({ requestId: 'group-other', id: 'other', name: 'Other' }));
+  assert.equal(store.publishRevision({ ...third, requestId: 'wrong-group', groupId: 'other' }).ok, false);
+  assert.equal(store.publishRevision({ ...revision, requestId: 'invalid', baseSeq: 1, requiresSeqs: [3] }).ok, false);
+  assert.equal(assertResult(store.getRevision(groupId, 1)).data.status, 'active');
+  assertResult(store.publishRevision({ ...revision, subject: 'three', requestId: 'replace', baseSeq: 3 }));
+  assert.deepEqual(assertResult(store.getRevision(groupId, 4)).data.requiresSeqs, [1, 2]);
+  assertResult(store.withdrawRevision({ groupId, seq: 1, requestId: 'withdraw' }));
+  assert.equal(store.publishRevision({ ...third, subject: 'new', requestId: 'stale' }).ok, false);
+  assertResult(store.publishRevision({ ...revision, subject: 'three', requestId: 'clear', baseSeq: 4, requiresSeqs: [] }));
+  assert.equal(assertResult(store.getRevision(groupId, 5)).data.requiresSeqs, undefined);
+  assertResult(store.deleteGroup({ groupId, requestId: 'delete' }));
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM revision_dependencies').get()?.n, 0);
+});
+
 test('R2 reads inbox counts, rows and revision from the same WAL snapshot', async t => {
   const root = await temporaryRoot(t);
   const writer = requireOpen(await openCollaborationStore({ dataRoot: root, projectId: PROJECT_ID }));
@@ -68,6 +118,55 @@ test('R2 reads inbox counts, rows and revision from the same WAL snapshot', asyn
     const next = assertResult(reader.projectInbox('group-main', 'member-a'));
     assert.equal(next.data.counts.total, 0);
     assert.equal(next.stateRevision, before + 1);
+  } finally {
+    reader.close();
+    writer.close();
+  }
+});
+
+test('F03 handoff source, target and receipts share a WAL snapshot during withdrawal, erasure and a group switch', async t => {
+  const root = await temporaryRoot(t);
+  const writer = requireOpen(await openCollaborationStore({ dataRoot: root, projectId: PROJECT_ID }));
+  const db = new DatabaseSync(writer.databasePath);
+  const reader = new CollaborationStore(db, PROJECT_ID, writer.databasePath);
+  try {
+    seedGroupAndMember(writer);
+    const groupId = 'group-main';
+    const membershipId = 'member-b';
+    assertResult(writer.createGroup({ requestId: 'other', id: 'other', name: 'Other' }));
+    assertResult(writer.createSession({ requestId: 'target', id: 'session-b', agent: 'codex',
+      name: 'Target', role: 'Engineering', mode: 'confirm' }));
+    assertResult(writer.joinGroup({ requestId: 'join', groupId, membershipId, sessionId: 'session-b',
+      topics: ['api'], joinedAtMs: 1 }));
+    assertResult(writer.publishRevision({ ...revision, sourceMemberId: 'member-a' }));
+    assertResult(writer.publishRevision({ ...revision, sourceMemberId: 'member-a',
+      requestId: 'second', subject: 'api.two', body: 'two' }));
+    const before = assertResult(writer.confirmReceipts({ requestId: 'receive', groupId, membershipId,
+      seqs: [1, 2], receivedAtMs: 2 })).stateRevision;
+    const prepare = db.prepare.bind(db);
+    let profiles = 0;
+    db.prepare = sql => {
+      // Commit on the other connection between the source and target profile reads.
+      if (sql.includes('role, rules, file_label, work_note, mode') && ++profiles === 2) {
+        assertResult(writer.withdrawRevision({ requestId: 'withdraw', groupId, seq: 1 }));
+        assertResult(writer.deleteRevisionContent({ requestId: 'erase', groupId, seq: 2 }));
+        assertResult(writer.switchGroup({ requestId: 'switch', groupId, membershipId, targetGroupId: 'other',
+          newMembershipId: 'member-new', topics: ['model'], leftAtMs: 3, joinedAtMs: 3 }));
+      }
+      return prepare(sql);
+    };
+    const snapshot = assertResult(reader.getRestoreBundle('session-a', 'session-b'));
+    assert.equal(profiles, 2);
+    assert.equal(snapshot.stateRevision, before);
+    assert.equal(snapshot.data.handoffTarget?.membership?.membershipId, membershipId);
+    assert.deepEqual(snapshot.data.handoffTarget?.membership?.topics, ['api']);
+    assert.deepEqual(new Set(snapshot.data.handoffTarget?.receivedSeqs), new Set([1, 2]));
+    assert.deepEqual(snapshot.data.revisions.map(r => [r.status, r.body]), [['active', 'one'], ['active', 'two']]);
+    const next = assertResult(reader.getRestoreBundle('session-a', 'session-b'));
+    assert.equal(next.stateRevision, before + 3);
+    assert.equal(next.data.handoffTarget?.membership?.membershipId, 'member-new');
+    assert.deepEqual(next.data.handoffTarget?.receivedSeqs, []);
+    assert.deepEqual(next.data.revisions.map(r => [r.status, r.body]), [['withdrawn', 'one'], ['withdrawn', '']]);
   } finally {
     reader.close();
     writer.close();

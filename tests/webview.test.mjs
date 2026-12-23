@@ -369,6 +369,31 @@ test('M04-R3 bulk selection respects the 100 receipt limit and excludes critical
   assert.equal(state.stack[0].page.receiver.selectedSeqs.has(1), false);
 });
 
+test('F05 manual checklist can explicitly include a received prerequisite without bulk-selecting it', async () => {
+  const { state, nodes, requests, renderWorkspace } = sessionUi();
+  const page = /** @type {any} */ ({ groupId: 'G' });
+  state.stack.push({ page });
+  renderWorkspace();
+  const response = inboxResponse('A');
+  const inbox = response.data.inbox;
+  Object.assign(inbox.counts, { total: 2, received: 1 });
+  Object.assign(inbox.items[0], { seq: 2, requiresSeqs: [1] });
+  requests[0].resolve(response);
+  await setImmediate();
+  const loading = nodes.get('btn-toggle-received')();
+  assert.equal(requests[1].payload.pendingOnly, undefined);
+  inbox.items.push({ seq: 1, state: 'received', risk: 'normal' });
+  requests[1].resolve(response);
+  await loading;
+  nodes.get('btn-select-normal')();
+  assert.deepEqual([...page.receiver.selectedSeqs], [2]);
+  nodes.get('input:change')();
+  const pending = nodes.get('btn-gen-preview')();
+  assert.deepEqual([...requests[2].payload.seqs], [1, 2]);
+  requests[2].resolve({ ok: false, error: { code: 'NOT_AUTHORIZED' } });
+  await pending;
+});
+
 test('M04-R3 pending pages retain selections and discard them on revision drift', async () => {
   const { state, nodes, requests, renderWorkspace } = sessionUi();
   state.stack.push({ page: { groupId: 'G' } });
@@ -480,7 +505,7 @@ test('M07-03 session card distinguishes a missing checkpoint and unconfirmed han
   assert.doesNotMatch(labels.join(' '), /未记录本次/);
 });
 
-/** @param {'success' | 'conflict' | 'unrecorded' | 'replacement'} scenario */
+/** @param {'conflict' | 'unrecorded' | 'replacement'} scenario */
 function restorePage(scenario) {
   /** @type {Map<string, () => Promise<void>>} */
   const clicks = new Map();
@@ -590,18 +615,6 @@ test('replacement warning offers a fresh preview without approving the update or
   assert.equal(clicks.has('btn-refresh-restore'), false);
 });
 
-test('restore buttons use the recorded version and require a separate confirmation', async () => {
-  const { state, contextState, clicks, seen } = restorePage('success');
-  await clicks.get('btn-copy-restore')?.();
-  assert.equal(state.stateRevision, 8);
-  assert.equal(contextState.needsRestore, true);
-  assert.equal(seen.confirmations, 0);
-  await clicks.get('btn-confirm-restore')?.();
-  assert.equal(state.stateRevision, 9);
-  assert.equal(contextState.needsRestore, false);
-  assert.equal(state.stack.length, 1);
-});
-
 test('an unrelated snapshot refresh cannot authorize an older restore preview', async () => {
   const { state, clicks, seen } = restorePage('conflict');
   await clicks.get('btn-copy-restore')?.();
@@ -626,6 +639,7 @@ function scopeUi() {
     id: '', value: '', childNodes: [], replaceChildren() {}, append() {}, setAttribute() {}, focus() {},
     addEventListener(/** @type {string} */ event, /** @type {Function} */ callback) {
       if (event === 'click') events.set(this.id, callback);
+      if (event === 'change' && this.id) events.set(this.id, { node: this, change: callback });
       if (event === 'input') {
         events.set(this.id, this);
         events.set('input', callback);
@@ -636,21 +650,21 @@ function scopeUi() {
   const renders = { count: 0 };
   /** @type {object | undefined} */
   let persisted;
-  const ui = new Script(COLLAB_CORE_SCRIPT + COLLAB_SESSION_PAGES_SCRIPT + `
+  const ui = new Script(COLLAB_CORE_SCRIPT + COLLAB_SESSION_PAGES_SCRIPT + COLLAB_CONTEXT_PAGES_SCRIPT + COLLAB_HANDOFF_PAGES_SCRIPT + `
     currentViewId = 'view';
     renderWorkspace = () => {
       renders.count++;
       const page = state.stack.at(-1)?.page;
-      if (page?.kind === 'manageGroup') {
+      if (['manageGroup', 'sessionDetail', 'restorePreview', 'publish'].includes(page?.kind)) {
         events.clear();
         renderContextBar();
-        renderManageGroupPage(page);
+        renderSubPage(page);
       }
     };
     renderCollabStats = () => {};
     updateTabCounts = () => {};
     ({ state, applySnapshotData, loadRevisions, refreshCollaboration, initCollaboration, pendingRequests,
-       switchTab, pushPage, popPage, persistUiState, renderContextBar })
+       switchTab, pushPage, popPage, persistUiState, renderContextBar, openSessionDetail })
   `).runInNewContext({
     events, renders, setTimeout, clearTimeout, crypto, tabButtons: [], window: { scrollTo() {} },
     document: { createElement: node, getElementById: node },
@@ -663,16 +677,197 @@ function scopeUi() {
     return { context, groups: [group], activeGroup: { group }, independentSessions: [] };
   }
   ui.applySnapshotData(snapshot('A'));
-  return { ...ui, events, renders, snapshot, getSaved: () => persisted };
-}
-
-async function groupManager() {
-  const ui = scopeUi();
   function takeRequest() {
+    assert.equal(ui.pendingRequests.size, 1);
     const [key, request] = ui.pendingRequests.entries().next().value;
     ui.pendingRequests.delete(key);
     return { message: JSON.parse(request.signature), resolve: request.resolve };
   }
+  return { ...ui, events, renders, snapshot, takeRequest, getSaved: () => persisted };
+}
+
+test('F05 publish picker keeps prerequisites separate from the replacement and supports explicit removal', async () => {
+  const { state, events, pushPage, takeRequest, pendingRequests } = scopeUi();
+  state.activeGroup.members = [];
+  state.activeGroup.subscribersByTopic = {};
+  state.activeGroup.recentRevisions = [
+    { seq: 3, subject: 'three', title: 'third', topic: 'api', status: 'active', requiresSeqs: [1] },
+    { seq: 2, title: 'second', status: 'active' }
+  ];
+  pushPage({ kind: 'publish', groupId: 'A' });
+  const replace = events.get('select-replace-target');
+  replace.node.value = '3';
+  replace.change();
+  const field = events.get('input-requires-seqs');
+  assert.equal(field.value, 'v1');
+  const picker = events.get('select-add-prerequisite');
+  picker.node.value = '2';
+  picker.change();
+  assert.equal(field.value, 'v1, v2');
+  const submit = () => events.get('submit')({ preventDefault() {} });
+  for (const invalid of ['v3', 'v2,2', '0', '1.5', '-1', 'v1,']) {
+    field.value = invalid;
+    await submit();
+    assert.equal(pendingRequests.size, 0);
+  }
+  for (const raw of ['v1，2', '']) {
+    field.value = raw;
+    const pending = submit();
+    const request = takeRequest();
+    assert.equal(request.message.type, 'collab.publish');
+    assert.equal(request.message.payload.baseSeq, 3);
+    assert.deepEqual(request.message.payload.requiresSeqs, raw ? [1, 2] : []);
+    request.resolve({ ok: false, error: { code: 'INVALID_INPUT' } });
+    await pending;
+  }
+});
+
+function restoredSession(revision = 9, workNote = 'old') {
+  return {
+    ok: true, stateRevision: revision, data: {
+      detail: { session: { id: 's1', agent: 'Codex', mode: 'auto', name: 'S', role: 'dev', rules: '', workNote } },
+      contextState: { epoch: 2, needsRestore: revision < 9, openBlockers: [],
+        latestRestore: revision < 8 ? undefined : { status: revision === 8 ? 'handed_off' : 'confirmed', epoch: 2 } }
+    }
+  };
+}
+
+async function openRestore() {
+  const ui = scopeUi();
+  const opening = ui.openSessionDetail('s1');
+  const initial = restoredSession(7);
+  Object.assign(initial.data, { bindingSuffix: 'abcd', pullAvailable: true });
+  ui.takeRequest().resolve(initial);
+  await opening;
+  ui.events.get('btn-open-restore')();
+  ui.takeRequest().resolve({ ok: true, stateRevision: 7, data: {
+    previewId: 'p1', sessionId: 's1', epoch: 2, stateRevision: 7, digest: 'd'.repeat(64),
+    includedSeqs: [], warnings: [], omissions: [], text: 'restore', byteLength: 7
+  } });
+  await setImmediate();
+  async function write(/** @type {'copy' | 'confirm'} */ action, revision = 8) {
+    const pending = ui.events.get('btn-' + action + '-restore')();
+    const req = ui.takeRequest();
+    assert.equal(req.message.type, action === 'copy' ? 'collab.copyRestore' : 'collab.confirmRestore');
+    if (action === 'confirm') assert.equal(req.message.expectedStateRevision, revision - 1);
+    req.resolve({ ok: true, stateRevision: revision });
+    await pending;
+  }
+  return { ...ui, write };
+}
+
+test('F04 restore buttons use the recorded version and reload the full profile before saving', async () => {
+  const { state, events, takeRequest, write, pendingRequests, snapshot } = await openRestore();
+  await write('copy');
+  assert.equal(state.stateRevision, 8);
+  assert.equal(state.stack[0].page.contextState.needsRestore, true);
+  assert.equal(pendingRequests.size, 0);
+  await write('confirm', 9);
+  const reload = takeRequest();
+  assert.equal(reload.message.type, 'collab.getSession');
+  assert.deepEqual(reload.message.payload, { sessionId: 's1' });
+  assert.equal(events.has('submit'), false);
+  reload.resolve(restoredSession());
+  await setImmediate();
+  assert.equal(state.stack.length, 1);
+  assert.equal(state.stack[0].page.revision, 9);
+  assert.equal(state.stack[0].page.contextState.needsRestore, false);
+  assert.equal(state.stack[0].page.bindingSuffix, undefined);
+  assert.equal(state.stack[0].page.pullAvailable, undefined);
+  const saving = events.get('submit')({ preventDefault() {} });
+  const save = takeRequest();
+  assert.equal(save.message.type, 'collab.saveProfile');
+  assert.equal(save.message.expectedStateRevision, 9);
+  save.resolve({ ok: true, stateRevision: 10 });
+  await setImmediate();
+  takeRequest().resolve(restoredSession(10));
+  await setImmediate();
+  takeRequest().resolve({ ok: true, stateRevision: 10, data: snapshot('A') });
+  await saving;
+  assert.equal(state.stack[0].page.revision, 10);
+});
+
+test('F04 returning after copy alone reloads handed-off status and current blockers', async () => {
+  const { events, state, takeRequest, write } = await openRestore();
+  await write('copy');
+  events.get('btn-page-back')();
+  const reload = takeRequest();
+  assert.equal(reload.message.type, 'collab.getSession');
+  const result = restoredSession(8);
+  const blocker = { id: 'external', text: 'existing', status: 'open', createdEpoch: 2, lastTouchedEpoch: 2 };
+  Object.assign(result.data.contextState, { openBlockers: [blocker] });
+  reload.resolve(result);
+  await setImmediate();
+  assert.equal(state.stack[0].page.contextState.latestRestore.status, 'handed_off');
+  assert.equal(state.stack[0].page.contextState.needsRestore, true);
+  events.get('input-new-blocker').value = 'new';
+  const adding = events.get('btn-add-blocker')();
+  const save = takeRequest();
+  assert.equal(save.message.type, 'collab.saveBlockers');
+  assert.equal(save.message.expectedStateRevision, 8);
+  assert.deepEqual(save.message.payload.blockers[0], blocker);
+  save.resolve({ ok: true, stateRevision: 9 });
+  await adding;
+});
+
+test('F04 concurrent edits reload with their own revision and later snapshots cannot rebase that form', async () => {
+  const { events, state, takeRequest, write } = await openRestore();
+  await write('confirm');
+  takeRequest().resolve(restoredSession(10, 'other writer'));
+  await setImmediate();
+  assert.equal(state.stateRevision, 10);
+  state.stateRevision = 11;
+  const saving = events.get('submit')({ preventDefault() {} });
+  const save = takeRequest();
+  assert.equal(save.message.payload.workNote, 'other writer');
+  assert.equal(save.message.expectedStateRevision, 10);
+  save.resolve({ ok: false, error: { code: 'CONFLICT' } });
+  await saving;
+  assert.equal(state.stack[0].page.revision, 10);
+});
+
+test('F04 returning during copy waits for the record and rejects a detail response older than a background refresh', async () => {
+  const { events, state, takeRequest, pendingRequests } = await openRestore();
+  const copying = events.get('btn-copy-restore')();
+  const copy = takeRequest();
+  events.get('btn-page-back')();
+  assert.equal(state.stack.length, 2);
+  assert.equal(pendingRequests.size, 0);
+  copy.resolve({ ok: true, stateRevision: 8 });
+  await copying;
+  events.get('btn-page-back')();
+  const reload = takeRequest();
+  state.stateRevision = 10;
+  reload.resolve(restoredSession(8));
+  await setImmediate();
+  assert.equal(state.stateRevision, 10);
+  assert.equal(events.has('submit'), false);
+  events.get('btn-retry-session-detail')();
+  takeRequest().resolve(restoredSession(10, 'fresh'));
+  await setImmediate();
+  assert.equal(state.stack[0].page.detail.session.workNote, 'fresh');
+  assert.equal(state.stack[0].page.revision, 10);
+  assert.equal(events.has('submit'), true);
+});
+
+test('F04 failed detail refresh allows retry and a late response cannot replace a different page', async () => {
+  const { events, state, takeRequest, write, popPage } = await openRestore();
+  await write('confirm');
+  takeRequest().resolve({ ok: false, error: { code: 'STORAGE_BUSY' } });
+  await setImmediate();
+  assert.equal(events.has('submit'), false);
+  events.get('btn-retry-session-detail')();
+  const retry = takeRequest();
+  popPage();
+  retry.resolve(restoredSession(11));
+  await setImmediate();
+  assert.equal(state.stack.length, 0);
+  assert.equal(state.stateRevision, 8);
+});
+
+async function groupManager() {
+  const ui = scopeUi();
+  const { takeRequest } = ui;
   async function refresh(/** @type {number} */ revision, name = 'old', options = {}) {
     const data = ui.snapshot('A');
     data.activeGroup.group.name = name;

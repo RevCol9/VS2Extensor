@@ -108,6 +108,7 @@ function buildRestorePlanInput(
       risk: rev.risk,
       status: rev.status,
       ...(rev.baseSeq !== undefined ? { baseSeq: rev.baseSeq } : {}),
+      ...(rev.requiresSeqs ? { requiresSeqs: rev.requiresSeqs } : {}),
       ...(rev.authorMembershipId ? { authorMembershipId: rev.authorMembershipId } : {}),
       ...(rev.authorName ? { authorName: rev.authorName } : {}),
       subscribed: rev.subscribed,
@@ -409,8 +410,7 @@ export class RestorePreviewStore {
     if (!sourceRes.ok) return mapFailure(request, sourceRes);
     const { detail, handoffTarget: target } = sourceRes.data;
     if (p.targetMode === 'existing' && target?.id !== p.targetSessionId) return stale(sourceRes.stateRevision);
-    if (prior && (this.handoffEntries.get(prior.previewId) !== prior || this.now() >= prior.expiresAtMs ||
-        prior.stateRevision !== sourceRes.stateRevision || prior.sourceMembershipId !== detail.membership?.membershipId ||
+    if (prior && (prior.stateRevision !== sourceRes.stateRevision || prior.sourceMembershipId !== detail.membership?.membershipId ||
         prior.targetMembershipId !== target?.membership?.membershipId)) return stale(sourceRes.stateRevision);
 
     const targetName = target?.name ?? (p.targetName?.trim() || detail.session.name + ' (接续)');
@@ -430,7 +430,19 @@ export class RestorePreviewStore {
     if (!confirmedSeqs.every(seq => candidateSeqs.has(seq))) return stale(sourceRes.stateRevision);
     const plan = buildContextPlan(input);
     // Unreviewed items expose no subject, title or body to the Webview.
-    const reviewableRevisions = prior ? [] : candidates.map(({ seq, topic, risk }) => ({ seq, topic, risk }));
+    const reviewableRevisions = prior ? [] : candidates.map(({ seq, topic, risk, requiresSeqs }) => ({
+      seq, topic, risk, ...(requiresSeqs ? { requiresSeqs } : {})
+    }));
+    // A consistent WAL snapshot can already be obsolete by the time the plan is built.
+    if (p.targetMode === 'existing') {
+      const latest = await ctx.connection.query('getStateRevision');
+      if (!latest.ok) return mapFailure(request, latest);
+      if (latest.stateRevision !== sourceRes.stateRevision || !ctx.connection.isActive() ||
+          (prior && (this.handoffEntries.get(prior.previewId) !== prior || this.now() >= prior.expiresAtMs))) {
+        if (prior) this.handoffEntries.delete(prior.previewId);
+        return stale(latest.stateRevision);
+      }
+    }
     const previewId = 'hprv-' + this.newId();
     const expiresAtMs = prior?.expiresAtMs ?? this.now() + PREVIEW_TTL_MS;
     if (prior) this.handoffEntries.delete(prior.previewId);
@@ -514,22 +526,29 @@ export class RestorePreviewStore {
       ctx.projectId, sourceVerify.data, preview.stateRevision, preview
     ));
 
-    if (this.handoffEntries.get(preview.previewId) !== preview || this.now() >= preview.expiresAtMs ||
-      (!retryCreation && sourceVerify.stateRevision !== preview.stateRevision) ||
+    // New targets have an expected-version check inside createSession. For existing
+    // targets, check again after rebuilding and before yielding to the clipboard.
+    let finalStateRevision = sourceVerify.stateRevision;
+    if (preview.targetMode === 'existing' && sourceVerify.stateRevision === preview.stateRevision) {
+      const latest = await ctx.connection.query('getStateRevision');
+      if (!latest.ok) return mapFailure(request, latest);
+      finalStateRevision = latest.stateRevision;
+    }
+    if (!ctx.connection.isActive() || this.handoffEntries.get(preview.previewId) !== preview || this.now() >= preview.expiresAtMs ||
+      (!retryCreation && finalStateRevision !== preview.stateRevision) ||
       sourceVerify.data.detail.membership?.membershipId !== preview.sourceMembershipId ||
       sourceVerify.data.handoffTarget?.id !== preview.targetSessionId ||
       sourceVerify.data.handoffTarget?.membership?.membershipId !== preview.targetMembershipId ||
       rebuilt.status !== 'ready' ||
       rebuilt.digest !== preview.digest) {
       this.handoffEntries.delete(preview.previewId);
-      return failureResponse(request.requestId, request.viewId, sourceVerify.stateRevision, {
+      return failureResponse(request.requestId, request.viewId, finalStateRevision, {
         code: 'PREVIEW_STALE',
         message: '接续目标或协作状态已变化，旧预览已失效，请重新生成预览。'
       });
     }
 
     let finalTargetSessionId = preview.targetSessionId;
-    let finalStateRevision = sourceVerify.stateRevision;
     let createdNewSession = false;
 
     if (preview.targetMode === 'new') {

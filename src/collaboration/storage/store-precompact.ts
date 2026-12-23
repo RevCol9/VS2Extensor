@@ -1,6 +1,6 @@
 import { formatCompactGuidance } from '../host/sanitize';
 import { resultRef } from './command';
-import { invalidInput, invalidState, notAuthorized, text, unchanged, type StoreContext } from './store-helpers';
+import { invalidInput, invalidState, notAuthorized, prerequisiteColumn, prerequisiteFields, text, unchanged, type StoreContext } from './store-helpers';
 import { isOpaqueId, isTimestamp, normalizeSequences } from './validation';
 import type { StorageResult } from './types';
 
@@ -22,7 +22,7 @@ function guidance({ database }: StoreContext, input: SavePreCompactInput, role: 
   const constraints: string[] = [];
   if (seqs.length) {
     const lookup = database.prepare(`
-      SELECT r.body FROM memberships m
+      SELECT r.body, ${prerequisiteColumn} FROM memberships m
       JOIN revisions r ON r.group_id = m.group_id AND r.seq = ?
       JOIN subscriptions t ON t.group_id = m.group_id AND t.member_id = m.id AND t.topic = r.topic
       JOIN receipts rc ON rc.group_id = m.group_id AND rc.member_id = m.id AND rc.seq = r.seq
@@ -32,7 +32,7 @@ function guidance({ database }: StoreContext, input: SavePreCompactInput, role: 
     `);
     for (const seq of seqs) {
       const row = lookup.get(seq, sessionId, bindingId);
-      if (!row) return;
+      if (!row || prerequisiteFields(row).requiresSeqs?.some(required => !seqs.includes(required))) return;
       constraints.push(text(row.body));
     }
   }
