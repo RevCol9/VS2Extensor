@@ -4,6 +4,7 @@ import { access, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } fro
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CodexProvider } from '../src/providers/codex';
+import { summarizeRecords } from '../src/summary-records';
 
 /** @typedef {import('../src/providers/types').ProviderContext} ProviderContext */
 
@@ -63,6 +64,102 @@ test('R1 skips empty telemetry and preserves independent equal-sized requests', 
   assert.equal(result.records.length, 2);
 });
 
+const beforeMidnight = new Date(2026, 11, 23, 23, 59, 50).getTime();
+const afterMidnight = new Date(2026, 11, 24, 0, 0, 1).getTime();
+
+/** @param {number} timestamp @param {number} total */
+function tokenCount(timestamp, total) {
+  return {
+    timestamp: new Date(timestamp).toISOString(), type: 'event_msg',
+    payload: { type: 'token_count', turn_id: 'turn', info: {
+      total_token_usage: { total_tokens: total },
+      last_token_usage: { input_tokens: 40, cached_input_tokens: 10, output_tokens: 2 }
+    } }
+  };
+}
+
+test('F12 repeated counts across midnight keep the original request and day', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-midnight-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeSession(root, 's.jsonl', [
+    tokenCount(beforeMidnight, 42), tokenCount(afterMidnight, 42)
+  ]);
+  const provider = new CodexProvider({ dataDirectory: root });
+  for (const force of [true, false]) {
+    const result = await provider.scan({ ...context, force });
+    if (!result.ok) assert.fail(result.error);
+    const summary = summarizeRecords(result.records, { now: afterMidnight });
+    assert.deepEqual(summary.days.map(d => [d.date, d.requests, d.tokens]), [['2026-12-23', 1, 42]]);
+    assert.equal(summary.ranges?.today.totalTokens, 0);
+    assert.equal(summary.ranges?.['7d'].totalTokens, 42);
+    assert.equal(summary.updatedAtMs, beforeMidnight);
+    assert.deepEqual(result.records.map(r => r.id), ['s:token:1']);
+  }
+});
+
+test('F12 fills a missing timestamp once and keeps equal deltas with different totals', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-deltas-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeSession(root, 's.jsonl', [
+    { ...tokenCount(beforeMidnight, 42), timestamp: 'invalid' },
+    tokenCount(beforeMidnight, 42), tokenCount(afterMidnight, 42), tokenCount(afterMidnight, 84)
+  ]);
+  const result = await new CodexProvider({ dataDirectory: root }).scan(context);
+  if (!result.ok) assert.fail(result.error);
+  const summary = summarizeRecords(result.records, { now: afterMidnight });
+  assert.deepEqual(summary.days.map(d => [d.date, d.tokens]), [['2026-12-23', 42], ['2026-12-24', 42]]);
+  assert.equal(summary.ranges?.today.totalRequests, 1);
+  assert.equal(summary.totalTokens, 84);
+});
+
+test('F12 repeated counts retain the original usage and a late failure', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-late-error-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repeat = tokenCount(afterMidnight, 42);
+  await writeSession(root, 's.jsonl', [
+    tokenCount(beforeMidnight, 42),
+    { ...repeat, payload: { ...repeat.payload, error: 'failed' } },
+    repeat
+  ]);
+  const result = await new CodexProvider({ dataDirectory: root }).scan(context);
+  if (!result.ok) assert.fail(result.error);
+  assert.deepEqual(result.records.map(r => [r.timestampMs, r.status, r.inputTokens, r.cacheReadTokens]),
+    [[beforeMidnight, 'error', 30, 10]]);
+});
+
+test('F12 a failure without tokens cannot mask the first billable event', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-first-usage-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const failure = tokenCount(beforeMidnight, 42);
+  const { payload } = failure;
+  await writeSession(root, 's.jsonl', [
+    { ...failure, payload: { ...payload, error: 'failed', info: { ...payload.info, last_token_usage: {} } } },
+    tokenCount(afterMidnight, 42)
+  ]);
+  const result = await new CodexProvider({ dataDirectory: root }).scan(context);
+  if (!result.ok) assert.fail(result.error);
+  assert.deepEqual(result.records.map(r => [r.timestampMs, r.status, r.inputTokens]),
+    [[afterMidnight, 'error', 30]]);
+});
+
+test('F12 rebuilds old Codex cache entries even when session files are unchanged', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-date-cache-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeSession(root, 's.jsonl', [tokenCount(beforeMidnight, 42)]);
+  const provider = new CodexProvider({ dataDirectory: root });
+  await provider.scan(context);
+  const path = join(root, 'plugin_data', 'extensor', 'codex-usage-cache.json');
+  const { files } = JSON.parse(await readFile(path, 'utf8'));
+  const key = join(root, 'sessions', 's.jsonl');
+  files[key].records[0].timestampMs = afterMidnight;
+  await writeFile(path, JSON.stringify({ version: 3, files }));
+  const result = await provider.scan({ ...context, force: false });
+  if (!result.ok) assert.fail(result.error);
+  assert.equal(result.records[0].timestampMs, beforeMidnight);
+  const rebuilt = JSON.parse(await readFile(path, 'utf8'));
+  assert.equal(rebuilt.files[key].records[0].timestampMs, beforeMidnight);
+});
+
 test('prefers explicit token usage records and splits cached input', async () => {
   const root = await mkdtemp(join(tmpdir(), 'extensor-codex-'));
 
@@ -104,7 +201,7 @@ test('prefers explicit token usage records and splits cached input', async () =>
         }
       },
       {
-        timestamp: '2026-12-13T00:00:02.000Z',
+        timestamp: '2026-12-14T00:00:02.000Z',
         type: 'token_usage_record',
         payload: {
           session_id: 'session-1',

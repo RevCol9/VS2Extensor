@@ -46,11 +46,11 @@ function isCachedFileRecords(value: unknown): value is CachedFileRecords {
     entry.records.every(isUsageRecord);
 }
 
-export async function loadFileCache(cachePath: string): Promise<LoadedFileCache> {
+export async function loadFileCache(cachePath: string, parserVersion?: number): Promise<LoadedFileCache> {
   try {
     if (!(await lstat(cachePath)).isFile()) return { found: false, entries: new Map() };
     const parsed = JSON.parse(await readFile(cachePath, 'utf8')) as Record<string, unknown>;
-    if (parsed.version !== CACHE_VERSION) {
+    if (parsed.version !== CACHE_VERSION || parsed.parserVersion !== parserVersion) {
       return { found: false, entries: new Map() };
     }
     const files = parsed.files;
@@ -72,11 +72,13 @@ export async function loadFileCache(cachePath: string): Promise<LoadedFileCache>
 
 function saveFileCache(
   cachePath: string,
-  entries: ReadonlyMap<string, CachedFileRecords>
+  entries: ReadonlyMap<string, CachedFileRecords>,
+  parserVersion?: number
 ): void {
   try {
     atomicWriteFile(cachePath, JSON.stringify({
       version: CACHE_VERSION,
+      parserVersion,
       files: Object.fromEntries(entries)
     }), { mode: 0o600, dirMode: 0o700 });
   } catch {
@@ -90,14 +92,15 @@ export async function scanSessionFiles(
   cacheName: string,
   label: string,
   force: boolean,
-  parse: (file: string) => Promise<UsageRecord[]>
+  parse: (file: string) => Promise<UsageRecord[]>,
+  parserVersion?: number
 ): Promise<ProviderPayload> {
   const root = join(dataDirectory, subdirectory);
   const cachePath = join(dataDirectory, 'plugin_data', 'extensor', cacheName);
   const cacheSafe = safeCacheDirectory(dataDirectory);
   const cached = force || !cacheSafe
     ? { found: false, entries: new Map<string, CachedFileRecords>() }
-    : await loadFileCache(cachePath);
+    : await loadFileCache(cachePath, parserVersion);
   const next = new Map<string, CachedFileRecords>();
   const records: UsageRecord[] = [];
   let dirty = !cached.found;
@@ -139,7 +142,7 @@ export async function scanSessionFiles(
     return { ok: false, code: 'SCAN_FAILED', error: `${label} session data could not be read.` };
   }
   if (cacheSafe && (dirty || next.size !== cached.entries.size) && safeCacheDirectory(dataDirectory)) {
-    saveFileCache(cachePath, next);
+    saveFileCache(cachePath, next, parserVersion);
   }
   return {
     ok: true, records,

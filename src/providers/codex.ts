@@ -16,6 +16,9 @@ import type {
 } from './types';
 import { scanSessionFiles } from './file-cache';
 
+// Older caches dated repeated counters at the last notification.
+const CODEX_PARSER_VERSION = 1;
+
 export interface CodexProviderOptions {
   dataDirectory: string;
 }
@@ -35,6 +38,10 @@ function tokenCounts(usage: ReturnType<typeof asRecord>): {
     cacheReadTokens,
     outputTokens: nonNegativeNumber(usage?.output_tokens)
   };
+}
+
+function hasTokens(counts: ReturnType<typeof tokenCounts>): boolean {
+  return counts.inputTokens + counts.cacheReadTokens + counts.outputTokens > 0;
 }
 
 function projectName(projectPath: string): string {
@@ -112,7 +119,8 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
     if (!usage) continue;
     const counts = tokenCounts(usage);
     const failed = Boolean(payload.error || asText(payload.message) || asText(payload.reason));
-    if (!failed && !counts.inputTokens && !counts.outputTokens && !counts.cacheReadTokens) continue;
+    const billable = hasTokens(counts);
+    if (!failed && !billable) continue;
 
     // A cumulative counter can repeat in rate-limit notifications. Equal deltas alone are valid.
     const total = nonNegativeNumber(asRecord(info?.total_token_usage)?.total_tokens);
@@ -120,9 +128,19 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
       ? `${session}:${asText(payload.response_id) || lineNumber}`
       : `${session}:token:${asText(event.ordinal) || lineNumber}`;
     const key = !explicit && total ? `total:${turn}:${total}` : id;
+    const previous = candidates.get(key)?.record;
+    if (previous && (!billable || (!explicit && hasTokens(previous)))) {
+      // Repeated counters only fill a missing usage time or report a failure.
+      if (billable && !previous.timestampMs) previous.timestampMs = parseTimestampMs(event.timestamp);
+      if (failed) previous.status = 'error';
+      continue;
+    }
+    // Explicit updates may refine counts. An error without usage cannot set the billing date.
+    const timestampMs = previous && hasTokens(previous) && previous.timestampMs
+      ? previous.timestampMs
+      : parseTimestampMs(event.timestamp);
     if (explicit) explicitTurns.add(turn);
     const { projectPath, gitBranch, model } = turns.get(turn) ?? current;
-    const timestampMs = parseTimestampMs(event.timestamp);
     const record: UsageRecord = {
       id, agent: 'codex', sessionId: session,
       timestampMs,
@@ -131,7 +149,7 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
       ...(projectPath ? { projectPath } : {}),
       ...(gitBranch ? { gitBranch } : {}),
       ...counts,
-      status: failed ? 'error' : 'ok'
+      status: failed || previous?.status === 'error' ? 'error' : 'ok'
     };
     candidates.set(key, { turn, explicit, record });
   }
@@ -157,7 +175,7 @@ export class CodexProvider implements UsageProvider {
   scan(context: ProviderContext): Promise<ProviderPayload> {
     return scanSessionFiles(
       this.options.dataDirectory, 'sessions', 'codex-usage-cache.json',
-      this.descriptor.label, context.force, parseSessionFile
+      this.descriptor.label, context.force, parseSessionFile, CODEX_PARSER_VERSION
     );
   }
 }
