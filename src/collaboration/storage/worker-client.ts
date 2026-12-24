@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
+import { safeRecord, type DiagnosticsSink, type DiagnosticEvent } from '../../shared/diagnostics';
 import type {
   CollaborationMutationOperation, CollaborationQueryOperation,
   CollaborationWorkerRequest, CollaborationWorkerResponse,
@@ -13,6 +14,7 @@ type Result = WorkerQueryResult<unknown>;
 type OpenResult = WorkerQueryResult<ProjectConnection>;
 
 export interface CollaborationWorkerClientOptions {
+  diagnostics?: DiagnosticsSink;
   defaultTimeoutMs?: number;
   lateReplyGraceMs?: number;
 }
@@ -42,6 +44,7 @@ interface ActiveRequest {
 }
 
 export class CollaborationWorkerClient {
+  private readonly diagnostics?: DiagnosticsSink;
   private readonly defaultTimeoutMs: number;
   private readonly lateReplyGraceMs: number;
   private worker?: Worker;
@@ -57,6 +60,7 @@ export class CollaborationWorkerClient {
     private readonly workerPath: string,
     options: CollaborationWorkerClientOptions = {}
   ) {
+    this.diagnostics = options.diagnostics;
     this.defaultTimeoutMs = Math.max(1, options.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS);
     this.lateReplyGraceMs = Math.max(1, options.lateReplyGraceMs ?? DEFAULT_LATE_REPLY_GRACE_MS);
   }
@@ -158,7 +162,19 @@ export class CollaborationWorkerClient {
       return Promise.resolve({ ok: false, code: 'WORKER_BUSY', message: 'Worker queue is full.' });
     }
     const callId = ++this.nextCallId;
-    return new Promise(resolve => {
+    const started = Date.now();
+    return new Promise(complete => {
+      const resolve = (result: Result) => {
+        complete(result);
+        if (result.ok) return;
+        const migration = command.type === 'open' && 'migrationPhase' in result;
+        safeRecord(this.diagnostics, {
+          stage: migration ? 'collab.migration' :
+            result.code === 'WORKER_TIMEOUT' ? 'collab.worker.timeout' : 'collab.worker',
+          operation: migration ? result.migrationPhase as DiagnosticEvent['operation'] : command.type,
+          requestId: callId, code: result.code, durationMs: Date.now() - started
+        });
+      };
       // postMessage snapshots immediately. A locally queued command needs the same guarantee.
       if (this.active !== undefined || this.pending.size > 0) {
         try {
@@ -217,6 +233,7 @@ export class CollaborationWorkerClient {
     this.worker = worker;
     const disconnect = (error: WorkerCallFailure, terminate = false): void => {
       if (this.worker !== worker) return;
+      safeRecord(this.diagnostics, { stage: 'collab.worker.lifecycle', operation: 'close', code: error.code });
       if (terminate) this.retire(worker);
       else this.worker = undefined;
       this.invalidate(error);
@@ -236,6 +253,10 @@ export class CollaborationWorkerClient {
         disconnect(invalidResponse(), true);
         return;
       }
+      if (this.active.timedOut) safeRecord(this.diagnostics, {
+        stage: 'collab.worker.lateReply', operation: this.active.type,
+        code: 'WORKER_TIMEOUT', requestId: response.callId
+      });
       if (this.active.graceTimer) clearTimeout(this.active.graceTimer);
       this.active = undefined;
       const pending = this.pending.get(response.callId);

@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="320" viewBox="0 0 1080 320" role="img" aria-labelledby="title desc">
+<title id="title">Codex 按需读取与回执</title>
+<desc id="desc">读取 v4 和 v5 后只确认 v4，v5 仍待核实。</desc>
+<defs>
+<style>text{font-family:Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}.type{font-family:Consolas,"Liberation Mono",monospace}.pencil{font-family:KaiTi,STKaiti,"Kaiti SC","Noto Serif CJK SC",serif}</style>
+<pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse">
+<path d="M-1 1l2 -2M0 5L5 0M4 6l2 -2" stroke="#191914" stroke-width="1.2"/>
+</pattern>
+</defs>
+<rect x="0" y="0" width="1080" height="320" rx="0" fill="#f7f5eb" stroke="none" stroke-width="0"/>
+<g stroke-linejoin="round" stroke-linecap="round">
+<g transform="translate(70 66)" >
+<path d="M2 0H161L178 13V131L161 143H2Z" stroke="#191914" stroke-width="2.6" fill="url(#hatch)" />
+<rect x="0" y="0" width="160" height="143" rx="8" fill="#fffef8" stroke="#191914" stroke-width="3"/>
+<rect x="11" y="11" width="138" height="100" rx="8" fill="#191914" stroke="#191914" stroke-width="1"/>
+<path d="M39 42l24 19 -24 19M76 79H110" stroke="#fffef8" stroke-width="6" fill="none" />
+<circle cx="131" cy="127" r="5" fill="#ec4723" stroke="none" stroke-width="2"/>
+<path d="M19 123v8" stroke="#191914" stroke-width="2.3" fill="none" />
+<path d="M27 123v8" stroke="#191914" stroke-width="2.3" fill="none" />
+<path d="M35 123v8" stroke="#191914" stroke-width="2.3" fill="none" />
+<path d="M43 123v8" stroke="#191914" stroke-width="2.3" fill="none" />
+<path d="M51 123v8" stroke="#191914" stroke-width="2.3" fill="none" />
+<rect x="33" y="144" width="92" height="10" rx="0" fill="#191914" stroke="#191914" stroke-width="1"/>
+<rect x="16" y="155" width="126" height="8" rx="0" fill="#fffef8" stroke="#191914" stroke-width="2"/>
+</g>
+<text x="79" y="270" fill="#191914" font-size="22" font-weight="650" class="" >Codex 终端</text>
+<text x="345" y="95" fill="#191914" font-size="22" font-weight="600" class="type" >get_context</text>
+<path d="M283 114H765" stroke="#191914" stroke-width="2.5" fill="none" />
+<g transform="translate(765 114) rotate(0)" >
+<path d="M0 0l-13 -6 2 6-2 6Z" stroke="none" stroke-width="0" fill="#191914" />
+</g>
+<text x="514" y="95" fill="#656459" font-size="20" font-weight="500" class="" >读取 v4 和 v5</text>
+<text x="345" y="199" fill="#191914" font-size="22" font-weight="600" class="type" >acknowledge</text>
+<text x="514" y="199" fill="#c53517" font-size="20" font-weight="500" class="" >只确认 v4</text>
+<path d="M283 218H765" stroke="#ec4723" stroke-width="2.5" fill="none" />
+<g transform="translate(765 218) rotate(0)" >
+<path d="M0 0l-13 -6 2 6-2 6Z" stroke="none" stroke-width="0" fill="#ec4723" />
+</g>
+<g transform="translate(820 39)" >
+<rect x="4" y="5" width="166" height="91" rx="0" fill="url(#hatch)" stroke="#191914" stroke-width="2"/>
+<rect x="0" y="0" width="166" height="91" rx="0" fill="#fffef8" stroke="#191914" stroke-width="2"/>
+<text x="14" y="34" fill="#191914" font-size="23" font-weight="700" class="type" >v4</text>
+<path d="M62 27H146" stroke="#d5d3c5" stroke-width="2" fill="none" />
+<text x="14" y="71" fill="#191914" font-size="22" font-weight="500" class="" >已接收</text>
+<g transform="translate(110 54) scale(1.15)" >
+<path d="M0 8Q6 12 9 19Q17 6 34 -6" stroke="#ec4723" stroke-width="4" fill="none" />
+</g>
+</g>
+<g transform="translate(820 181)" >
+<rect x="4" y="5" width="166" height="91" rx="0" fill="url(#hatch)" stroke="#191914" stroke-width="2"/>
+<rect x="0" y="0" width="166" height="91" rx="0" fill="#fffef8" stroke="#191914" stroke-width="2"/>
+<text x="14" y="34" fill="#191914" font-size="23" font-weight="700" class="type" >v5</text>
+<path d="M62 27H146" stroke="#d5d3c5" stroke-width="2" fill="none" />
+<text x="14" y="71" fill="#191914" font-size="22" font-weight="500" class="" >待核实</text>
+<circle cx="129" cy="63" r="13" fill="none" stroke="#191914" stroke-width="1.8"/>
+<path d="M129 55V63L136 67" stroke="#191914" stroke-width="1.8" fill="none" />
+</g>
+<g transform="translate(374 270) rotate(-3)" >
+<text x="0" y="0" fill="#c53517" font-size="22" font-weight="500" class="pencil" >许可有效期 15 分钟</text>
+</g>
+<path d="M489 276Q516 271 538 272" stroke="#ec4723" stroke-width="2.1" fill="none" />
+</g>
+</svg>

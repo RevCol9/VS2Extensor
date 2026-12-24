@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="309" viewBox="0 0 1080 309" role="img" aria-labelledby="title desc">
+<title id="title">交接回执</title>
+<desc id="desc">Codex 发布订单分页约定。复制与粘贴完成后，接收一栏仍需独立核实。</desc>
+<defs>
+<style>text{font-family:Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}.type{font-family:Consolas,"Liberation Mono",monospace}.pencil{font-family:KaiTi,STKaiti,"Kaiti SC","Noto Serif CJK SC",serif}</style>
+<pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse">
+<path d="M-1 1l2 -2M0 5L5 0M4 6l2 -2" stroke="#191914" stroke-width="1.2"/>
+</pattern>
+</defs>
+<rect x="0" y="0" width="1080" height="309" rx="0" fill="#f7f5eb" stroke="none" stroke-width="0"/>
+<g stroke-linejoin="round" stroke-linecap="round">
+<g transform="translate(58 48) rotate(-2 214 106)" >
+<rect x="6" y="8" width="428" height="212" rx="0" fill="url(#hatch)" stroke="#191914" stroke-width="1.8"/>
+<rect x="0" y="0" width="428" height="212" rx="0" fill="#fffef8" stroke="#191914" stroke-width="2"/>
+<path d="M33 0V212" stroke="#656459" stroke-width="1.5" fill="none" stroke-dasharray="5 6"/>
+<circle cx="16" cy="17" r="5" fill="#f7f5eb" stroke="#191914" stroke-width="1.3"/>
+<circle cx="16" cy="46.5" r="5" fill="#f7f5eb" stroke="#191914" stroke-width="1.3"/>
+<circle cx="16" cy="76" r="5" fill="#f7f5eb" stroke="#191914" stroke-width="1.3"/>
+<circle cx="16" cy="105.5" r="5" fill="#f7f5eb" stroke="#191914" stroke-width="1.3"/>
+<circle cx="16" cy="135" r="5" fill="#f7f5eb" stroke="#191914" stroke-width="1.3"/>
+<circle cx="16" cy="164.5" r="5" fill="#f7f5eb" stroke="#191914" stroke-width="1.3"/>
+<circle cx="16" cy="194" r="5" fill="#f7f5eb" stroke="#191914" stroke-width="1.3"/>
+<text x="55" y="44" fill="#191914" font-size="28" font-weight="700" class="" >Codex</text>
+<text x="157" y="43" fill="#656459" font-size="19" font-weight="500" class="" >接口会话</text>
+<text x="366" y="43" fill="#c53517" font-size="23" font-weight="600" class="type" >v2</text>
+<path d="M53 63H407" stroke="#191914" stroke-width="2" fill="none" />
+<text x="54" y="103" fill="#191914" font-size="24" font-weight="600" class="" >订单分页</text>
+<text x="54" y="143" fill="#191914" font-size="22" font-weight="600" class="type" >next_cursor</text>
+<text x="201" y="143" fill="#191914" font-size="21" font-weight="500" class="" >为空时停止翻页</text>
+<path d="M53 166H407" stroke="#d5d3c5" stroke-width="1.5" fill="none" />
+<text x="54" y="195" fill="#656459" font-size="17" font-weight="500" class="" >主题</text>
+<text x="105" y="195" fill="#656459" font-size="17" font-weight="500" class="" >接口协议</text>
+<g transform="translate(331 179) rotate(-9)" >
+<rect x="-42" y="-18" width="109" height="37" rx="0" fill="none" stroke="#ec4723" stroke-width="2.3"/>
+<rect x="-38" y="-14" width="101" height="29" rx="0" fill="none" stroke="#ec4723" stroke-width="1"/>
+<text x="-24" y="9" fill="#c53517" font-size="22" font-weight="700" class="" letter-spacing="3">已发布</text>
+</g>
+</g>
+<path d="M515 143Q562 122 604 141M586 129L606 142L583 145" stroke="#191914" stroke-width="3.3" fill="none" />
+<text x="650" y="70" fill="#191914" font-size="28" font-weight="700" class="" >Claude Code</text>
+<text x="844" y="69" fill="#656459" font-size="19" font-weight="500" class="" >测试会话</text>
+<path d="M650 87H1014M650 92H1014" stroke="#191914" stroke-width="1.5" fill="none" />
+<g transform="translate(654 117)" >
+<rect x="0" y="0" width="21" height="21" rx="0" fill="#fffef8" stroke="#191914" stroke-width="1.8"/>
+<text x="42" y="19" fill="#191914" font-size="23" font-weight="500" class="" >核对交接预览</text>
+<g transform="translate(1 -2) scale(0.92)" >
+<path d="M0 8Q6 12 9 19Q17 6 34 -6" stroke="#ec4723" stroke-width="4" fill="none" />
+</g>
+</g>
+<g transform="translate(654 163)" >
+<rect x="0" y="0" width="21" height="21" rx="0" fill="#fffef8" stroke="#191914" stroke-width="1.8"/>
+<text x="42" y="19" fill="#191914" font-size="23" font-weight="500" class="" >复制并粘贴</text>
+<g transform="translate(1 -2) scale(0.92)" >
+<path d="M0 8Q6 12 9 19Q17 6 34 -6" stroke="#ec4723" stroke-width="4" fill="none" />
+</g>
+</g>
+<g transform="translate(654 209)" >
+<rect x="0" y="0" width="21" height="21" rx="0" fill="#fffef8" stroke="#191914" stroke-width="1.8"/>
+<text x="42" y="19" fill="#191914" font-size="23" font-weight="500" class="" >核实已收到</text>
+</g>
+<path d="M683 211C675 194 637 198 639 220S681 244 686 222Q687 207 673 203" stroke="#ec4723" stroke-width="2.6" fill="none" />
+<g transform="translate(866 214) rotate(-7)" >
+<text x="0" y="0" fill="#c53517" font-size="24" font-weight="500" class="pencil" >别漏了这步</text>
+</g>
+<path d="M971 216Q921 266 823 229M834 228L820 228L830 240" stroke="#ec4723" stroke-width="2.3" fill="none" />
+</g>
+</svg>

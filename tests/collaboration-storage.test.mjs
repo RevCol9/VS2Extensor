@@ -50,7 +50,7 @@ test('F05 schema v8 migration is atomic and does not infer dependencies from his
       ('g',2,'one',1,NULL,'api','second','new',0,'active',2);
   `);
   const failed = runMigrations(db, PROJECT_ID, { migrations: [...old, {
-    version: 8, up(database, id) { MIGRATIONS[7].up(database, id); throw Error('interrupted'); }
+    ...MIGRATIONS[7], up(database, id) { MIGRATIONS[7].up(database, id); throw Error('interrupted'); }
   }] });
   assert.equal(failed.ok, false);
   assert.equal(readUserVersion(db), 7);
@@ -323,7 +323,7 @@ test('R2 blocks wrong projects before backup, migration or changing journal mode
     const before = journal();
     let touches = 0;
     const result = runMigrations(db, PROJECT_ID, {
-      migrations: [...MIGRATIONS, { version: SCHEMA_VERSION + 1, up() { touches++; } }],
+      migrations: [...MIGRATIONS, { version: SCHEMA_VERSION + 1, schema: {}, up() { touches++; } }],
       backup() { touches++; }
     });
     assert.equal(result.ok ? null : result.code, 'PROJECT_MISMATCH');
@@ -335,6 +335,71 @@ test('R2 blocks wrong projects before backup, migration or changing journal mode
     assert.equal(journal(), before);
   } finally {
     db.close();
+  }
+});
+
+test('F10 rejects a missing migration declaration before backup or execution', t => {
+  const { db } = memoryStore(t);
+  let touched = false;
+  const step = { version: SCHEMA_VERSION + 1, up() { touched = true; } };
+  const result = runMigrations(db, PROJECT_ID, {
+    migrations: [...MIGRATIONS, /** @type {any} */ (step)], backup() { touched = true; }
+  });
+  assert.equal(result.ok ? null : result.code, 'SCHEMA_UNSUPPORTED');
+  assert.equal(touched, false);
+  assert.equal(readUserVersion(db), SCHEMA_VERSION);
+});
+
+test('F10 undeclared tables, columns, indexes and triggers roll back the entire upgrade', t => {
+  const { db } = memoryStore(t);
+  for (const sql of [
+    'CREATE TABLE unlisted(id INTEGER PRIMARY KEY)',
+    'ALTER TABLE groups ADD COLUMN extra TEXT',
+    'CREATE INDEX extra_index ON groups(name)',
+    'CREATE TRIGGER extra_trigger AFTER INSERT ON groups BEGIN SELECT 1; END',
+    'CREATE TRIGGER groups AFTER INSERT ON groups BEGIN SELECT 1; END',
+    'CREATE VIEW extra_view AS SELECT id FROM groups'
+  ]) {
+    const result = runMigrations(db, PROJECT_ID, { migrations: [...MIGRATIONS, {
+      version: SCHEMA_VERSION + 1, schema: {}, up(database) { database.exec(sql); }
+    }] });
+    assert.equal(result.ok ? null : result.code, 'SCHEMA_UNKNOWN', sql);
+    assert.equal(readUserVersion(db), SCHEMA_VERSION);
+    assert.ok(runMigrations(db, PROJECT_ID).ok);
+  }
+});
+
+test('F10 reopens every historical schema and detects missing and unexpected objects', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  for (let i = 1; i <= SCHEMA_VERSION; i++) {
+    const migrations = MIGRATIONS.slice(0, i);
+    assert.ok(runMigrations(db, PROJECT_ID, { migrations }).ok);
+    const reopened = runMigrations(db, PROJECT_ID, { migrations });
+    assert.ok(reopened.ok && !reopened.upgraded);
+  }
+  const index = 'CREATE INDEX test_idx ON test_only(value)';
+  const migrations = [...MIGRATIONS, {
+    version: SCHEMA_VERSION + 1,
+    schema: { tables: { test_only: 'id, value' }, indexes: { test_idx: index } },
+    up(/** @type {DatabaseSync} */ database) {
+      database.exec('CREATE TABLE test_only(id INTEGER PRIMARY KEY, value TEXT);' + index);
+    }
+  }];
+  assert.ok(runMigrations(db, PROJECT_ID, { migrations }).ok);
+  assert.ok(runMigrations(db, PROJECT_ID, { migrations }).ok);
+  for (const sql of [
+    'DROP TABLE test_only', 'DROP INDEX test_idx', 'CREATE TABLE extra(id INTEGER)',
+    'ALTER TABLE test_only ADD COLUMN extra TEXT GENERATED ALWAYS AS (value) VIRTUAL',
+    'ALTER TABLE test_only RENAME COLUMN value TO other',
+    'CREATE INDEX another ON test_only(value)',
+    'DROP INDEX test_idx; CREATE INDEX test_idx ON test_only(id)'
+  ]) {
+    db.exec(sql);
+    const result = runMigrations(db, PROJECT_ID, { migrations });
+    assert.equal(result.ok ? null : result.code, 'SCHEMA_UNKNOWN', sql);
+    db.exec('DROP TABLE IF EXISTS extra; DROP TABLE IF EXISTS test_only');
+    migrations.at(-1)?.up(db, PROJECT_ID);
   }
 });
 
@@ -407,7 +472,7 @@ test('R2 rolls back failed migration postconditions and preserves the original v
     "PRAGMA defer_foreign_keys = ON; UPDATE subscriptions SET member_id = 'missing'"
   ]) {
     const result = runMigrations(db, PROJECT_ID, {
-      migrations: [...MIGRATIONS, { version: SCHEMA_VERSION + 1, up(d) { d.exec(sql); } }]
+      migrations: [...MIGRATIONS, { version: SCHEMA_VERSION + 1, schema: {}, up(d) { d.exec(sql); } }]
     });
     assert.equal(result.ok, false, sql);
     assert.equal(readUserVersion(db), SCHEMA_VERSION);
@@ -927,6 +992,7 @@ test('backs up WAL data under lock and rolls back an interrupted file migration'
       },
       migrations: [...MIGRATIONS, {
         version: SCHEMA_VERSION + 1,
+        schema: {},
         up(db) {
           started = true;
           db.exec("UPDATE groups SET name = 'Corrupted'");
@@ -965,6 +1031,7 @@ test('R2 stops before applying changes if the backup fails, then upgrades only o
   /** @type {import('../src/collaboration/storage/migrations').Migration[]} */
   const migrations = [...MIGRATIONS, {
     version: SCHEMA_VERSION + 1,
+    schema: { tables: { test_only: 'id' } },
     up(database) {
       calls++;
       database.exec('CREATE TABLE test_only(id INTEGER PRIMARY KEY)');

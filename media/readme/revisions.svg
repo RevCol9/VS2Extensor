@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="322" viewBox="0 0 1080 322" role="img" aria-labelledby="title desc">
+<title id="title">分页协议的两次修订</title>
+<desc id="desc">v3 依赖的 v2 已失效。将接口更新到 v4，复核后发布依赖 v4 的 v5。</desc>
+<defs>
+<style>text{font-family:Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}.type{font-family:Consolas,"Liberation Mono",monospace}.pencil{font-family:KaiTi,STKaiti,"Kaiti SC","Noto Serif CJK SC",serif}</style>
+</defs>
+<rect x="0" y="0" width="1080" height="322" rx="0" fill="#f7f5eb" stroke="none" stroke-width="0"/>
+<g stroke-linejoin="round" stroke-linecap="round">
+<text x="55" y="70" fill="#656459" font-size="21" font-weight="500" class="" >接口协议</text>
+<text x="55" y="235" fill="#656459" font-size="21" font-weight="500" class="" >测试验证</text>
+<path d="M176 61H961M176 226H961" stroke="#d5d3c5" stroke-width="2" fill="none" />
+<path d="M225 61C334 61 277 226 400 226" stroke="#656459" stroke-width="2.7" fill="none" />
+<path d="M225 61H666M400 226H838" stroke="#191914" stroke-width="2.5" fill="none" />
+<g transform="translate(638 61) rotate(0)" >
+<path d="M0 0l-13 -6 2 6-2 6Z" stroke="none" stroke-width="0" fill="#191914" />
+</g>
+<g transform="translate(630 226) rotate(0)" >
+<path d="M0 0l-13 -6 2 6-2 6Z" stroke="none" stroke-width="0" fill="#191914" />
+</g>
+<path d="M666 61C780 61 838 76 838 195" stroke="#ec4723" stroke-width="4" fill="none" />
+<g transform="translate(838 200) rotate(90)" >
+<path d="M0 0l-13 -6 2 6-2 6Z" stroke="none" stroke-width="0" fill="#ec4723" />
+</g>
+<g transform="translate(225 61)" >
+<circle cx="0" cy="0" r="26" fill="#191914" stroke="none" stroke-width="2"/>
+<text x="-14" y="7" fill="#fffef8" font-size="22" font-weight="700" class="type" >v2</text>
+</g>
+<g transform="translate(400 226)" >
+<circle cx="0" cy="0" r="26" fill="#191914" stroke="none" stroke-width="2"/>
+<text x="-14" y="7" fill="#fffef8" font-size="22" font-weight="700" class="type" >v3</text>
+</g>
+<g transform="translate(666 61)" >
+<circle cx="0" cy="0" r="26" fill="#ec4723" stroke="none" stroke-width="2"/>
+<text x="-14" y="7" fill="#fffef8" font-size="22" font-weight="700" class="type" >v4</text>
+</g>
+<g transform="translate(838 226)" >
+<circle cx="0" cy="0" r="26" fill="#ec4723" stroke="none" stroke-width="2"/>
+<text x="-14" y="7" fill="#fffef8" font-size="22" font-weight="700" class="type" >v5</text>
+</g>
+<text x="270" y="46" fill="#191914" font-size="22" font-weight="500" class="" >判断空游标</text>
+<text x="709" y="46" fill="#191914" font-size="22" font-weight="600" class="" >读取 has_more</text>
+<text x="290" y="285" fill="#656459" font-size="22" font-weight="500" class="" >测试空游标</text>
+<text x="685" y="285" fill="#191914" font-size="22" font-weight="600" class="" >测试 has_more = false</text>
+<path d="M281 280Q346 272 423 273M302 129l28 30M331 126l-33 36" stroke="#ec4723" stroke-width="3" fill="none" />
+<g transform="translate(363 152) rotate(-5)" >
+<text x="0" y="0" fill="#c53517" font-size="23" font-weight="500" class="pencil" >旧前置失效</text>
+</g>
+<g transform="translate(870 144) rotate(-5)" >
+<text x="0" y="0" fill="#c53517" font-size="23" font-weight="500" class="pencil" >重新指定前置</text>
+</g>
+<path d="M866 151Q913 148 980 141" stroke="#ec4723" stroke-width="1.6" fill="none" />
+</g>
+</svg>

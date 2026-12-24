@@ -158,8 +158,8 @@
     "typecheck": "tsc --noEmit",
     "check": "node --check dist/extension.cjs && node --check dist/scan-worker.cjs && node --check dist/collaboration-worker.cjs && node --check dist/pairing-worker.cjs && node --check dist/context-mcp.cjs",
     "verify:real": "tsx scripts/verify-real-usage.mjs",
-    "vscode:prepublish": "npm run build && npm run check",
-    "package": "vsce package"
+    "vscode:prepublish": "npm run build && npm run check && node --test tests/package.test.mjs",
+    "package": "vsce package --no-dependencies"
   },
   "devDependencies": {
     "@types/node": "^22.13.0",

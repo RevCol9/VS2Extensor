@@ -19,6 +19,7 @@ import type {
   WebviewMessage
 } from './shared/types';
 import { ScanWorkerClient } from './worker/client';
+import { createLineDiagnosticsSink, safeRecord, type DiagnosticsSink } from './shared/diagnostics';
 import { RefreshQueue } from './worker/refresh-queue';
 import { getWebviewHtml } from './webview.mjs';
 import {
@@ -49,19 +50,20 @@ class UsageViewProvider implements vscode.Disposable {
   private watchers: vscode.FileSystemWatcher[] = [];
   private viewDisposables: vscode.Disposable[] = [];
 
-  constructor(private readonly context: vscode.ExtensionContext) {
+  constructor(private readonly context: vscode.ExtensionContext, private readonly diagnostics?: DiagnosticsSink) {
     this.status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 85);
     this.status.command = 'extensor.openDashboard';
     this.status.name = 'Extensor';
     this.status.text = '$(graph) Extensor';
     this.status.show();
     this.scanWorker = new ScanWorkerClient(
-      vscode.Uri.joinPath(context.extensionUri, 'dist', 'scan-worker.cjs').fsPath
+      vscode.Uri.joinPath(context.extensionUri, 'dist', 'scan-worker.cjs').fsPath, diagnostics
     );
     const collabWorker = new CollaborationWorkerClient(
-      vscode.Uri.joinPath(context.extensionUri, 'dist', 'collaboration-worker.cjs').fsPath
+      vscode.Uri.joinPath(context.extensionUri, 'dist', 'collaboration-worker.cjs').fsPath, { diagnostics }
     );
     this.collab = new CollaborationHostController({
+      diagnostics,
       workerClient: collabWorker,
       approvePairing: pairingDialog(vscode.Uri.joinPath(context.extensionUri, 'dist', 'pairing-worker.cjs').fsPath),
       codexAvailable,
@@ -303,6 +305,11 @@ class UsageViewProvider implements vscode.Disposable {
 
     this.scanningRevision = undefined;
     if (revision !== this.revision) return;
+    if (!snapshot.ok || snapshot.providerFailures?.length) safeRecord(this.diagnostics, {
+      stage: 'usage.refresh', operation: 'refresh', durationMs: snapshot.durationMs,
+      code: snapshot.ok ? 'PROVIDER_FAILED' : snapshot.code,
+      count: snapshot.ok ? snapshot.providerFailures?.length : undefined
+    });
     if (view?.visible && this.webviewReady) {
       const message = { type: 'snapshot', ...snapshot } as ExtensionToWebviewMessage;
       void view.webview.postMessage(message);
@@ -402,8 +409,14 @@ function compact(value: number): string {
   return (number / 1e9).toFixed(1) + 'B';
 }
 
-export function activate(context: vscode.ExtensionContext): void {
-  const provider = new UsageViewProvider(context);
+export function activate(context: vscode.ExtensionContext, options: { diagnostics?: DiagnosticsSink } = {}): void {
+  let diagnostics = options.diagnostics;
+  if (!diagnostics && vscode.window.createOutputChannel) {
+    const output = vscode.window.createOutputChannel('Extensor');
+    context.subscriptions.push(output);
+    diagnostics = createLineDiagnosticsSink(line => output.appendLine(line));
+  }
+  const provider = new UsageViewProvider(context, diagnostics);
   const disposables: vscode.Disposable[] = [
     vscode.window.registerWebviewViewProvider(VIEW_ID, provider),
     vscode.commands.registerCommand('extensor.refresh', () => provider.refresh(true)),

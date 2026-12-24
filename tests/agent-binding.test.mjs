@@ -203,7 +203,7 @@ test('M07-03 v6 migration rolls back safely and never converts a manual epoch in
     INSERT INTO session_epochs (session_id, epoch, needs_restore) VALUES ('a',2,1);
     INSERT INTO bindings VALUES ('a','b','local:${process.platform}','codex','install','thread','',NULL);
   `);
-  const broken = { version: 7, up(/** @type {DatabaseSync} */ database, /** @type {string} */ id) {
+  const broken = { ...MIGRATIONS[6], up(/** @type {DatabaseSync} */ database, /** @type {string} */ id) {
     MIGRATIONS[6].up(database, id);
     throw Error('interruption');
   } };
@@ -390,7 +390,7 @@ test('M06-06 v5 migration preserves manual receipts and indeterminate sends, inc
     INSERT INTO receipts VALUES ('g','ma',1,42);
     INSERT INTO context_claims VALUES ('g','ma',2,'old','plan','owner','${'b'.repeat(64)}',NULL);
   `);
-  const broken = { version: 6, up(/** @type {DatabaseSync} */ database, /** @type {string} */ id) {
+  const broken = { ...MIGRATIONS[5], up(/** @type {DatabaseSync} */ database, /** @type {string} */ id) {
     MIGRATIONS[5].up(database, id);
     throw Error('interruption');
   } };
@@ -524,7 +524,7 @@ test('M06-04 v3 migration rolls back on error, then preserves bindings without g
       INSERT INTO commands VALUES ('manager', 'old', 'bindSession', 'hash', 'ref');
     `);
     const failed = runMigrations(db, projectId, { migrations: [...old, {
-      version: 4, up(database, id) { MIGRATIONS[3].up(database, id); throw Error('interrupted'); }
+      ...MIGRATIONS[3], up(database, id) { MIGRATIONS[3].up(database, id); throw Error('interrupted'); }
     }] });
     assert.equal(failed.ok, false);
     assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 3);
@@ -593,7 +593,7 @@ test('M06-02 v2 upgrade keeps manager commands and rolls back a failed migration
     assert.ok(runMigrations(db, projectId, { migrations: old }).ok);
     db.exec("INSERT INTO commands VALUES ('same', 'legacy', 'hash', 'ref')");
     assert.equal(runMigrations(db, projectId, { migrations: [...old, {
-      version: 3, up(database, id) { MIGRATIONS[2].up(database, id); throw Error('fault'); }
+      ...MIGRATIONS[2], up(database, id) { MIGRATIONS[2].up(database, id); throw Error('fault'); }
     }] }).ok, false);
     assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 2);
     assert.ok(runMigrations(db, projectId).ok);

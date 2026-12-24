@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="305" viewBox="0 0 1080 305" role="img" aria-labelledby="title desc">
+<title id="title">压缩后的恢复预览</title>
+<desc id="desc">会话职责、已接收的 v4 和未关闭问题一同进入恢复预览。</desc>
+<defs>
+<style>text{font-family:Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}.type{font-family:Consolas,"Liberation Mono",monospace}.pencil{font-family:KaiTi,STKaiti,"Kaiti SC","Noto Serif CJK SC",serif}</style>
+</defs>
+<rect x="0" y="0" width="1080" height="305" rx="0" fill="#f7f5eb" stroke="none" stroke-width="0"/>
+<g stroke-linejoin="round" stroke-linecap="round">
+<g transform="translate(57 52)" >
+<rect x="7" y="8" width="371" height="194" rx="0" fill="#191914" stroke="#191914" stroke-width="2"/>
+<rect x="0" y="0" width="371" height="194" rx="0" fill="#fffef8" stroke="#191914" stroke-width="2"/>
+<path d="M0 39H370" stroke="#d5d3c5" stroke-width="1" fill="none" />
+<path d="M0 78H370" stroke="#d5d3c5" stroke-width="1" fill="none" />
+<path d="M0 117H370" stroke="#d5d3c5" stroke-width="1" fill="none" />
+<path d="M0 156H370" stroke="#d5d3c5" stroke-width="1" fill="none" />
+<circle cx="25" cy="13" r="4" fill="#191914" stroke="none" stroke-width="2"/>
+<path d="M25 12v-23" stroke="#191914" stroke-width="4.5" fill="none" />
+<circle cx="71" cy="13" r="4" fill="#191914" stroke="none" stroke-width="2"/>
+<path d="M71 12v-23" stroke="#191914" stroke-width="4.5" fill="none" />
+<circle cx="117" cy="13" r="4" fill="#191914" stroke="none" stroke-width="2"/>
+<path d="M117 12v-23" stroke="#191914" stroke-width="4.5" fill="none" />
+<circle cx="163" cy="13" r="4" fill="#191914" stroke="none" stroke-width="2"/>
+<path d="M163 12v-23" stroke="#191914" stroke-width="4.5" fill="none" />
+<circle cx="209" cy="13" r="4" fill="#191914" stroke="none" stroke-width="2"/>
+<path d="M209 12v-23" stroke="#191914" stroke-width="4.5" fill="none" />
+<circle cx="255" cy="13" r="4" fill="#191914" stroke="none" stroke-width="2"/>
+<path d="M255 12v-23" stroke="#191914" stroke-width="4.5" fill="none" />
+<circle cx="301" cy="13" r="4" fill="#191914" stroke="none" stroke-width="2"/>
+<path d="M301 12v-23" stroke="#191914" stroke-width="4.5" fill="none" />
+<circle cx="347" cy="13" r="4" fill="#191914" stroke="none" stroke-width="2"/>
+<path d="M347 12v-23" stroke="#191914" stroke-width="4.5" fill="none" />
+<path d="M43 1V193" stroke="#f19377" stroke-width="1.5" fill="none" />
+<path d="M315 0h29v67l-14 -11 -15 11Z" stroke="#ec4723" stroke-width="1" fill="#ec4723" />
+<text x="60" y="71" fill="#191914" font-size="25" font-weight="650" class="" >测试会话</text>
+<text x="60" y="110" fill="#191914" font-size="21" font-weight="500" class="" >订单分页已更新至 v4</text>
+<text x="60" y="149" fill="#191914" font-size="21" font-weight="500" class="" >游标过期返回什么错误码？</text>
+<path d="M59 153Q165 151 314 154" stroke="#ec4723" stroke-width="2.5" fill="none" />
+</g>
+<g transform="translate(468 106) rotate(-5)" >
+<text x="0" y="0" fill="#c53517" font-size="24" font-weight="500" class="pencil" >压缩后</text>
+</g>
+<path d="M457 137Q501 162 557 134M542 130L560 133L550 148" stroke="#ec4723" stroke-width="3.2" fill="none" />
+<path d="M600 41H1025V260H600V231l6 -13l-6 -13l6 -13l-6 -13l6 -13l-6 -13l6 -13l-6 -13l6 -13l-6 -13l6 -13l-6 -13l6 -13Z" stroke="#191914" stroke-width="1.9" fill="#fffef8" />
+<text x="629" y="84" fill="#c53517" font-size="24" font-weight="600" class="type" >>
+</text>
+<text x="659" y="84" fill="#191914" font-size="23" font-weight="700" class="" >恢复预览</text>
+<path d="M627 103H1000" stroke="#656459" stroke-width="1.5" fill="none" stroke-dasharray="5 6"/>
+<text x="629" y="144" fill="#656459" font-size="21" font-weight="500" class="" >职责</text>
+<text x="707" y="144" fill="#191914" font-size="21" font-weight="500" class="" >订单接口回归测试</text>
+<text x="629" y="185" fill="#656459" font-size="21" font-weight="500" class="" >约定</text>
+<text x="707" y="185" fill="#191914" font-size="21" font-weight="500" class="" >按 has_more 判断结束</text>
+<path d="M622 206L992 203L988 233L624 235Z" stroke="none" stroke-width="0" fill="#ffd6bd" />
+<text x="629" y="228" fill="#c53517" font-size="21" font-weight="600" class="" >阻塞</text>
+<text x="707" y="228" fill="#191914" font-size="21" font-weight="500" class="" >游标过期的错误码待确认</text>
+</g>
+</svg>

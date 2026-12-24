@@ -46,49 +46,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run package
-      - name: Inspect VSIX contents
+      - name: Seed synthetic local data
         run: |
-          python3 - <<'PY'
-          import glob, zipfile
-
-          vsix_files = glob.glob('extensor-*.vsix')
-          assert len(vsix_files) == 1, f'Expected 1 VSIX, found {vsix_files}'
-          with zipfile.ZipFile(vsix_files[0]) as zf:
-              names = set(zf.namelist())
-
-          required = [
-              'extension/package.json',
-              'extension/dist/extension.cjs',
-              'extension/dist/scan-worker.cjs',
-              'extension/dist/collaboration-worker.cjs',
-              'extension/dist/pairing-worker.cjs',
-              'extension/dist/context-mcp.cjs',
-              'extension/media/activity.svg',
-              'extension/LICENSE.txt',
-              'extension/THIRD_PARTY_NOTICES.md',
-              'extension/vendor/agy-core/LICENSE',
-          ]
-          missing = [p for p in required if p not in names]
-          assert not missing, f'Missing VSIX entries: {missing}'
-
-          forbidden_prefixes = (
-              'extension/src/',
-              'extension/tests/',
-              'extension/docs/',
-              'extension/scripts/',
-              'extension/.github/',
-              'extension/node_modules/',
-          )
-          forbidden_exact = {
-              'extension/package-lock.json',
-              'extension/tsconfig.json',
-              'extension/CONTRIBUTING.md',
-          }
-          leaked = [
-              n for n in sorted(names)
-              if n.startswith(forbidden_prefixes) or n in forbidden_exact or n.endswith('.map')
-          ]
-          assert not leaked, f'Unexpected VSIX entries: {leaked}'
-          print(f'Verified {vsix_files[0]} ({len(names)} entries)')
-          PY
+          mkdir -p profile/plugin_data/extensor/collaboration/v1/p profile/sessions
+          touch profile/plugin_data/extensor/collaboration/v1/p/state.sqlite
+          touch profile/plugin_data/extensor/codex-usage-cache.json profile/sessions/rollout-demo.jsonl
+      - run: npm run package
+      - name: Inspect exact VSIX contents
+        run: python3 scripts/check-vsix.py

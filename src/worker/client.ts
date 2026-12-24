@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads';
+import { safeRecord, type DiagnosticsSink } from '../shared/diagnostics';
 import type { UsageSnapshot } from '../shared/types';
 import type {
   ScanWorkerRequest,
@@ -14,12 +15,21 @@ export class ScanWorkerClient {
   private disposed = false;
   private requestCounter = 0;
 
-  constructor(private readonly workerPath: string) {}
+  constructor(private readonly workerPath: string, private readonly diagnostics?: DiagnosticsSink) {}
 
-  scan(
+  async scan(
     options: WorkerScanOptions,
     timeoutMs = DEFAULT_TIMEOUT_MS
   ): Promise<UsageSnapshot> {
+    const started = Date.now();
+    const snapshot = await this.runScan(options, timeoutMs);
+    if (!snapshot.ok) safeRecord(this.diagnostics, {
+      stage: 'scan.worker', operation: 'scan', code: snapshot.code, durationMs: Date.now() - started
+    });
+    return snapshot;
+  }
+
+  private runScan(options: WorkerScanOptions, timeoutMs: number): Promise<UsageSnapshot> {
     if (this.disposed) {
       return Promise.resolve(this.failure('Extensor scan worker is disposed.', options, 'WORKER_FAILED'));
     }

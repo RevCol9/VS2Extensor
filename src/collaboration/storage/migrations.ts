@@ -1,8 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { StorageErrorCode } from './types';
 
+interface Schema {
+  tables: Record<string, string>;
+  indexes: Record<string, string>;
+}
+
 export interface Migration {
   version: number;
+  // Declare new objects and the full column order of changed tables. {} is data-only.
+  schema: Partial<Schema>;
   up(database: DatabaseSync, projectId: string): void;
 }
 
@@ -13,7 +20,9 @@ export type MigrationResult =
     stateRevision: number;
     upgraded: boolean;
   }
-  | { ok: false; code: StorageErrorCode; message: string };
+  | { ok: false; code: StorageErrorCode; message: string; migrationPhase: MigrationPhase };
+
+type MigrationPhase = 'declaration' | 'preflight' | 'backup' | 'apply' | 'verify' | 'commit';
 
 export interface MigrationOptions {
   migrations?: readonly Migration[];
@@ -34,9 +43,27 @@ const approvalIndexes = {
   approvals_binding: 'CREATE INDEX approvals_binding ON approvals(binding_id, expires_ms)'
 };
 
-export const MIGRATIONS: readonly Migration[] = Object.freeze([
+const claimsIndex = 'CREATE INDEX claims_plan ON context_claims(plan_id)';
+const dependenciesIndex = 'CREATE INDEX dependencies_by_required ON revision_dependencies(group_id, required_seq)';
+const bindingColumns = 'session_id, id, environment_id, adapter_id, installation_id, native_session_id, native_agent_id';
+const claimColumns = 'group_id, member_id, seq, binding_id, plan_id, owner, digest, lease_until_ms';
+
+export const MIGRATIONS = Object.freeze<Migration[]>([
   {
     version: 1,
+    schema: {
+      tables: {
+        meta: 'singleton, project_id, state_rev',
+        groups: 'id, name',
+        sessions: 'id, agent, name, role, rules, file_label, work_note, mode',
+        memberships: 'group_id, id, session_id, joined_ms, left_ms',
+        subscriptions: 'group_id, member_id, topic',
+        revisions: 'group_id, seq, subject, base_seq, author_member, topic, title, body, critical, status, published_ms',
+        receipts: 'group_id, member_id, seq, received_ms',
+        commands: 'request_id, operation, input_hash, result_ref'
+      },
+      indexes: v1Indexes
+    },
     up(database, projectId) {
       database.exec(`
         CREATE TABLE meta (
@@ -121,6 +148,14 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   },
   {
     version: 2,
+    schema: {
+      tables: {
+        session_epochs: 'session_id, epoch, needs_restore, open_blockers_json, last_saved_ms',
+        compaction_events: 'session_id, event_key, source, outcome, resulting_epoch, occurred_ms',
+        restore_records: 'id, session_id, epoch, plan_digest, status, byte_length, omitted_count, created_ms, confirmed_ms'
+      },
+      indexes: v2Indexes
+    },
     up(database) {
       database.exec(`
         CREATE TABLE session_epochs (
@@ -158,6 +193,10 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   },
   {
     version: 3,
+    schema: { tables: {
+      commands: 'actor_id, request_id, operation, input_hash, result_ref',
+      bindings: bindingColumns
+    } },
     up(database) {
       database.exec(`
         ALTER TABLE commands RENAME TO commands_v2;
@@ -187,6 +226,10 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   },
   {
     version: 4,
+    schema: {
+      tables: { approvals: 'group_id, member_id, seq, binding_id, digest, expires_ms' },
+      indexes: approvalIndexes
+    },
     up(database) {
       database.exec(`
         CREATE TABLE approvals (
@@ -206,6 +249,10 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   },
   {
     version: 5,
+    schema: {
+      tables: { bindings: bindingColumns + ', pull_owner', context_claims: claimColumns },
+      indexes: { claims_plan: claimsIndex }
+    },
     up(database) {
       database.exec(`
         ALTER TABLE bindings ADD COLUMN pull_owner TEXT;
@@ -222,12 +269,16 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
           FOREIGN KEY (group_id, member_id) REFERENCES memberships(group_id, id) ON DELETE CASCADE,
           FOREIGN KEY (group_id, seq) REFERENCES revisions(group_id, seq) ON DELETE CASCADE
         ) STRICT;
-        CREATE INDEX claims_plan ON context_claims(plan_id);
       `);
+      database.exec(claimsIndex);
     }
   },
   {
     version: 6,
+    schema: { tables: {
+      receipts: 'group_id, member_id, seq, received_ms, source',
+      context_claims: claimColumns + ', outcome'
+    } },
     up(database) {
       database.exec(`
         ALTER TABLE receipts ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'
@@ -239,6 +290,7 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   },
   {
     version: 7,
+    schema: { tables: { native_restores: 'binding_id, epoch, correlation_key, restore_id, owner' } },
     up(database) {
       database.exec(`
         CREATE TABLE native_restores (
@@ -255,6 +307,10 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
   },
   {
     version: 8,
+    schema: {
+      tables: { revision_dependencies: 'group_id, seq, required_seq' },
+      indexes: { dependencies_by_required: dependenciesIndex }
+    },
     up(database) {
       database.exec(`
         CREATE TABLE revision_dependencies (
@@ -265,86 +321,65 @@ export const MIGRATIONS: readonly Migration[] = Object.freeze([
           FOREIGN KEY (group_id, seq) REFERENCES revisions(group_id, seq) ON DELETE CASCADE,
           FOREIGN KEY (group_id, required_seq) REFERENCES revisions(group_id, seq) ON DELETE CASCADE
         ) STRICT;
-        CREATE INDEX dependencies_by_required ON revision_dependencies(group_id, required_seq);
       `);
+      database.exec(dependenciesIndex);
     }
   }
 ]);
 
-// Only migration paths scan data. Reopening checks the catalog and the singleton row.
-const v1Columns: Record<string, string> = {
-  meta: 'singleton, project_id, state_rev',
-  groups: 'id, name',
-  sessions: 'id, agent, name, role, rules, file_label, work_note, mode',
-  memberships: 'group_id, id, session_id, joined_ms, left_ms',
-  subscriptions: 'group_id, member_id, topic',
-  revisions: 'group_id, seq, subject, base_seq, author_member, topic, title, body, critical, status, published_ms',
-  receipts: 'group_id, member_id, seq, received_ms',
-  commands: 'request_id, operation, input_hash, result_ref'
-};
-
-const v2Columns: Record<string, string> = {
-  ...v1Columns,
-  session_epochs: 'session_id, epoch, needs_restore, open_blockers_json, last_saved_ms',
-  compaction_events: 'session_id, event_key, source, outcome, resulting_epoch, occurred_ms',
-  restore_records: 'id, session_id, epoch, plan_digest, status, byte_length, omitted_count, created_ms, confirmed_ms'
-};
-
-const v3Columns = {
-  ...v2Columns,
-  commands: 'actor_id, ' + v1Columns.commands,
-  bindings: 'session_id, id, environment_id, adapter_id, installation_id, native_session_id, native_agent_id'
-};
-
-function columnsForVersion(version: number): Record<string, string> {
-  if (version >= 8) return { ...columnsForVersion(7), revision_dependencies: 'group_id, seq, required_seq' };
-  if (version >= 7) return {
-    ...columnsForVersion(6), native_restores: 'binding_id, epoch, correlation_key, restore_id, owner'
-  };
-  if (version >= 6) {
-    const prior = columnsForVersion(5);
-    return { ...prior, receipts: prior.receipts + ', source', context_claims: prior.context_claims + ', outcome' };
-  }
-  if (version >= 5) return {
-    ...columnsForVersion(4), bindings: v3Columns.bindings + ', pull_owner',
-    context_claims: 'group_id, member_id, seq, binding_id, plan_id, owner, digest, lease_until_ms'
-  };
-  if (version >= 4) return { ...v3Columns, approvals: 'group_id, member_id, seq, binding_id, digest, expires_ms' };
-  if (version >= 3) return v3Columns;
-  return version >= 2 ? v2Columns : v1Columns;
-}
-
-function indexesForVersion(version: number): Record<string, string> {
-  if (version >= 8) return { ...indexesForVersion(7),
-    dependencies_by_required: 'CREATE INDEX dependencies_by_required ON revision_dependencies(group_id, required_seq)' };
-  if (version >= 5) return { ...indexesForVersion(4), claims_plan: 'CREATE INDEX claims_plan ON context_claims(plan_id)' };
-  if (version >= 4) return { ...v1Indexes, ...v2Indexes, ...approvalIndexes };
-  return version >= 2 ? { ...v1Indexes, ...v2Indexes } : v1Indexes;
-}
-
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
 
-function checkSchema(database: DatabaseSync, projectId: string, version: number): number {
-  const catalog = new Map(database.prepare(
-    "SELECT name, type, sql FROM sqlite_schema WHERE type IN ('table', 'index')"
-  ).all().map(row => [row.name, row]));
-  const expectedColumns = columnsForVersion(version);
-  const expectedIndexes = indexesForVersion(version);
-  for (const [table, names] of Object.entries(expectedColumns)) {
+function buildMigrationSchemas(migrations: readonly Migration[]): Schema[] {
+  const schemas: Schema[] = [{ tables: {}, indexes: {} }];
+  for (const { schema, version } of migrations) {
+    if (!schema || typeof schema !== 'object' || Array.isArray(schema) ||
+        Object.keys(schema).some(key => key !== 'tables' && key !== 'indexes')) {
+      throw new SchemaError('SCHEMA_UNSUPPORTED', 'Invalid schema declaration at version ' + version);
+    }
+    for (const changes of Object.values(schema)) {
+      if (!changes || typeof changes !== 'object' || Array.isArray(changes) ||
+          Object.entries(changes).some(([name, value]) =>
+            !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name) || typeof value !== 'string' || !value.trim())) {
+        throw new SchemaError('SCHEMA_UNSUPPORTED', 'Invalid schema entry at version ' + version);
+      }
+    }
+    const prior = schemas[version - 1];
+    schemas.push({
+      tables: { ...prior.tables, ...schema.tables },
+      indexes: { ...prior.indexes, ...schema.indexes }
+    });
+  }
+  return schemas;
+}
+
+// Normal reopen reads the catalog and metadata only. SQLite owns implicit autoindexes.
+function checkSchema(database: DatabaseSync, projectId: string, schema: Schema): number {
+  const entries = database.prepare(
+    "SELECT name, type, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'"
+  ).all();
+  // Triggers can share a name with a table or index. Never let a Map hide them.
+  const catalog = new Map(entries.map(row => [row.name, row]));
+  if (entries.length !== catalog.size) throw new SchemaError('SCHEMA_UNKNOWN', 'Duplicate object name.');
+  const columns = database.prepare('SELECT name FROM pragma_table_xinfo(?) ORDER BY cid');
+  for (const [table, names] of Object.entries(schema.tables)) {
     if (catalog.get(table)?.type !== 'table') throw new SchemaError('SCHEMA_UNKNOWN', 'Missing table: ' + table);
-    try {
-      database.prepare(`SELECT ${names} FROM ${table} LIMIT 0`);
-    } catch {
+    const actual = columns.all(table).map(row => row.name);
+    const expected = names.split(',').map(name => name.trim());
+    if (actual.length !== expected.length || actual.some((name, i) => name !== expected[i])) {
       throw new SchemaError('SCHEMA_UNKNOWN', 'Invalid columns: ' + table);
     }
+    catalog.delete(table);
   }
-  for (const [index, expected] of Object.entries(expectedIndexes)) {
+  for (const [index, expected] of Object.entries(schema.indexes)) {
     // Earlier v1 builds formatted the same CREATE INDEX statements across multiple lines.
     const sql = catalog.get(index)?.sql;
-    if (typeof sql !== 'string' || sql.replace(/\s+/g, ' ') !== expected) {
+    if (catalog.get(index)?.type !== 'index' || typeof sql !== 'string' ||
+        sql.replace(/\s+/g, ' ') !== expected.replace(/\s+/g, ' ')) {
       throw new SchemaError('SCHEMA_UNKNOWN', 'Missing or invalid index: ' + index);
     }
+    catalog.delete(index);
   }
+  if (catalog.size) throw new SchemaError('SCHEMA_UNKNOWN', 'Undeclared database object.');
   const meta = database.prepare('SELECT singleton, project_id, state_rev FROM meta LIMIT 2').all();
   const row = meta[0];
   if (meta.length !== 1 || row.singleton !== 1 || typeof row.state_rev !== 'number' ||
@@ -363,9 +398,9 @@ class SchemaError extends Error {
   }
 }
 
-function rowCounts(database: DatabaseSync, version: number): number[] {
-  return Object.keys(columnsForVersion(version)).map(table =>
-    Number(database.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()?.count)
+function rowCounts(database: DatabaseSync, schema: Schema): number[] {
+  return Object.keys(schema.tables).map(table =>
+    Number(database.prepare(`SELECT COUNT(*) AS count FROM "${table}"`).get()?.count)
   );
 }
 
@@ -377,11 +412,14 @@ export function runMigrations(
   const migrations = options.migrations ?? MIGRATIONS;
   const target = migrations.length;
   if (!target || migrations.some((migration, i) => migration.version !== i + 1)) {
-    return failure('SCHEMA_UNSUPPORTED', 'Database migration sequence has a gap.');
+    return failure('SCHEMA_UNSUPPORTED', 'Database migration sequence has a gap.', 'declaration');
   }
 
   let started = false;
+  let phase: MigrationPhase = 'declaration';
   try {
+    const schemas = buildMigrationSchemas(migrations);
+    phase = 'preflight';
     // The preflight version only selects the lock. Another opener may finish before we acquire it.
     database.exec(readUserVersion(database) < target ? 'BEGIN IMMEDIATE' : 'BEGIN');
     started = true;
@@ -392,19 +430,22 @@ export function runMigrations(
     if (version === 0 && hasUserTables(database)) {
       throw new SchemaError('SCHEMA_UNKNOWN', 'Existing database has no supported schema version.');
     }
-    const stateRevision = version ? checkSchema(database, projectId, version) : 0;
+    const stateRevision = version ? checkSchema(database, projectId, schemas[version]) : 0;
     if (version > 0 && version < target) {
+      phase = 'backup';
       if (!options.backup && database.prepare('PRAGMA database_list').get()?.file) {
         throw new SchemaError('STORAGE_IO', 'Upgrading a file database requires a backup.');
       }
       options.backup?.(version);
     }
     for (const migration of migrations.slice(version)) {
-      const priorVersion = migration.version - 1;
-      const before = priorVersion > 0 ? rowCounts(database, priorVersion) : [];
+      phase = 'apply';
+      const prior = schemas[migration.version - 1];
+      const before = rowCounts(database, prior);
       migration.up(database, projectId);
-      const nextRevision = checkSchema(database, projectId, migration.version);
-      const after = priorVersion > 0 ? rowCounts(database, priorVersion) : [];
+      phase = 'verify';
+      const nextRevision = checkSchema(database, projectId, schemas[migration.version]);
+      const after = rowCounts(database, prior);
       if (nextRevision !== stateRevision || before.some((count, i) => count !== after[i])) {
         throw new SchemaError('SCHEMA_UNKNOWN', 'Migration did not preserve project data.');
       }
@@ -417,13 +458,14 @@ export function runMigrations(
         throw new SchemaError('SCHEMA_UNKNOWN', 'Schema version verification failed.');
       }
     }
+    phase = 'commit';
     database.exec('COMMIT');
     return { ok: true, version: target, stateRevision, upgraded: version < target };
   } catch (error) {
     if (started) rollback(database);
     return failure(
       error instanceof SchemaError ? error.code : isBusy(error) ? 'STORAGE_BUSY' : 'STORAGE_IO',
-      error instanceof Error ? error.message : String(error)
+      error instanceof Error ? error.message : String(error), phase
     );
   }
 }
@@ -450,8 +492,8 @@ function rollback(database: DatabaseSync): void {
   }
 }
 
-function failure(code: StorageErrorCode, message: string): MigrationResult {
-  return { ok: false, code, message };
+function failure(code: StorageErrorCode, message: string, migrationPhase: MigrationPhase): MigrationResult {
+  return { ok: false, code, message, migrationPhase };
 }
 
 function isBusy(error: unknown): boolean {

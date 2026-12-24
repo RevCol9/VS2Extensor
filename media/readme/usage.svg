@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="330" viewBox="0 0 1080 330" role="img" aria-labelledby="title desc">
+<title id="title">一周用量记录</title>
+<desc id="desc">示例数据。840 次请求，周四最多，175 次。Token 总量 126 万，Codex 占 40%。</desc>
+<defs>
+<style>text{font-family:Arial,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}.type{font-family:Consolas,"Liberation Mono",monospace}.pencil{font-family:KaiTi,STKaiti,"Kaiti SC","Noto Serif CJK SC",serif}</style>
+<pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse">
+<path d="M-1 1l2 -2M0 5L5 0M4 6l2 -2" stroke="#191914" stroke-width="1.2"/>
+</pattern>
+</defs>
+<rect x="0" y="0" width="1080" height="330" rx="0" fill="#f7f5eb" stroke="none" stroke-width="0"/>
+<g stroke-linejoin="round" stroke-linecap="round">
+<text x="52" y="55" fill="#191914" font-size="24" font-weight="700" class="" >本周请求</text>
+<text x="171" y="55" fill="#c53517" font-size="26" font-weight="700" class="type" >840</text>
+<text x="604" y="55" fill="#191914" font-size="24" font-weight="700" class="" >Token 分布</text>
+<text x="750" y="55" fill="#c53517" font-size="26" font-weight="700" class="type" >1.26M</text>
+<path d="M53 75H522M604 75H1025M53 264H522" stroke="#191914" stroke-width="2" fill="none" />
+<g transform="translate(67 264)" >
+<rect x="0" y="-75.6" width="36" height="75.6" rx="0" fill="url(#hatch)" stroke="#191914" stroke-width="1.8"/>
+<text x="18" y="-87.6" fill="#191914" font-size="18" font-weight="600" class="type" text-anchor="middle">90</text>
+<text x="18" y="32" fill="#191914" font-size="19" font-weight="500" class="" text-anchor="middle">一</text>
+</g>
+<g transform="translate(134 264)" >
+<rect x="0" y="-109.2" width="36" height="109.2" rx="0" fill="url(#hatch)" stroke="#191914" stroke-width="1.8"/>
+<text x="18" y="-121.2" fill="#191914" font-size="18" font-weight="600" class="type" text-anchor="middle">130</text>
+<text x="18" y="32" fill="#191914" font-size="19" font-weight="500" class="" text-anchor="middle">二</text>
+</g>
+<g transform="translate(201 264)" >
+<rect x="0" y="-65.52" width="36" height="65.52" rx="0" fill="url(#hatch)" stroke="#191914" stroke-width="1.8"/>
+<text x="18" y="-77.52" fill="#191914" font-size="18" font-weight="600" class="type" text-anchor="middle">78</text>
+<text x="18" y="32" fill="#191914" font-size="19" font-weight="500" class="" text-anchor="middle">三</text>
+</g>
+<g transform="translate(268 264)" >
+<rect x="0" y="-147" width="36" height="147" rx="0" fill="#ec4723" stroke="#ec4723" stroke-width="1.8"/>
+<text x="18" y="-159" fill="#c53517" font-size="18" font-weight="600" class="type" text-anchor="middle">175</text>
+<text x="18" y="32" fill="#191914" font-size="19" font-weight="500" class="" text-anchor="middle">四</text>
+</g>
+<g transform="translate(335 264)" >
+<rect x="0" y="-96.6" width="36" height="96.6" rx="0" fill="url(#hatch)" stroke="#191914" stroke-width="1.8"/>
+<text x="18" y="-108.6" fill="#191914" font-size="18" font-weight="600" class="type" text-anchor="middle">115</text>
+<text x="18" y="32" fill="#191914" font-size="19" font-weight="500" class="" text-anchor="middle">五</text>
+</g>
+<g transform="translate(402 264)" >
+<rect x="0" y="-131.04" width="36" height="131.04" rx="0" fill="url(#hatch)" stroke="#191914" stroke-width="1.8"/>
+<text x="18" y="-143.04" fill="#191914" font-size="18" font-weight="600" class="type" text-anchor="middle">156</text>
+<text x="18" y="32" fill="#191914" font-size="19" font-weight="500" class="" text-anchor="middle">六</text>
+</g>
+<g transform="translate(469 264)" >
+<rect x="0" y="-80.64" width="36" height="80.64" rx="0" fill="url(#hatch)" stroke="#191914" stroke-width="1.8"/>
+<text x="18" y="-92.64" fill="#191914" font-size="18" font-weight="600" class="type" text-anchor="middle">96</text>
+<text x="18" y="32" fill="#191914" font-size="19" font-weight="500" class="" text-anchor="middle">日</text>
+</g>
+<g transform="translate(337 105) rotate(-7)" >
+<text x="0" y="0" fill="#c53517" font-size="22" font-weight="500" class="pencil" >周四最多</text>
+</g>
+<path d="M261 103C259 86 309 82 311 97C315 118 256 118 261 98M315 96L333 96" stroke="#ec4723" stroke-width="2.3" fill="none" />
+<g transform="translate(604 141)" >
+<text x="0" y="0" fill="#191914" font-size="20" font-weight="500" class="" >Codex</text>
+<rect x="149" y="-15" width="208" height="15" rx="0" fill="#191914" stroke="#191914" stroke-width="0"/>
+<text x="373" y="0" fill="#191914" font-size="20" font-weight="600" class="type" >40%</text>
+</g>
+<g transform="translate(604 185)" >
+<text x="0" y="0" fill="#191914" font-size="20" font-weight="500" class="" >Claude Code</text>
+<rect x="149" y="-15" width="156" height="15" rx="0" fill="#191914" stroke="#191914" stroke-width="0"/>
+<text x="373" y="0" fill="#191914" font-size="20" font-weight="600" class="type" >30%</text>
+</g>
+<g transform="translate(604 229)" >
+<text x="0" y="0" fill="#191914" font-size="20" font-weight="500" class="" >Antigravity</text>
+<rect x="149" y="-15" width="104" height="15" rx="0" fill="#191914" stroke="#191914" stroke-width="0"/>
+<text x="373" y="0" fill="#191914" font-size="20" font-weight="600" class="type" >20%</text>
+</g>
+<g transform="translate(604 273)" >
+<text x="0" y="0" fill="#191914" font-size="20" font-weight="500" class="" >agy CLI</text>
+<rect x="149" y="-15" width="52" height="15" rx="0" fill="#191914" stroke="#191914" stroke-width="0"/>
+<text x="373" y="0" fill="#191914" font-size="20" font-weight="600" class="type" >10%</text>
+</g>
+<path d="M604 159H1025M604 203H1025M604 247H1025" stroke="#bcb9ad" stroke-width="1.5" fill="none" stroke-dasharray="5 6"/>
+</g>
+</svg>

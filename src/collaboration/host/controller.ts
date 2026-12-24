@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
+import { safeRecord, type DiagnosticsSink } from '../../shared/diagnostics';
 import { resolveProjectIdentity } from '../domain/identity';
 import type { WorkspacePlatform } from '../../workspace/scope';
 import type { CollaborationWorkerClient } from '../storage/worker-client';
@@ -39,6 +40,7 @@ export interface HostWorkspaceState {
 }
 
 export interface CollaborationHostDependencies {
+  diagnostics?: DiagnosticsSink;
   workerClient: CollaborationWorkerClient;
   getWorkspaceState(): HostWorkspaceState;
   getDataRoot(): string;
@@ -222,12 +224,19 @@ export class CollaborationHostController {
   }
 
   async handleRawMessage(raw: unknown): Promise<CollabResponseMessage | undefined> {
+    const started = Date.now();
     const decoded = decodeCollabRequest(raw);
     if (!decoded.ok) {
+      safeRecord(this.deps.diagnostics, { stage: 'collab.protocol', operation: 'decode', code: decoded.error.code });
       if (!decoded.requestId || !decoded.viewId) return undefined;
       return failureResponse(decoded.requestId, decoded.viewId, 0, decoded.error);
     }
-    return this.handleRequest(decoded.request);
+    const response = await this.handleRequest(decoded.request);
+    if (!response.ok) safeRecord(this.deps.diagnostics, {
+      stage: response.error.code === 'INVALID_VIEW' ? 'collab.view' : 'collab.host',
+      operation: 'dispatch', code: response.error.code, durationMs: Date.now() - started
+    });
+    return response;
   }
 
   async handleRequest(request: CollabRequest): Promise<CollabResponseMessage> {
@@ -307,6 +316,9 @@ export class CollaborationHostController {
       if (this.activeProject === resolved.active) this.activeProject = undefined;
       if ((response.error.code === 'WORKER_TIMEOUT' || response.error.code === 'WORKER_FAILED') &&
         response.error.outcome !== 'unknown' && !response.error.clipboardWritten) {
+        safeRecord(this.deps.diagnostics, {
+          stage: 'collab.host.reconnect', operation: 'open', code: response.error.code
+        });
         const reconnected = await this.ensureProject(versionAtStart);
         if (!this.isStillCurrent(request.viewId, versionAtStart)) {
           return failureResponse(request.requestId, request.viewId, 0, {
@@ -486,6 +498,9 @@ export class CollaborationHostController {
       realRootPath = await this.resolveRealPath(rootFsPath);
     } catch {
       if (!current()) return changed();
+      safeRecord(this.deps.diagnostics, {
+        stage: 'collab.project.resolve', operation: 'resolve', code: 'INVALID_PROJECT_ROOT'
+      });
       const error: CollabError = {
         code: 'INVALID_PROJECT_ROOT',
         message: 'Selected workspace folder could not be resolved on disk.'
@@ -537,6 +552,7 @@ export class CollaborationHostController {
       return changed();
     }
     if (!opened.ok) {
+      safeRecord(this.deps.diagnostics, { stage: 'collab.project.open', operation: 'open', code: opened.code });
       if (ownsOpen) {
         if (sameProject) this.activeProject = undefined;
         else void this.detachProject();
