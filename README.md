@@ -7,7 +7,8 @@
 
 <p align="center">
   <strong>在 Codex、Claude Code 和 Antigravity 之间交接任务。</strong>
-</p>
+</p> ·
+  <a href="#开发路线">开发路线</a>
 <p align="center">
   <a href="#安装">安装</a> ·
   <a href="#第一次交接">第一次交接</a> ·
@@ -207,6 +208,14 @@ Codex 和 Claude Code 配置项填写根目录，扩展会继续查找 `sessions
 [README 插图](media/readme/) 以 SVG 为源文件。同名 PNG 用于兼容扩展详情页，修改插图时请同步导出。
 
 </details>
+
+## 开发路线
+
+当前包版本为 **v0.1.0**。[变更记录](CHANGELOG.md)列出了近期改动，包括前置修订、交接复核和拉取连接管理。
+
+下一个目标 **v0.2.0** 从部分数据源失败时的统计显示开始，随后处理 agy CLI 漏计、Codex 跨日去重、工作区归属、夏令时分桶和 Worker 类型检查。
+
+后续计划包括会话状态与待办、原生工具接入、共享记忆搜索和版本对比。具体顺序与验收场景见[产品开发路线图](ROADMAP.md)。各工具当前可用的入口见[能力矩阵](src/collaboration/adapters/README.md#能力矩阵)。
 
 ## 参与项目
 
