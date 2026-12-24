@@ -64,7 +64,7 @@ function createFaultWorkerEntry(base, rules) {
 
 /**
  * @param {import('node:test').TestContext} t
- * @param {{ approvePairing?: import('../src/collaboration/host/pairing').ApprovePairing, environmentId?: string, trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean, clipboardFails?: boolean, onCopy?: () => Promise<void>, workerClient?: CollaborationWorkerClient, openPull?: import('../src/collaboration/host/controller').CollaborationHostDependencies['openPull'] }} [options]
+ * @param {{ approvePairing?: import('../src/collaboration/host/pairing').ApprovePairing, environmentId?: string, trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean, clipboardFails?: boolean, onCopy?: () => Promise<void>, workerClient?: CollaborationWorkerClient, openPull?: import('../src/collaboration/host/controller').CollaborationHostDependencies['openPull'], resolveRealPath?: (path: string) => Promise<string> }} [options]
  */
 async function setupHost(t, options = {}) {
   const base = await mkdtemp(join(tmpdir(), 'extensor-m04-'));
@@ -96,6 +96,7 @@ async function setupHost(t, options = {}) {
   const workerClient = options.workerClient ?? new CollaborationWorkerClient(WORKER_PATH);
   const controller = new CollaborationHostController({
     workerClient,
+    resolveRealPath: options.resolveRealPath,
     approvePairing: options.approvePairing,
     openPull: options.openPull,
     codexAvailable: async () => !!options.openPull,
@@ -766,6 +767,108 @@ test('M04-08 outbound safety exit frames content, neutralizes forged tags, strip
 
   const benign = redactCredentials(`id=${uuid} digest=${sha} path=/work/models/v28.onnx`);
   assert.equal(benign.redactions, 0);
+});
+
+/** @param {import('node:test').TestContext} t @param {string} phase */
+async function delayedPull(t, phase) {
+  let armed = false;
+  let notify = () => {}, release = () => {};
+  const waiting = new Promise(resolve => { notify = () => resolve(true); });
+  const resume = new Promise(resolve => { release = () => resolve(true); });
+  t.after(release);
+  async function pause(/** @type {string} */ stage) {
+    if (!armed || phase !== stage) return;
+    armed = false;
+    notify();
+    await resume;
+  }
+  const channels = /** @type {{signal: AbortSignal, current: () => Promise<boolean>}[]} */ ([]);
+  const environmentId = 'local:win32';
+  const env = await setupHost(t, {
+    environmentId, multiRoot: true,
+    async resolveRealPath(path) { await pause('project'); return path; },
+    approvePairing: async () => ({ environmentId, adapterId: 'codex', installationId: 'installed',
+      nativeSessionId: 'root-thread-123456', nativeAgentId: null }),
+    async openPull(_active, _binding, signal, current) {
+      channels.push({ signal, current });
+      await pause('launch');
+      return true;
+    }
+  });
+  const open = env.workerClient.open.bind(env.workerClient);
+  env.workerClient.open = async (...args) => {
+    const result = await open(...args);
+    if (!result.ok) return result;
+    const query = result.data.query;
+    result.data.query = async (...args) => {
+      const reply = await query(...args);
+      if (args[0] === 'getBinding') await pause('binding');
+      return reply;
+    };
+    return result;
+  };
+  const view = 'race';
+  env.controller.bindView(view);
+  const select = (/** @type {string} */ rootId) => env.send(view, 'collab.selectRoot', { rootId });
+  assert.ok((await select('root-0')).ok);
+  const created = await env.send(view, 'collab.createSession', { agent: 'Codex', name: 'A', role: 'dev' });
+  assert.ok(created.ok && created.data && 'sessionId' in created.data);
+  const payload = { sessionId: created.data.sessionId };
+  const pair = await env.send(view, 'collab.pairSession', payload, created.stateRevision);
+  assert.ok(pair.ok);
+  const start = (revision = pair.stateRevision) => env.send(view, 'collab.openPull', payload, revision);
+  const stop = () => env.send(view, 'collab.stopPull', payload, pair.stateRevision);
+  armed = true;
+  const pending = start();
+  await waiting;
+  return { pending, start, stop, release, select, channels };
+}
+
+for (const phase of ['project', 'binding', 'launch']) {
+  test('F08 stop wins while start waits for ' + phase, { timeout: 10000 }, async t => {
+    const race = await delayedPull(t, phase);
+    assert.ok((await race.stop()).ok);
+    if (phase === 'launch') assert.ok(race.channels[0].signal.aborted);
+    race.release();
+    assert.equal((await race.pending).ok, false);
+    assert.equal(race.channels.length, phase === 'launch' ? 1 : 0);
+    assert.ok((await race.start()).ok);
+    assert.ok(await race.channels.at(-1)?.current());
+  });
+}
+
+test('F08 an older binding reply cannot displace a newer pull', { timeout: 10000 }, async t => {
+  const race = await delayedPull(t, 'binding');
+  assert.ok((await race.start()).ok);
+  race.release();
+  assert.equal((await race.pending).ok, false);
+  assert.equal((await race.start(0)).ok, false);
+  assert.equal(race.channels.length, 1);
+  assert.ok(await race.channels[0].current());
+  assert.ok((await race.stop()).ok);
+  assert.ok(race.channels[0].signal.aborted);
+});
+
+test('F08 restarting immediately after stop ignores the old launch result', { timeout: 10000 }, async t => {
+  const race = await delayedPull(t, 'launch');
+  assert.ok((await race.stop()).ok);
+  assert.ok((await race.start()).ok);
+  race.release();
+  assert.equal((await race.pending).ok, false);
+  assert.equal(race.channels.length, 2);
+  assert.equal(await race.channels[0].current(), false);
+  assert.ok(await race.channels[1].current());
+});
+
+test('F08 switching roots and back cancels an outstanding binding lookup', { timeout: 10000 }, async t => {
+  const race = await delayedPull(t, 'binding');
+  assert.ok((await race.select('root-1')).ok);
+  assert.ok((await race.select('root-0')).ok);
+  assert.ok((await race.start()).ok);
+  race.release();
+  assert.equal((await race.pending).ok, false);
+  assert.equal(race.channels.length, 1);
+  assert.ok(await race.channels[0].current());
 });
 
 test('F06 sidebar rotation preserves live pulls, rejects stale controls and cancels pending launches', async t => {

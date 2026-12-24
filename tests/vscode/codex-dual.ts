@@ -130,6 +130,15 @@ export async function run() {
     const inbox = async (target: typeof left) => (await main.session(target.sessionId)).data.inbox!;
     await grant(right, 1);
     assert.equal(channels, 0);
+    stage = 'stop pending launch';
+    const revision = (await main.session(left.sessionId)).revision;
+    const cancelled = assert.rejects(main.send('openPull', { sessionId: left.sessionId }, revision),
+      /openPull: INVALID_STATE/);
+    await main.send('stopPull', { sessionId: left.sessionId }, revision);
+    await cancelled;
+    assert.equal(terminals.length, 0);
+    assert.equal(channels, 0);
+    report.cancelledBeforeLaunch = true;
     stage = 'terminals';
     await main.change('openPull', left.sessionId);
     await main.change('openPull', right.sessionId);

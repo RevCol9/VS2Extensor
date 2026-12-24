@@ -427,17 +427,29 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           idBanner.append(element('div', 'field-hint', '当前环境不支持 Codex 终端拉取，可使用手工交接。'));
         }
         if (page.pullAvailable && page.bindingSuffix && membership && session.mode !== 'paused') {
-          for (const start of [true, false]) {
-            const button = element('button', 'link-button', start ? '启动 Codex 拉取' : '停止拉取');
+          const open = element('button', 'link-button', '启动 Codex 拉取');
+          const stop = element('button', 'link-button', '停止拉取');
+          const update = () => {
+            open.disabled = Boolean(page.pullAction);
+            stop.disabled = page.pullAction?.start === false;
+          };
+          // Re-rendering a detail page must not lose a pending stop or leave new buttons disabled.
+          if (page.pullAction) page.pullAction.update = update;
+          update();
+          for (const button of [open, stop]) {
+            const start = button === open;
             button.type = 'button';
             button.id = start ? 'btn-open-pull' : 'btn-stop-pull';
             button.addEventListener('click', async () => {
               if (state.stack.at(-1)?.page !== page || button.disabled) return;
-              button.disabled = true;
+              const action = page.pullAction = { start, update };
+              update();
               if (start) setNotice('warn', '等待 Codex 连接', '请检查终端提示。连接后仍需主动读取和确认。');
               const res = await sendCollab(start ? 'collab.openPull' : 'collab.stopPull',
                 { sessionId: session.id }, { expectedStateRevision: page.revision });
-              button.disabled = false;
+              if (page.pullAction !== action) return;
+              page.pullAction = undefined;
+              action.update();
               if (state.stack.at(-1)?.page !== page) return;
               if (!res.ok) return setNotice('warn', '请使用手工交接', res.error.message);
               setNotice('ok', start ? '已连接 Codex 终端' : '已停止本窗口拉取',

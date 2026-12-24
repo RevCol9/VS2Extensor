@@ -70,6 +70,7 @@ export class CollaborationHostController {
   private readonly clipboard: ClipboardRequests;
   private readonly previews: PreviewStore;
   private readonly pairing = new Pairing();
+  private readonly pullStarts = new Map<string, symbol>();
   private readonly channels = new Map<string, PullChannel>();
   private readonly restorePreviews: RestorePreviewStore;
   private activeViewId: string | undefined;
@@ -89,6 +90,7 @@ export class CollaborationHostController {
   }
 
   private stopPull(sessionId: string) {
+    this.pullStarts.delete(sessionId);
     const channel = this.channels.get(sessionId);
     this.channels.delete(sessionId);
     channel?.controller.abort();
@@ -109,6 +111,7 @@ export class CollaborationHostController {
 
   private clearViewRequests(reason: 'rotate' | 'reset' = 'reset'): void {
     // A discarded Webview loses pending approvals. Established terminals survive page rotation.
+    this.pullStarts.clear();
     for (const [id, channel] of this.channels) {
       if (reason === 'reset' || !channel.connected) this.stopPull(id);
     }
@@ -223,6 +226,14 @@ export class CollaborationHostController {
     if (request.type === 'collab.selectRoot') {
       return this.handleSelectRoot(request, versionAtStart);
     }
+    if (request.type === 'collab.stopPull') {
+      // Stop is local. Do not let a delayed project lookup cancel a later start.
+      this.stopPull(request.payload.sessionId);
+      return successResponse(request.requestId, request.viewId, request.expectedStateRevision, null);
+    }
+    if (request.type === 'collab.openPull') {
+      return this.startPull(request, versionAtStart);
+    }
 
     const resolved = await this.ensureProject(versionAtStart);
     if (!this.isStillCurrent(request.viewId, versionAtStart)) {
@@ -244,48 +255,10 @@ export class CollaborationHostController {
       return failureResponse(request.requestId, request.viewId, 0, resolved.error);
     }
 
-    const sameProject = async () => {
-      if (this.bindingVersion !== versionAtStart || this.activeProject !== resolved.active) return false;
-      const current = await this.ensureProject(versionAtStart);
-      return current.ok && current.active === resolved.active && this.bindingVersion === versionAtStart;
-    };
-    if (request.type === 'collab.openPull' || request.type === 'collab.stopPull') {
-      const { requestId, viewId, payload: { sessionId }, expectedStateRevision } = request;
-      if (request.type === 'collab.stopPull') {
-        this.stopPull(sessionId);
-        return successResponse(requestId, viewId, expectedStateRevision, null);
-      }
-      const unavailable = () => failureResponse(requestId, viewId, 0, {
-        code: 'NOT_AUTHORIZED', message: '连接未建立。请检查终端内是否有待处理的提示，核对绑定后重试或手工交接。'
-      });
-      const open = this.deps.openPull;
-      if (!open || this.deps.getWorkspaceState().environmentId !== 'local:win32') return unavailable();
-      const result = await resolved.active.connection.query('getBinding', { sessionId }) as
-        WorkerQueryResult<(NativeSource & { id: string }) | undefined>;
-      if (!result.ok || !result.data || result.stateRevision !== expectedStateRevision ||
-          !this.isStillCurrent(viewId, versionAtStart) || this.activeProject !== resolved.active) return unavailable();
-      this.stopPull(sessionId);
-      const controller = new AbortController();
-      const channel = { controller, bindingId: result.data.id, connected: false };
-      this.channels.set(sessionId, channel);
-      const ownsChannel = () => this.channels.get(sessionId) === channel;
-      const current = async () => ownsChannel() && await sameProject() && ownsChannel();
-      const closed = () => {
-        if (ownsChannel()) this.channels.delete(sessionId);
-      };
-      const connected = await open(resolved.active, result.data, controller.signal, current, closed).catch(() => false);
-      if (!connected || !ownsChannel()) {
-        if (ownsChannel()) this.stopPull(sessionId);
-        return unavailable();
-      }
-      channel.connected = true;
-      return successResponse(requestId, viewId, expectedStateRevision, null);
-    }
-
     // User approvals cannot be transparently retried after a Worker reconnect.
     if (request.type === 'collab.pairSession' || request.type === 'collab.unpairSession') {
       const stillCurrent = async () => this.isStillCurrent(request.viewId, versionAtStart) &&
-        await sameProject() && this.isStillCurrent(request.viewId, versionAtStart);
+        await this.sameProject(resolved.active, versionAtStart) && this.isStillCurrent(request.viewId, versionAtStart);
       const response = await this.pairing.change(request, resolved.active,
         this.deps.getWorkspaceState().environmentId, this.deps.approvePairing, stillCurrent);
       if (response.ok) {
@@ -367,6 +340,64 @@ export class CollaborationHostController {
       response.data.pullAvailable = available === true;
     }
     return response;
+  }
+
+  private async sameProject(active: ActiveProjectBinding, version: number): Promise<boolean> {
+    if (this.bindingVersion !== version || this.activeProject !== active) return false;
+    const current = await this.ensureProject(version);
+    return current.ok && current.active === active && this.bindingVersion === version;
+  }
+
+  private async startPull(
+    request: Extract<CollabRequest, { type: 'collab.openPull' }>,
+    version: number
+  ): Promise<CollabResponseMessage> {
+    const { requestId, viewId, payload: { sessionId }, expectedStateRevision } = request;
+    const unavailable = () => failureResponse(requestId, viewId, 0, {
+      code: 'NOT_AUTHORIZED', message: '连接未建立。请检查终端内是否有待处理的提示，核对绑定后重试或手工交接。'
+    });
+    const cancelled = () => failureResponse(requestId, viewId, 0, {
+      code: 'INVALID_STATE', message: '本次拉取启动已取消。'
+    });
+    // Reserve the session before the first await. Supersede pending launches immediately,
+    // but leave an established connection intact until its replacement is validated.
+    if (!this.channels.get(sessionId)?.connected) this.stopPull(sessionId);
+    const start = Symbol();
+    this.pullStarts.set(sessionId, start);
+    const ownsStart = () => this.pullStarts.get(sessionId) === start;
+    try {
+      const resolved = await this.ensureProject(version);
+      if (!ownsStart() || !this.isStillCurrent(viewId, version)) return cancelled();
+      if (!resolved.ok) return failureResponse(requestId, viewId, 0, resolved.error);
+      const open = this.deps.openPull;
+      if (!open || this.deps.getWorkspaceState().environmentId !== 'local:win32') return unavailable();
+      const { active } = resolved;
+      const result = await active.connection.query('getBinding', { sessionId }) as
+        WorkerQueryResult<(NativeSource & { id: string }) | undefined>;
+      if (!ownsStart() || !this.isStillCurrent(viewId, version) || this.activeProject !== active) return cancelled();
+      if (!result.ok || !result.data || result.stateRevision !== expectedStateRevision) return unavailable();
+
+      // From here the channel itself owns cancellation, including the native prompt and handshake.
+      this.stopPull(sessionId);
+      const controller = new AbortController();
+      const channel = { controller, bindingId: result.data.id, connected: false };
+      this.channels.set(sessionId, channel);
+      const ownsChannel = () => this.channels.get(sessionId) === channel;
+      const current = async () => ownsChannel() && await this.sameProject(active, version) && ownsChannel();
+      const closed = () => {
+        if (ownsChannel()) this.channels.delete(sessionId);
+      };
+      const connected = await open(active, result.data, controller.signal, current, closed).catch(() => false);
+      if (controller.signal.aborted) return cancelled();
+      if (!connected || !ownsChannel()) {
+        if (ownsChannel()) this.stopPull(sessionId);
+        return unavailable();
+      }
+      channel.connected = true;
+      return successResponse(requestId, viewId, expectedStateRevision, null);
+    } finally {
+      if (ownsStart()) this.pullStarts.delete(sessionId);
+    }
   }
 
   private async handleSelectRoot(
@@ -511,7 +542,7 @@ export class CollaborationHostController {
       };
     }
 
-    if (!sameProject) this.clearViewRequests();
+    if (!sameProject && this.lastBoundProject) this.clearViewRequests();
     this.lastBoundProject = { rootId: chosen.id, dataRoot, projectId: identity.projectId };
     this.activeProject = {
       rootId: chosen.id,

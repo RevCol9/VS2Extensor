@@ -11,6 +11,7 @@ import { COLLAB_SESSION_PAGES_SCRIPT } from '../src/webview/collab-session-pages
 // Exercise the actual Webview callbacks with deliberately delayed Host responses.
 function sessionUi() {
   const nodes = new Map();
+  const notices = /** @type {string[]} */ ([]);
   /** @type {Array<{type: string, payload: any, options: any, resolve: (response: any) => void}>} */
   const requests = [];
   /** @param {string} tag */
@@ -38,7 +39,8 @@ function sessionUi() {
     TOPICS: [], mergePage: new Script(COLLAB_CORE_SCRIPT + '\nmergePage').runInNewContext(),
     shortId: String, topicLabel: String, modeLabel: String, inboxStateLabel: String, nextRequestId: () => 'req',
     revisionStatusLabel: String, formatTime: String,
-    setNotice() {}, renderSessionContextCard() {}, refreshCollaboration() {},
+    setNotice(/** @type {string} */ _kind, /** @type {string} */ title) { notices.push(title); },
+    renderSessionContextCard() {}, refreshCollaboration() {},
     hasDraft: () => state.draftDirty,
     pushPage(/** @type {object} */ page) { state.stack.push({ page }); renderWorkspace(); },
     renderWorkspace,
@@ -53,8 +55,37 @@ function sessionUi() {
     else if (page.kind === 'revisionDetail') ui.renderRevisionDetailPage(page);
     else ui.renderSyncChecklistPage(page);
   }
-  return { state, nodes, requests, renderWorkspace, ui };
+  return { state, nodes, requests, renderWorkspace, ui, notices };
 }
+
+test('F08 stop remains available during launch and a late reply cannot overwrite the stop notice', async () => {
+  const { nodes, requests, renderWorkspace, ui, notices } = sessionUi();
+  const opening = ui.openSessionDetail('A');
+  const data = inboxResponse('A').data;
+  Object.assign(data.detail.session, { agent: 'Codex' });
+  requests[0].resolve({ ok: true, stateRevision: 7, data: { ...data, bindingSuffix: 'abcd', pullAvailable: true } });
+  await opening;
+  const pending = nodes.get('btn-open-pull')();
+  renderWorkspace();
+  void nodes.get('btn-open-pull')();
+  assert.equal(requests.length, 2);
+  const stopping = nodes.get('btn-stop-pull')();
+  assert.equal(requests[2].type, 'collab.stopPull');
+  renderWorkspace();
+  void nodes.get('btn-open-pull')();
+  void nodes.get('btn-stop-pull')();
+  assert.equal(requests.length, 3);
+  requests[2].resolve({ ok: true });
+  await stopping;
+  requests[1].resolve({ ok: false, error: { message: 'late' } });
+  await pending;
+  assert.equal(notices.at(-1), '已停止本窗口拉取');
+  const retry = nodes.get('btn-open-pull')();
+  assert.equal(requests[3].type, 'collab.openPull');
+  requests[3].resolve({ ok: true });
+  await retry;
+  assert.equal(notices.at(-1), '已连接 Codex 终端');
+});
 
 test('M06-07 only an available bound Codex terminal offers pull, independent of receipt status', async () => {
   for (const pullAvailable of [true, false]) {
