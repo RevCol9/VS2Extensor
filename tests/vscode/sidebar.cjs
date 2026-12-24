@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { existsSync, readFileSync, writeFileSync } = require('node:fs');
+const { existsSync, readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
@@ -106,13 +106,40 @@ exports.exercise = async (puppeteer, root, child) => {
     await delay(350);
     await totals('current', 1, 15);
     console.log('Refresh and scope passed');
+    // Only move the fixture in this isolated host. The local Codex directory
+    // stays configured, so a missing sessions folder must reuse its last scan.
+    const sessions = join(root, 'codex', 'sessions');
+    const offline = join(root, 'codex', 'sessions-offline');
+    renameSync(sessions, offline);
+    try {
+      await frame.click('#refresh');
+      await wait('stale Codex source', () => frame.evaluate(() =>
+        document.querySelector('#stats-main .banner.warn')?.textContent.includes('Codex') &&
+        document.querySelector('.provider-row.warning')?.textContent.includes('上次成功')));
+      await totals('current', 1, 15);
+      assert.match(await status(), /已过期/);
+      await frame.click('[data-day-range="today"]');
+      assert.ok(await frame.$('#stats-main .banner.warn'));
+      await frame.click('[data-day-range="all"]');
+    } finally {
+      renameSync(offline, sessions);
+    }
+    await frame.click('#refresh');
+    await wait('Codex retry clears stale data', () => frame.evaluate(() =>
+      !document.querySelector('#stats-main .banner.warn') &&
+      document.querySelectorAll('.provider-row.ok').length === 3));
+    await totals('current', 1, 15);
+    assert.doesNotMatch(await status(), /已过期/);
+    console.log('S02 missing source and recovery passed');
     signal('partial');
     await wait('partial failure', () => frame.$('.provider-row.error'));
     await totals('current', 1, 15);
+    assert.equal(await frame.$('#stats-main .banner.warn'), null);
     signal('failure');
     await wait('failure and retry', () => frame.$('#stats-main .primary-button'));
     assert.equal(await frame.$eval('#refresh', e => e.disabled), false);
     assert.equal(await frame.$eval('#scope-meta', e => e.textContent), '');
+    assert.equal(await frame.$('#stats-main .metric-value'), null);
     const before = scans();
     await frame.click('#stats-main .primary-button');
     await wait('failed request retried', () => scans() > before);
@@ -161,7 +188,6 @@ exports.exercise = async (puppeteer, root, child) => {
     console.log('30 reopens', warmP50P95Max);
 
     // 98 new files plus two existing JSONL sessions, four existing requests across all sources.
-    const sessions = join(root, 'codex', 'sessions');
     const line = JSON.stringify({ type: 'token_usage_record', payload: { usage: { input_tokens: 1 } } }) + '\n';
     const beforeBurst = scans();
     const burstStart = performance.now();

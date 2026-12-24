@@ -34,6 +34,10 @@ const SOURCE_IDS = Object.freeze<Record<string, string>>({
   acp: 'acp'
 });
 
+export type SummaryRecord = Pick<UsageRecord,
+  'timestampMs' | 'agent' | 'model' | 'projectName' | 'projectPath' |
+  'inputTokens' | 'cacheReadTokens' | 'outputTokens' | 'status'>;
+
 export interface SummarizeOptions {
   recentLimit?: number;
   dayLimit?: number;
@@ -49,7 +53,7 @@ function sourceLabel(sourceId: string): string {
   return SOURCE_LABELS[sourceId] ?? (sourceId || 'Unknown');
 }
 
-function projectForRecord(record: UsageRecord): string {
+function projectForRecord(record: SummaryRecord): string {
   return record.projectName || record.projectPath || 'Unattributed';
 }
 
@@ -63,7 +67,7 @@ interface RangeBucketAccumulator {
   sources: Map<string, SourceSummary>;
   projects: Map<string, ProjectSummary>;
   days: Map<string, DaySummary>;
-  topRecent: UsageRecord[];
+  topRecent: SummaryRecord[];
 }
 
 function createAccumulator(): RangeBucketAccumulator {
@@ -83,7 +87,7 @@ function createAccumulator(): RangeBucketAccumulator {
 
 function addRecordToBucket(
   bucket: RangeBucketAccumulator,
-  record: UsageRecord,
+  record: SummaryRecord,
   tokens: number,
   sourceId: string,
   project: string,
@@ -199,7 +203,7 @@ function finalizeBucket(
 }
 
 export function summarizeRecords(
-  records: readonly UsageRecord[],
+  records: readonly SummaryRecord[],
   options: SummarizeOptions = {}
 ): UsageSummary {
   const {

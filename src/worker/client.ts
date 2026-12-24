@@ -1,6 +1,8 @@
 import { Worker } from 'node:worker_threads';
 import { safeRecord, type DiagnosticsSink } from '../shared/diagnostics';
 import type { UsageSnapshot } from '../shared/types';
+import type { UsageHistory } from '../providers/history';
+import { retainUsageHistory } from '../provider';
 import type {
   ScanWorkerRequest,
   ScanWorkerResponse,
@@ -14,8 +16,13 @@ export class ScanWorkerClient {
   private cancelActive: (() => void) | undefined;
   private disposed = false;
   private requestCounter = 0;
+  private history: UsageHistory = new Map();
 
   constructor(private readonly workerPath: string, private readonly diagnostics?: DiagnosticsSink) {}
+
+  retainSources(options: WorkerScanOptions): void {
+    retainUsageHistory(this.history, options);
+  }
 
   async scan(
     options: WorkerScanOptions,
@@ -35,11 +42,13 @@ export class ScanWorkerClient {
     }
 
     this.cancel();
+    this.retainSources(options);
     const requestId = `${Date.now()}-${++this.requestCounter}`;
     const request: ScanWorkerRequest = {
       type: 'scan',
       requestId,
-      options
+      options,
+      history: this.history
     };
 
     return new Promise<UsageSnapshot>(resolve => {
@@ -81,6 +90,7 @@ export class ScanWorkerClient {
           finish(this.failure('Extensor scan worker returned an invalid response.', options, 'WORKER_FAILED'));
           return;
         }
+        if (response.snapshot.ok && response.history) this.history = response.history;
         finish(response.snapshot);
       });
       worker.once('error', error => {
@@ -105,6 +115,7 @@ export class ScanWorkerClient {
 
   dispose(): void {
     this.disposed = true;
+    this.history.clear();
     this.cancel();
   }
 

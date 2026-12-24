@@ -16,6 +16,7 @@ import { CollaborationWorkerClient } from './collaboration/storage/worker-client
 import type {
   CollabInitMessage,
   ExtensionToWebviewMessage,
+  UsageSnapshotSuccess,
   WebviewMessage
 } from './shared/types';
 import { ScanWorkerClient } from './worker/client';
@@ -42,6 +43,7 @@ class UsageViewProvider implements vscode.Disposable {
   private activeViewId: string | undefined;
   private webviewReady = false;
   private revision = 0;
+  private lastUsage?: UsageSnapshotSuccess;
   private scanningRevision: number | undefined;
   private scopeOverride: UsageScopeMode | undefined;
   private fileTimer: ReturnType<typeof setTimeout> | undefined;
@@ -227,11 +229,24 @@ class UsageViewProvider implements vscode.Disposable {
 
   private invalidate(): void {
     this.revision++;
+    this.scanWorker.cancel();
     clearTimeout(this.fileTimer);
   }
 
-  workspaceChanged(): void {
+  private resetUsage(): void {
     this.invalidate();
+    this.scanWorker.retainSources(this.scanOptions(false));
+    this.lastUsage = undefined;
+    this.status.text = '$(graph) Extensor';
+    this.status.tooltip = undefined;
+    if (this.view?.visible && this.webviewReady) {
+      const message: ExtensionToWebviewMessage = { type: 'usageReset' };
+      void this.view.webview.postMessage(message);
+    }
+  }
+
+  workspaceChanged(): void {
+    this.resetUsage();
     this.collab.invalidateEnvironment();
     if (this.view && this.activeViewId && this.webviewReady) {
       this.postCollabInit(this.view, this.activeViewId);
@@ -246,7 +261,7 @@ class UsageViewProvider implements vscode.Disposable {
   private async setScope(scope: UsageScopeMode): Promise<void> {
     this.scopeOverride = scope;
     // Usage scope changes must stay isolated from collaboration state, previews, and unsaved drafts (U09).
-    this.invalidate();
+    this.resetUsage();
     this.refreshIfReady();
     await this.context.workspaceState.update(SCOPE_STATE_KEY, scope);
   }
@@ -277,19 +292,9 @@ class UsageViewProvider implements vscode.Disposable {
     this.fileTimer = setTimeout(() => void this.refresh(), 250);
   };
 
-  private async performRefresh(force: boolean): Promise<void> {
-    const view = this.view;
-    if (this.disposed || (!force && (!view?.visible || !this.webviewReady))) return;
-    clearTimeout(this.fileTimer);
-    const revision = this.revision;
-    this.scanningRevision = revision;
-    if (view?.visible) {
-      const message: ExtensionToWebviewMessage = { type: 'loading', force };
-      void view.webview.postMessage(message);
-    }
-
+  private scanOptions(force: boolean) {
     const config = this.config();
-    const snapshot = await this.scanWorker.scan({
+    return {
       dataDirectory: config.get<string>('antigravityDataDir', ''),
       codexDataDirectory: config.get<string>('codexDataDir', ''),
       claudeDataDirectory: config.get<string>('claudeDataDir', ''),
@@ -301,7 +306,21 @@ class UsageViewProvider implements vscode.Disposable {
       workspaceFolders: vscode.workspace.workspaceFolders?.map(
         folder => folder.uri.fsPath
       ) ?? []
-    });
+    };
+  }
+
+  private async performRefresh(force: boolean): Promise<void> {
+    const view = this.view;
+    if (this.disposed || (!force && (!view?.visible || !this.webviewReady))) return;
+    clearTimeout(this.fileTimer);
+    const revision = this.revision;
+    this.scanningRevision = revision;
+    if (view?.visible) {
+      const message: ExtensionToWebviewMessage = { type: 'loading', force };
+      void view.webview.postMessage(message);
+    }
+
+    let snapshot = await this.scanWorker.scan(this.scanOptions(force));
 
     this.scanningRevision = undefined;
     if (revision !== this.revision) return;
@@ -310,8 +329,23 @@ class UsageViewProvider implements vscode.Disposable {
       code: snapshot.ok ? 'PROVIDER_FAILED' : snapshot.code,
       count: snapshot.ok ? snapshot.providerFailures?.length : undefined
     });
+    // Only the host chooses the displayed snapshot. A crashed worker cannot
+    // recompute relative ranges, so never reuse yesterday's aggregate here.
+    if (snapshot.ok) {
+      this.lastUsage = snapshot;
+    } else if (snapshot.code.startsWith('WORKER_') && this.lastUsage &&
+      new Date(this.lastUsage.data.generatedAt).toDateString() === new Date().toDateString()) {
+      snapshot = {
+        ...this.lastUsage, refreshFailure: snapshot.message, durationMs: snapshot.durationMs,
+        providers: this.lastUsage.providers.map(provider => ({
+          ...provider, stale: provider.lastSuccessAtMs !== undefined, status: 'error'
+        }))
+      };
+    } else {
+      this.lastUsage = undefined;
+    }
     if (view?.visible && this.webviewReady) {
-      const message = { type: 'snapshot', ...snapshot } as ExtensionToWebviewMessage;
+      const message: ExtensionToWebviewMessage = { type: 'snapshot', ...snapshot };
       void view.webview.postMessage(message);
     }
 
@@ -328,8 +362,11 @@ class UsageViewProvider implements vscode.Disposable {
         `${compact(snapshot.data.totalTokens)} tok`;
       this.status.tooltip = [
         `Extensor (${snapshot.scope})`,
+        ...(snapshot.refreshFailure ? [snapshot.refreshFailure] : []),
         ...snapshot.providers.map(provider =>
           `${provider.label}: ${provider.status}` +
+          (provider.stale && provider.lastSuccessAtMs !== undefined
+            ? ` · 已过期，上次成功 ${new Date(provider.lastSuccessAtMs).toLocaleString()}` : '') +
           `${provider.path ? ` - ${provider.path}` : ''}` +
           `${provider.message ? ` - ${provider.message}` : ''}`
         )
@@ -396,7 +433,7 @@ class UsageViewProvider implements vscode.Disposable {
       this.workspaceChanged();
       return;
     }
-    this.invalidate();
+    this.resetUsage();
     this.refreshIfReady();
   }
 }

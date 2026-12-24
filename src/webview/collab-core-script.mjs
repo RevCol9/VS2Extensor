@@ -9,7 +9,7 @@ export const COLLAB_CORE_SCRIPT = `
     const AGENTS = ['Antigravity', 'Codex', 'Claude Code', 'Gemini CLI', '其他'];
 
     let lastPayload = null;
-    let lastGoodPayload = null;
+
     let usageDateRange = 'all';
     let selectedUsageDay = '';
     let collapsedSections = { models: false, recent: false };

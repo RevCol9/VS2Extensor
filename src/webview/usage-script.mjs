@@ -148,13 +148,16 @@ export const USAGE_CLIENT_SCRIPT = `
           element('span', 'provider-dot'),
           element('span', 'provider-name', provider.label)
         );
-        const detail = provider.message || (provider.recordCount + ' 条记录');
+        const detail = provider.stale
+          ? '上次成功 ' + new Date(provider.lastSuccessAtMs).toLocaleString()
+          : provider.message || (provider.recordCount + ' 条记录');
         const detailNode = element('div', 'provider-detail', detail);
-        detailNode.title = [detail, provider.path].filter(Boolean).join('\\n');
+        detailNode.title = [detail, provider.stale && provider.message, provider.path].filter(Boolean).join('\\n');
         const stateNode = element(
           'span',
           'provider-state',
-          provider.status === 'error' ? '异常' : provider.status === 'warning' ? '受限' : '正常'
+          provider.stale ? '已过期' : provider.status === 'ok' ? '正常' :
+            provider.recordCount ? '不完整' : '不可用'
         );
         main.append(title, detailNode);
         row.append(main, stateNode);
@@ -214,9 +217,7 @@ export const USAGE_CLIENT_SCRIPT = `
       toggleBtn.addEventListener('click', () => {
         collapsedSections[key] = !collapsedSections[key];
         persistUiState();
-        if (lastGoodPayload && lastGoodPayload.ok) {
-          renderData(lastGoodPayload, lastPayload && !lastPayload.ok ? lastPayload : null);
-        }
+        if (lastPayload?.ok) renderData(lastPayload);
       });
       right.append(toggleBtn, element('div', 'section-note', noteText));
       header.append(right);
@@ -227,13 +228,10 @@ export const USAGE_CLIENT_SCRIPT = `
       return sec;
     }
 
-    function renderData(payload, staleFailure) {
+    function renderData(payload) {
       const rangeData = selectActiveRangeData(payload.data);
       renderScope(payload, rangeData);
-      if (staleFailure) {
-        scopeMeta.textContent = '';
-        scopeMeta.title = '';
-      }
+      const staleSources = payload.providers.filter(provider => provider.stale);
 
       const { isHourly, points } = seriesPointsForRange(payload.data, rangeData);
       const reqSeries = points.map(p => p.requests);
@@ -304,20 +302,24 @@ export const USAGE_CLIENT_SCRIPT = `
         selectedKey: selectedUsageDay,
         onSelectPoint: key => {
           selectedUsageDay = selectedUsageDay === key ? '' : key;
-          if (lastGoodPayload && lastGoodPayload.ok) {
-            renderData(lastGoodPayload, lastPayload && !lastPayload.ok ? lastPayload : null);
-          }
+          if (lastPayload?.ok) renderData(lastPayload);
         }
       });
 
       const nodes = [];
-      if (staleFailure) {
+      if (payload.refreshFailure || staleSources.length) {
         const staleBox = element('div', 'banner warn');
         staleBox.setAttribute('role', 'status');
         staleBox.append(
-          element('div', 'banner-title', '用量刷新失败 · 以下为最近可信快照（已过期）'),
-          element('div', undefined, staleFailure.message || '无法刷新本地用量数据，请检查数据源目录。')
+          element('div', 'banner-title', payload.refreshFailure
+            ? '用量刷新失败 · 以下为最近可信快照（已过期）'
+            : '部分数据已过期，统计包含以下来源上次成功读取的结果')
         );
+        for (const provider of staleSources) {
+          staleBox.append(element('div', undefined, provider.label + ' · ' +
+            new Date(provider.lastSuccessAtMs).toLocaleString() + ' · ' + provider.recordCount + ' 条记录'));
+        }
+        if (payload.refreshFailure) staleBox.append(element('div', undefined, payload.refreshFailure));
         const actions = element('div', 'empty-actions');
         const retry = element('button', 'primary-button', '重试扫描');
         retry.type = 'button';
@@ -368,10 +370,6 @@ export const USAGE_CLIENT_SCRIPT = `
     }
 
     function renderUnavailable(payload) {
-      if (lastGoodPayload && lastGoodPayload.ok) {
-        renderData(lastGoodPayload, payload);
-        return;
-      }
       scopeMeta.textContent = '';
       scopeMeta.title = '';
       footer.title = '';

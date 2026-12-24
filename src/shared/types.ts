@@ -31,6 +31,8 @@ export interface ProviderHealthSummary {
   message?: string;
   path?: string;
   recordCount: number;
+  lastSuccessAtMs?: number;
+  stale?: boolean;
   durationMs: number;
 }
 
@@ -44,6 +46,7 @@ export interface UsageSnapshotSuccess {
   totalRecords: number;
   unattributedRecords: number;
   providers: ProviderHealthSummary[];
+  refreshFailure?: string;
   providerWarnings?: string[];
   providerFailures?: Array<{
     providerId: string;
@@ -82,6 +85,7 @@ export interface LoadingMessage {
 export type SnapshotMessage = UsageSnapshot & { type: 'snapshot' };
 
 export type ExtensionToWebviewMessage =
+  | { type: 'usageReset' }
   | LoadingMessage
   | SnapshotMessage
   | CollabInitMessage

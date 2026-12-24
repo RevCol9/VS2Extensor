@@ -21,7 +21,7 @@ function host(t) {
     callbacks[name] = fn;
     return disposable;
   };
-  const status = { ...disposable, text: '', show() {} };
+  const status = { ...disposable, text: '', tooltip: '', show() {} };
   const vscode = {
     StatusBarAlignment: {}, RelativePattern: class {},
     Uri: { file: String, joinPath: () => ({ fsPath: 'unused' }) },
@@ -54,11 +54,13 @@ function host(t) {
   const scans = [];
   /** @type {string[]} */
   const snapshots = [];
+  /** @type {any[]} */
+  const messages = [];
   /** @param {{scope: string, force: boolean}} options */
   function scan({ scope, force }) {
     scans.push(scope + (force ? '!' : ''));
     return new Promise(resolve => {
-      callbacks.finish = () => resolve({ ok: true, scope, providers: [],
+      callbacks.finish = (/** @type {unknown} */ value) => resolve(value ?? { ok: true, scope, providers: [],
         data: { totalRequests: scope === 'all' ? 500 : 1, totalTokens: 10 } });
     });
   }
@@ -78,14 +80,46 @@ function host(t) {
     webview: {
       onDidReceiveMessage: listen('message'),
       postMessage(/** @type {{type:string,scope:string}} */ message) {
+        messages.push(message);
         if (message.type === 'snapshot') snapshots.push(message.scope);
       }
     }
   };
   callbacks.resolve(view);
   callbacks.message({ type: 'ready' });
-  return { callbacks, view, status, scans, snapshots };
+  return { callbacks, view, status, scans, snapshots, messages };
 }
+
+test('S02 the status bar and sidebar share stale totals, but never carry them across a scope switch', async t => {
+  const { callbacks, status, messages } = host(t);
+  const generatedAt = Date.now();
+  callbacks.finish({
+    ok: true, scope: 'all', durationMs: 3, providers: [
+      { providerId: 'codex', label: 'Codex', status: 'warning', stale: true, lastSuccessAtMs: generatedAt - 1000 },
+      { providerId: 'claude-code', label: 'Claude Code', status: 'ok', lastSuccessAtMs: generatedAt }
+    ],
+    data: { generatedAt, totalRequests: 2, totalTokens: 50 }
+  });
+  await setImmediate();
+  assert.match(status.text, /2 req \/ 50 tok/);
+  assert.match(status.tooltip, /Codex.*已过期.*上次成功/);
+  assert.equal(messages.at(-1).data.totalTokens, 50);
+  const failure = { ok: false, code: 'WORKER_TIMEOUT', message: 'timeout', durationMs: 10 };
+  callbacks.message({ type: 'refresh' });
+  callbacks.finish(failure);
+  await setImmediate();
+  assert.equal(messages.at(-1).refreshFailure, 'timeout');
+  assert.ok(messages.at(-1).providers.every(/** @param {any} p */ p => p.stale));
+  assert.match(status.text, /2 req \/ 50 tok/);
+  callbacks.message({ type: 'setScope', scope: 'current' });
+  assert.ok(messages.some(message => message.type === 'usageReset'));
+  assert.doesNotMatch(status.text, /50 tok/);
+  callbacks.finish(failure);
+  await setImmediate();
+  assert.equal(messages.at(-1).ok, false);
+  assert.equal(messages.at(-1).data, undefined);
+  assert.match(status.text, /no data/);
+});
 
 test('R1 coalesces reveal, file bursts and forced refresh while discarding old scopes', async t => {
   const { callbacks, view, scans, snapshots, status } = host(t);

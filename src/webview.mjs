@@ -111,8 +111,8 @@ export function getWebviewHtml(nonce) {
         usageDateRange = button.dataset.dayRange || 'all';
         selectedUsageDay = '';
         persistUiState();
-        if (lastGoodPayload && lastGoodPayload.ok) {
-          renderData(lastGoodPayload, lastPayload && !lastPayload.ok ? lastPayload : null);
+        if (lastPayload?.ok) {
+          renderData(lastPayload);
         } else {
           for (const b of dayRangeButtons) {
             b.setAttribute('aria-pressed', b.dataset.dayRange === usageDateRange ? 'true' : 'false');
@@ -129,12 +129,18 @@ export function getWebviewHtml(nonce) {
     window.addEventListener('message', event => {
       const message = event.data;
       if (!message) return;
+      if (message.type === 'usageReset') {
+        lastPayload = null;
+        selectedUsageDay = '';
+        scopeMeta.textContent = scopeMeta.title = '';
+        footer.textContent = footer.title = '';
+        return setLoading(true);
+      }
       if (message.type === 'loading') return setLoading(true);
       if (message.type === 'snapshot') {
         lastPayload = message;
         setLoading(false);
         if (message.ok) {
-          lastGoodPayload = message;
           renderData(message);
         } else {
           renderUnavailable(message);
