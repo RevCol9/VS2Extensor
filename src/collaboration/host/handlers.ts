@@ -1,10 +1,4 @@
-import type {
-  OverviewPage,
-  OverviewQuery,
-  RevisionDetail,
-  RevisionSummary,
-  SessionPage
-} from '../storage/types';
+import type { OverviewQuery, RevisionSummary } from '../storage/types';
 import { MAX_PAGE_SIZE } from '../storage/validation';
 import type { ProjectConnection } from '../storage/worker-client';
 import type { WorkerQueryResult } from '../storage/worker-protocol';
@@ -75,7 +69,7 @@ export async function buildSnapshot(
 ): Promise<CollabResponseMessage> {
   const result = await active.connection.query('getOverviewPage', {
     ...params, ...(expectedStateRevision === undefined ? {} : { expectedStateRevision })
-  }) as WorkerQueryResult<OverviewPage>;
+  });
   if (!result.ok) return failureResponse(requestId, viewId, 0, sanitizeStorageError(result));
   const data: CollabSnapshotData = {
     ...result.data,
@@ -112,7 +106,7 @@ export async function dispatchCollabCommand(
       const result = await readPage<RevisionSummary, number>(limit, request.payload.beforeSeq, item => item.seq,
         (beforeSeq, size) => connection.query('listRevisions', {
           groupId: request.payload.groupId, ...(beforeSeq && { beforeSeq }), limit: size
-        }) as Promise<WorkerQueryResult<RevisionSummary[]>>);
+        }));
       if (!result.ok) return mapFailure(request, result);
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
         revisions: result.data.items,
@@ -121,7 +115,7 @@ export async function dispatchCollabCommand(
     }
 
     case 'collab.getRevision': {
-      const result = await connection.query('getRevision', request.payload) as WorkerQueryResult<RevisionDetail>;
+      const result = await connection.query('getRevision', request.payload);
       if (!result.ok) return mapFailure(request, result);
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
         revision: result.data
@@ -129,7 +123,7 @@ export async function dispatchCollabCommand(
     }
 
     case 'collab.getSession': {
-      const result = await connection.query('getSessionPage', request.payload) as WorkerQueryResult<SessionPage>;
+      const result = await connection.query('getSessionPage', request.payload);
       if (!result.ok) return mapFailure(request, result);
       return successResponse(request.requestId, request.viewId, result.stateRevision, result.data);
     }
@@ -138,7 +132,7 @@ export async function dispatchCollabCommand(
       const id = resourceId('grp', active.projectId, request);
       const result = await connection.mutate('createGroup', {
         id, name: request.payload.name, ...expected
-      }, request.requestId) as WorkerQueryResult<string>;
+      }, request.requestId);
       if (!result.ok) return mapFailure(request, result);
       clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
@@ -151,7 +145,7 @@ export async function dispatchCollabCommand(
         groupId: request.payload.groupId,
         name: request.payload.name,
         ...expected
-      }, request.requestId) as WorkerQueryResult<string>;
+      }, request.requestId);
       if (!result.ok) return mapFailure(request, result);
       clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
@@ -163,7 +157,7 @@ export async function dispatchCollabCommand(
       const result = await connection.mutate('deleteGroup', {
         groupId: request.payload.groupId,
         ...expected
-      }, request.requestId) as WorkerQueryResult<string>;
+      }, request.requestId);
       if (!result.ok) return mapFailure(request, result);
       clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
@@ -180,7 +174,7 @@ export async function dispatchCollabCommand(
         role: request.payload.role,
         ...(request.payload.mode === undefined ? {} : { mode: request.payload.mode }),
         ...expected
-      }, request.requestId) as WorkerQueryResult<string>;
+      }, request.requestId);
       if (!result.ok) return mapFailure(request, result);
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
         sessionId: firstRef(result.data) || id
@@ -191,7 +185,7 @@ export async function dispatchCollabCommand(
       const result = await connection.mutate('deleteSession', {
         sessionId: request.payload.sessionId,
         ...expected
-      }, request.requestId) as WorkerQueryResult<string>;
+      }, request.requestId);
       if (!result.ok) return mapFailure(request, result);
       clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
@@ -208,7 +202,7 @@ export async function dispatchCollabCommand(
         topics: request.payload.topics,
         joinedAtMs: 'now',
         ...expected
-      }, request.requestId) as WorkerQueryResult<string>;
+      }, request.requestId);
       if (!result.ok) return mapFailure(request, result);
       clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
@@ -228,7 +222,7 @@ export async function dispatchCollabCommand(
         leftAtMs: 'now',
         joinedAtMs: 'now',
         ...expected
-      }, request.requestId) as WorkerQueryResult<string>;
+      }, request.requestId);
       if (!result.ok) return mapFailure(request, result);
       clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
@@ -243,7 +237,7 @@ export async function dispatchCollabCommand(
         membershipId: request.payload.membershipId,
         leftAtMs: 'now',
         ...expected
-      }, request.requestId) as WorkerQueryResult<string>;
+      }, request.requestId);
       if (!result.ok) return mapFailure(request, result);
       clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
@@ -279,7 +273,7 @@ export async function dispatchCollabCommand(
         status: 'active',
         publishedAtMs: 'now',
         ...expected
-      }, request.requestId) as WorkerQueryResult<string>;
+      }, request.requestId);
       if (!result.ok) return mapFailure(request, result);
       clearAllPreviews();
       const ref = parseRefArray(result.data);
@@ -296,7 +290,7 @@ export async function dispatchCollabCommand(
         groupId: request.payload.groupId,
         seq: request.payload.seq,
         ...expected
-      }, request.requestId) as WorkerQueryResult<string>;
+      }, request.requestId);
       if (!result.ok) return mapFailure(request, result);
       clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
@@ -336,7 +330,7 @@ export async function dispatchCollabCommand(
         seqs: request.payload.seqs,
         receivedAtMs: 'now',
         ...expected
-      }, request.requestId) as WorkerQueryResult<string>;
+      }, request.requestId);
       if (!result.ok) return mapFailure(request, result);
       clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
@@ -353,7 +347,7 @@ export async function dispatchCollabCommand(
         blockers: request.payload.blockers,
         savedAtMs: 'now',
         ...expected
-      }, request.requestId) as WorkerQueryResult<string>;
+      }, request.requestId);
       if (!result.ok) return mapFailure(request, result);
       clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {
@@ -378,7 +372,7 @@ export async function dispatchCollabCommand(
         omittedCount: request.payload.omittedCount,
         timestampMs: 'now',
         ...expected
-      }, request.requestId) as WorkerQueryResult<string>;
+      }, request.requestId);
       if (!result.ok) return mapFailure(request, result);
       clearAllPreviews();
       return successResponse(request.requestId, request.viewId, result.stateRevision, {

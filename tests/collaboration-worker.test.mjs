@@ -308,11 +308,10 @@ test('switching while a write waits for SQLite preserves its outcome only in the
     assert.deepEqual(groups.ok && groups.data, []);
     const original = await client.open(root, PROJECT_ID);
     if (!original.ok) assert.fail(original.message);
-    for (const commandId of ['sent', 'waiting']) {
-      const status = await original.data.query('hasCommand', { commandId });
-      if (!status.ok) assert.fail(status.message);
-      assert.equal(status.data, commandId === 'sent');
-    }
+    const sent = await original.data.query('hasCommand', { commandId: 'sent' });
+    const waiting = await original.data.query('hasCommand', { commandId: 'waiting' });
+    assert.ok(sent.ok && sent.data);
+    assert.ok(waiting.ok && !waiting.data);
   } finally {
     await client.dispose();
     await rm(root, { recursive: true, force: true });
@@ -350,6 +349,16 @@ test('worker rejects unknown message types and obsolete generations before dispa
       payload: { groupId: 'g', beforeSeq: 'invalid' }
     });
     assert.equal(malformed.code, 'INVALID_INPUT');
+    for (const [index, request] of [
+      { type: 'query', operation: 'getSessionPage', payload: { sessionId: 's', pendingOnly: 1 } },
+      { type: 'query', operation: 'getRestoreBundle', payload: { sessionId: 's', targetSessionId: 1 } },
+      { type: 'mutate', operation: 'pull', requestId: 'r', payload: {
+        action: 'send', bindingId: 'b', owner: 'owner', tokens: 2048, deadline: Date.now()
+      } }
+    ].entries()) {
+      const result = await call({ ...request, generation: 2, callId: 14 + index });
+      assert.equal(result.code, 'INVALID_INPUT');
+    }
     const groups = await call({
       type: 'query', callId: 6, generation: 2, operation: 'listGroups', payload: {}
     });
@@ -432,6 +441,7 @@ test('R3 worker accepts bounded name cursors and rejects invalid page payloads',
     assert.deepEqual(members.data.map(m => m.membershipId), ['m2']);
     for (const bad of [{ limit: 101 }, { limit: 1.5 }, { after: null },
       { after: { name: 'Same' } }, { after: { name: 'Same', id: 'm1', extra: 1 } }]) {
+      // @ts-expect-error deliberately send malformed cursors through the real runtime validator
       const result = await connection.query('listMembers', { groupId: 'g', ...bad });
       assert.equal(result.ok ? null : result.code, 'INVALID_INPUT');
     }

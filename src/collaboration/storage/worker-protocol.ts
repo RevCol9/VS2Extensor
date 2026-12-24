@@ -1,24 +1,32 @@
-import type { StorageResult } from './types';
+import type { CollaborationStore } from './store';
+import type { OverviewQuery, StorageResult } from './types';
+import type { NameCursor } from './validation';
 
-export type CollaborationQueryOperation =
-  | 'getStateRevision'
-  | 'getBinding'
-  | 'hasCommand'
-  | 'getOverviewPage'
-  | 'listGroups'
-  | 'listMembers'
-  | 'listIndependentSessions'
-  | 'getSession'
-  | 'getSessionDetail'
-  | 'getSessionPage'
-  | 'projectGroupOverview'
-  | 'projectInbox'
-  | 'listRevisions'
-  | 'getRevision'
-  | 'getDeliverableRevisions'
-  | 'getSessionContextState'
-  | 'getRestoreBundle';
+type NamePage = { after?: NameCursor; limit?: number };
+type RevisionPage = { groupId: string; beforeSeq?: number; limit?: number };
+type SessionTarget = { sessionId: string };
 
+export interface QueryPayloads {
+  getStateRevision: Record<string, never>;
+  getBinding: SessionTarget;
+  hasCommand: { commandId: string };
+  getOverviewPage: OverviewQuery & { expectedStateRevision?: number };
+  listGroups: NamePage;
+  listMembers: NamePage & { groupId: string };
+  listIndependentSessions: NamePage;
+  getSession: SessionTarget;
+  getSessionDetail: SessionTarget;
+  getSessionPage: SessionTarget & { beforeSeq?: number; limit?: number; pendingOnly?: boolean };
+  projectGroupOverview: NamePage & { groupId: string };
+  projectInbox: RevisionPage & { membershipId: string };
+  listRevisions: RevisionPage;
+  getRevision: NamePage & { groupId: string; seq: number };
+  getDeliverableRevisions: { groupId: string; membershipId: string; seqs: number[] };
+  getSessionContextState: SessionTarget;
+  getRestoreBundle: SessionTarget & { targetSessionId?: string };
+}
+
+export type CollaborationQueryOperation = keyof QueryPayloads;
 export type CollaborationMutationOperation =
   | 'pull'
   | 'approveContext'
@@ -45,6 +53,29 @@ export type CollaborationMutationOperation =
   | 'saveSessionBlockers'
   | 'recordRestoreResult';
 
+// Distribute over action unions (pull and nativeRestore). The transport supplies requestId.
+type WithoutRequestId<T> = T extends unknown ? Omit<T, 'requestId'> & { requestId?: never } : never;
+export type MutationPayloads = {
+  [K in CollaborationMutationOperation]: WithoutRequestId<Parameters<CollaborationStore[K]>[0]>
+};
+
+type Operation = CollaborationQueryOperation | CollaborationMutationOperation;
+export type OperationData<K extends Operation> =
+  Extract<ReturnType<CollaborationStore[K]>, { ok: true }>['data'];
+
+export type QueryArgs = {
+  [P in CollaborationQueryOperation]: {} extends QueryPayloads[P]
+    ? [operation: P, payload?: QueryPayloads[P], timeoutMs?: number]
+    : [operation: P, payload: QueryPayloads[P], timeoutMs?: number]
+}[CollaborationQueryOperation];
+export type MutationArgs = {
+  [P in CollaborationMutationOperation]: [operation: P, payload: MutationPayloads[P], requestId?: string, timeoutMs?: number]
+}[CollaborationMutationOperation];
+
+type OperationMessage<Payloads> = {
+  [K in keyof Payloads]: { operation: K; payload: Payloads[K] }
+}[keyof Payloads];
+
 export type WorkerCommand =
   | {
     type: 'open';
@@ -52,19 +83,10 @@ export type WorkerCommand =
     projectId: string;
   }
   | { type: 'close' }
-  | {
-    type: 'query';
-    operation: CollaborationQueryOperation;
-    payload: unknown;
-  }
-  | {
-    type: 'mutate';
-    requestId: string;
-    operation: CollaborationMutationOperation;
-    payload: unknown;
-  };
+  | ({ type: 'query' } & OperationMessage<QueryPayloads>)
+  | ({ type: 'mutate'; requestId: string } & OperationMessage<MutationPayloads>);
 
-interface CallIdentity {
+export interface CallIdentity {
   generation: number;
   callId: number;
 }

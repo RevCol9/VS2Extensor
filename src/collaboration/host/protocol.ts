@@ -559,17 +559,18 @@ function decodeSaveProfile(
     (payload.mode !== undefined && !isReceiveMode(payload.mode))) {
     return invalid(requestId, viewId, 'Invalid session profile update.');
   }
-  let topics: string[] | undefined;
+  let subscriptions;
   if (payload.topics !== undefined) {
-    topics = parseTopics(payload.topics);
+    const topics = parseTopics(payload.topics);
     if (!topics || !payload.groupId || !payload.membershipId) {
       return invalid(requestId, viewId, 'Updating subscriptions requires an active group membership.');
     }
+    subscriptions = { groupId: payload.groupId, membershipId: payload.membershipId, topics };
   }
   const hasProfileField = [
     payload.name, payload.role, payload.rules, payload.workNote, payload.fileLabel, payload.mode
   ].some(value => value !== undefined);
-  if (!hasProfileField && topics === undefined) {
+  if (!hasProfileField && !subscriptions) {
     return invalid(requestId, viewId, 'No profile changes provided.');
   }
   return {
@@ -579,15 +580,16 @@ function decodeSaveProfile(
       type: 'collab.saveProfile',
       payload: {
         sessionId: payload.sessionId,
-        ...(payload.groupId === undefined ? {} : { groupId: payload.groupId }),
-        ...(payload.membershipId === undefined ? {} : { membershipId: payload.membershipId }),
         ...(payload.name === undefined ? {} : { name: payload.name }),
         ...(payload.role === undefined ? {} : { role: payload.role }),
         ...(payload.rules === undefined ? {} : { rules: payload.rules }),
         ...(payload.workNote === undefined ? {} : { workNote: payload.workNote }),
         ...(payload.fileLabel === undefined ? {} : { fileLabel: payload.fileLabel }),
         ...(payload.mode === undefined ? {} : { mode: payload.mode }),
-        ...(topics === undefined ? {} : { topics })
+        ...(subscriptions ?? {
+          ...(payload.groupId === undefined ? {} : { groupId: payload.groupId }),
+          ...(payload.membershipId === undefined ? {} : { membershipId: payload.membershipId })
+        })
       }
     }
   };

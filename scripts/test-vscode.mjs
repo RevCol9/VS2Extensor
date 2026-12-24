@@ -42,7 +42,8 @@ writeFileSync(join(codex, 'sessions', 'usage.jsonl'), [
   { type: 'token_usage_record', payload: { model: 'In workspace', usage: { input_tokens: 10, output_tokens: 5 } } }
 ].map(event => JSON.stringify(event)).join('\n'));
 writeFileSync(join(claude, 'projects', 'usage.jsonl'), JSON.stringify({
-  type: 'assistant', sessionId: 'c', cwd: join(sandbox, 'outside'),
+  // Keep the parent segment in the log so the host must resolve it before filtering.
+  type: 'assistant', sessionId: 'c', cwd: workspace + '/../outside',
   message: { model: 'Outside', usage: { input_tokens: 20, output_tokens: 5 } }
 }));
 

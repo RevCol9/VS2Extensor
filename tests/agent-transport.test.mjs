@@ -41,11 +41,10 @@ test('M06-05 Windows relay checks launcher, thread, strict arguments, and discon
         onClose() { closed++; },
         signal: abort.signal, current: async () => valid, bindingId: 'bound', threadId: 'expected-thread',
         connection: {
-          projectId: 'project', databasePath: '', isActive: () => true,
-          async query() { throw Error('unexpected query'); },
+          isActive: () => true,
           async mutate(operation, input) {
             assert.equal(operation, 'pull');
-            const { action } = /** @type {{ action: string }} */ (input);
+            const { action } = input;
             actions.push(action);
             if (action === 'claim' && phase === 'deny' || action === 'send' && phase === 'withhold') valid = false;
             if (action === 'settle' || action === 'ack') reports.push(input);

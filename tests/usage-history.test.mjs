@@ -46,6 +46,23 @@ async function fixture(t) {
   return { client, root, sessions, projects, scan, writeClaude, options };
 }
 
+test('F13 scan workers exclude sibling usage before saving current workspace history', async t => {
+  const { projects, root, scan } = await fixture(t);
+  await writeFile(join(projects, 'other.jsonl'), JSON.stringify({
+    type: 'assistant', sessionId: 'other', cwd: join(root, 'repo') + '/../other',
+    message: { model: 'outside', usage: { input_tokens: 60 } }
+  }));
+  const current = await scan();
+  assert.equal(current.data.totalTokens, 40);
+  assert.equal(current.unattributedRecords, 1);
+  await rename(projects, projects + '-offline');
+  assert.equal((await scan()).data.totalTokens, 40);
+  await rename(projects + '-offline', projects);
+  const global = await scan({ scope: 'all' });
+  assert.equal(global.data.totalTokens, 100);
+  assert.equal(global.unattributedRecords, 1);
+});
+
 test('S02 real scans keep only the failing source, then recover and accept a genuine empty result', async t => {
   const { sessions, projects, scan, writeClaude } = await fixture(t);
   const good = await scan();

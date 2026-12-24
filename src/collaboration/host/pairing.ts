@@ -1,6 +1,4 @@
 import type { NativeSource } from '../storage/store-bindings';
-import type { SessionRecord } from '../storage/types';
-import type { WorkerQueryResult } from '../storage/worker-protocol';
 import type { ActiveProjectBinding } from './handlers';
 import type { CollabErrorCode, CollabRequest, CollabResponseMessage } from './types';
 import { failureResponse, mapFailure, successResponse } from './errors';
@@ -37,11 +35,10 @@ export class Pairing {
     const cancelled = () => fail('INVALID_STATE', '操作已取消或过期，请重新打开会话详情。');
     try {
       const { connection } = active;
-      const session = await connection.query('getSession', { sessionId }) as WorkerQueryResult<SessionRecord>;
+      const session = await connection.query('getSession', { sessionId });
       if (!session.ok) return mapFailure(request, session);
       if (session.data.agent !== 'Codex') return fail('NOT_AUTHORIZED', '该工具暂时仅支持手动交接。');
-      const binding = await connection.query('getBinding', { sessionId }) as
-        WorkerQueryResult<(NativeSource & { id: string }) | undefined>;
+      const binding = await connection.query('getBinding', { sessionId });
       if (!binding.ok) return mapFailure(request, binding);
       if (session.stateRevision !== expectedStateRevision || binding.stateRevision !== expectedStateRevision) {
         return fail('REVISION_CONFLICT', '档案已变化，请重新打开详情。');

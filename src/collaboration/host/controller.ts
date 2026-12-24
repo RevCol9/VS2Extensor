@@ -5,7 +5,6 @@ import { resolveProjectIdentity } from '../domain/identity';
 import type { WorkspacePlatform } from '../../workspace/scope';
 import type { CollaborationWorkerClient } from '../storage/worker-client';
 import type { NativeSource } from '../storage/store-bindings';
-import type { WorkerQueryResult } from '../storage/worker-protocol';
 import { failureResponse, sanitizeStorageError, successResponse } from './errors';
 import {
   buildSnapshot,
@@ -116,8 +115,7 @@ export class CollaborationHostController {
     for (const [id, channel] of this.channels) {
       if (this.activeProject !== active) return;
       if (sessionId !== undefined && sessionId !== id) continue;
-      const binding = await active.connection.query('getBinding', { sessionId: id }) as
-        WorkerQueryResult<{ id: string } | undefined>;
+      const binding = await active.connection.query('getBinding', { sessionId: id });
       if ((!binding.ok || binding.data?.id !== channel.bindingId) && this.channels.get(id) === channel) {
         this.stopPull(id);
       }
@@ -381,8 +379,7 @@ export class CollaborationHostController {
       const open = this.deps.openPull;
       if (!open || this.deps.getWorkspaceState().environmentId !== 'local:win32') return unavailable();
       const { active } = resolved;
-      const result = await active.connection.query('getBinding', { sessionId }) as
-        WorkerQueryResult<(NativeSource & { id: string }) | undefined>;
+      const result = await active.connection.query('getBinding', { sessionId });
       if (!ownsStart() || !this.isStillCurrent(viewId, version) || this.activeProject !== active) return cancelled();
       if (!result.ok || !result.data || result.stateRevision !== expectedStateRevision) return unavailable();
 

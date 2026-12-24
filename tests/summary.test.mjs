@@ -83,6 +83,36 @@ test('splits all, 7d, and today range summaries in one pass', () => {
   assert.equal(summary.ranges?.today.models[0].model, 'm-today');
 });
 
+for (const [day, instants, expected] of /** @type {const} */ ([
+  ['2026-03-08', ['01:30-05:00', '03:30-04:00', '12:30-04:00', '23:59-04:00'],
+    [['01:00', 1, 1], ['03:00', 1, 2], ['12:00', 1, 3], ['23:00', 1, 4]]],
+  ['2026-11-01', ['01:30-04:00', '01:30-05:00', '12:30-05:00', '23:59-05:00'],
+    [['01:00', 2, 3], ['12:00', 1, 3], ['23:00', 1, 4]]]
+])) {
+  test('F14 New York local hours and day totals on ' + day, t => {
+    const original = process.env.TZ;
+    t.after(() => {
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
+    });
+    process.env.TZ = 'America/New_York';
+    const requests = instants.map((time, i) => ({
+      timestampMs: Date.parse(day + 'T' + time), inputTokens: i + 1
+    }));
+    const now = new Date(day + 'T23:59:59').getTime();
+    const summary = summarizeDashboard({ requests: [...requests,
+      { timestampMs: now + 1000, inputTokens: 100 }
+    ] }, { now });
+    const hours = summary.todayHours ?? [];
+    assert.deepEqual(hours.filter(h => h.requests).map(h => [h.hour, h.requests, h.tokens]), expected);
+    assert.equal(hours.length, 24);
+    assert.equal(hours[2].requests, 0);
+    assert.equal(summary.ranges?.today.totalTokens, 10);
+    assert.equal(hours.reduce((sum, h) => sum + h.tokens, 0), summary.ranges?.today.totalTokens);
+    assert.equal(summary.ranges?.today.totalRequests, 4);
+  });
+}
+
 test('handles an empty dashboard', () => {
   const summary = summarizeDashboard({ requests: [] }, { now: 1 });
   assert.equal(summary.totalRequests, 0);

@@ -45,10 +45,14 @@ function createFaultWorkerEntry(base, rules) {
     const result = await open(...args);
     if (!result.ok) return result;
     const { query, mutate } = result.data;
-    result.data.query = (op, payload, timeout) =>
-      query(op, payload, dropTimeout('query', op) ?? timeout);
-    result.data.mutate = (op, payload, id, timeout) =>
-      mutate(op, payload, id, dropTimeout('mutate', op, id) ?? timeout);
+    result.data.query = (...args) => {
+      args[2] = dropTimeout('query', args[0]) ?? args[2];
+      return query(...args);
+    };
+    result.data.mutate = (...args) => {
+      args[3] = dropTimeout('mutate', args[0], args[2]) ?? args[3];
+      return mutate(...args);
+    };
     return result;
   };
   return {

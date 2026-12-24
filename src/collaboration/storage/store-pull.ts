@@ -14,12 +14,13 @@ type Settlement = { planId: string; seqs: number[] } & (
   | { action: 'settle'; outcome: 'handedOff' | 'failed' | 'unknown' }
 );
 
-export type PullCommand = Channel & (
+export type PullAction =
   | Settlement
   | { action: 'connect' | 'disconnect' }
   | { action: 'claim'; tokens: number; deadline: number }
-  | { action: 'send'; tokens: number; deadline: number; planId: string }
-);
+  | { action: 'send'; tokens: number; deadline: number; planId: string };
+
+export type PullCommand = Channel & PullAction;
 
 export function isPullCommand(value: Record<string, unknown>): value is PullCommand & Record<string, unknown> {
   if (!isOpaqueId(value.bindingId) || !isOpaqueId(value.owner)) return false;

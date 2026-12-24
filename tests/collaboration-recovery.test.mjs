@@ -22,17 +22,20 @@ const original = /** @type {const} */ ({
   groupId, subject: 'api.one', topic: 'api', title: 'Original', body: 'Original body',
   status: 'active', risk: 'normal', publishedAtMs: 10
 });
-const scenarios = /** @type {const} */ ([
-  { operation: 'publishRevision', payload: {
-    ...original, title: 'Replacement', body: 'New body', baseSeq: 1, publishedAtMs: 12
-  } },
-  { operation: 'confirmReceipts', payload: { ...member, seqs: [1, 2], receivedAtMs: 12 } },
-  { operation: 'switchGroup', payload: {
-    ...member, targetGroupId: 'other', newMembershipId: 'next', topics: ['model', 'test'],
-    leftAtMs: 12, joinedAtMs: 13
-  } }
-]);
-/** @typedef {typeof scenarios[number]} Scenario */
+/** @param {number} [expectedStateRevision] @param {string} [requestId] */
+function scenarios(expectedStateRevision, requestId) {
+  return /** @type {const} */ ([
+    ['publishRevision', {
+      ...original, title: 'Replacement', body: 'New body', baseSeq: 1, publishedAtMs: 12, expectedStateRevision
+    }, requestId],
+    ['confirmReceipts', { ...member, seqs: [1, 2], receivedAtMs: 12, expectedStateRevision }, requestId],
+    ['switchGroup', {
+      ...member, targetGroupId: 'other', newMembershipId: 'next', topics: ['model', 'test'],
+      leftAtMs: 12, joinedAtMs: 13, expectedStateRevision
+    }, requestId]
+  ]);
+}
+/** @typedef {ReturnType<typeof scenarios>[number]} Scenario */
 
 /** @template T @param {import('../src/collaboration/storage/worker-protocol').WorkerQueryResult<T>} result */
 function success(result) {
@@ -74,7 +77,7 @@ async function seed(t) {
 /** @typedef {Awaited<ReturnType<typeof seed>>} Project */
 
 /** @param {Project} project @param {Scenario} scenario @param {string} boundary */
-async function crashProcess({ dataRoot, databasePath, state }, { operation, payload }, boundary) {
+async function crashProcess({ dataRoot, databasePath }, [operation, payload], boundary) {
   assert.ok(existsSync(workerPath), `Built collaboration worker missing at ${workerPath}. Run npm run build first.`);
   const child = fork(fixture, [], { execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
   const exited = once(child, 'exit');
@@ -90,7 +93,7 @@ async function crashProcess({ dataRoot, databasePath, state }, { operation, payl
     assert.ok(opened.result?.ok);
     const reached = await send({
       type: 'mutate', callId: 2, operation, requestId: boundary,
-      payload: { ...payload, expectedStateRevision: state }
+      payload
     });
     assert.deepEqual(reached, { boundary });
     assert.ok(child.kill('SIGKILL'));
@@ -109,8 +112,7 @@ async function crashWorker({ dataRoot, state }, boundary) {
   const client = new CollaborationWorkerClient(fixture);
   try {
     const connection = success(await client.open(dataRoot, projectId)).data;
-    const { operation, payload } = scenarios[0];
-    const writing = connection.mutate(operation, { ...payload, expectedStateRevision: state }, boundary);
+    const writing = connection.mutate(...scenarios(state, boundary)[0]);
     const queued = connection.mutate('createGroup', { id: 'queued', name: 'Queued' }, 'queued');
     const result = await writing;
     if (result.ok || result.code !== 'WORKER_FAILED') assert.fail('Expected worker exit');
@@ -129,7 +131,7 @@ async function crashWorker({ dataRoot, state }, boundary) {
 }
 
 /** @param {Project} project @param {Scenario} scenario @param {string} boundary @param {boolean} committed */
-function verifyRows({ databasePath, state }, { operation }, boundary, committed) {
+function verifyRows({ databasePath, state }, [operation], boundary, committed) {
   const db = new DatabaseSync(databasePath, { readOnly: true });
   try {
     assert.equal(db.prepare('PRAGMA integrity_check').get()?.integrity_check, 'ok');
@@ -179,12 +181,11 @@ async function recover(project, scenario, boundary) {
     assert.equal(found.data, committed);
     assert.equal(found.stateRevision, state + Number(committed));
     const previous = verifyRows(project, scenario, boundary, committed);
-    const payload = { ...scenario.payload, expectedStateRevision: state };
-    const retry = success(await connection.mutate(scenario.operation, payload, boundary));
+    const retry = success(await connection.mutate(...scenario));
     assert.equal(retry.replayed, committed);
     if (committed) assert.equal(retry.data, previous);
     assert.equal(retry.stateRevision, state + 1);
-    const again = success(await connection.mutate(scenario.operation, payload, boundary));
+    const again = success(await connection.mutate(...scenario));
     assert.equal(again.replayed, true);
     assert.equal(again.data, retry.data);
     const conflict = await connection.mutate('createGroup', { id: 'bad', name: 'Bad' }, boundary);
@@ -197,9 +198,10 @@ async function recover(project, scenario, boundary) {
 
 const options = { timeout: 30_000 };
 for (const boundary of ['before', 'after']) {
-  for (const scenario of scenarios) {
-    test(`R4 process killed ${boundary} COMMIT without reply: ${scenario.operation}`, options, async t => {
+  for (const [index, [operation]] of scenarios().entries()) {
+    test(`R4 process killed ${boundary} COMMIT without reply: ${operation}`, options, async t => {
       const project = await seed(t);
+      const scenario = scenarios(project.state, boundary)[index];
       await crashProcess(project, scenario, boundary);
       await recover(project, scenario, boundary);
     });
@@ -208,7 +210,7 @@ for (const boundary of ['before', 'after']) {
   test(`R4 worker exits ${boundary} COMMIT and preserves only the in-flight request ID`, options, async t => {
     const project = await seed(t);
     await crashWorker(project, boundary);
-    await recover(project, scenarios[0], boundary);
+    await recover(project, scenarios(project.state, boundary)[0], boundary);
   });
 }
 
@@ -217,7 +219,7 @@ test('R4 replacement failures between writes leave the original revision usable'
   const db = new DatabaseSync(project.databasePath);
   const store = new CollaborationStore(db, projectId, project.databasePath);
   const requestId = 'replace';
-  const input = { ...scenarios[0].payload, requestId };
+  const input = { ...scenarios()[0][1], requestId };
   try {
     for (const step of ['INSERT ON revisions', 'UPDATE ON meta', 'INSERT ON commands']) {
       db.exec(`CREATE TEMP TRIGGER interrupt BEFORE ${step}
@@ -226,11 +228,11 @@ test('R4 replacement failures between writes leave the original revision usable'
       if (failed.ok) assert.fail('Expected interruption at ' + step);
       assert.match(failed.message, /synthetic interruption/);
       db.exec('DROP TRIGGER interrupt');
-      verifyRows(project, scenarios[0], requestId, false);
+      verifyRows(project, scenarios()[0], requestId, false);
     }
     const saved = success(store.publishRevision(input));
     assert.equal(saved.replayed, false);
-    assert.equal(verifyRows(project, scenarios[0], requestId, true), saved.data);
+    assert.equal(verifyRows(project, scenarios()[0], requestId, true), saved.data);
   } finally {
     store.close();
   }
@@ -274,7 +276,7 @@ test('R4 a deferred foreign key error at COMMIT rolls back the command and relea
   const db = new DatabaseSync(databasePath);
   const store = new CollaborationStore(db, projectId, databasePath);
   const requestId = 'deferred';
-  const input = { ...scenarios[0].payload, requestId };
+  const input = { ...scenarios()[0][1], requestId };
   try {
     // The trigger runs after the domain rows, revision counter and command have all been written.
     db.exec(`
@@ -294,7 +296,7 @@ test('R4 a deferred foreign key error at COMMIT rolls back the command and relea
     assert.equal(attempted, true);
     if (failed.ok) assert.fail('Expected COMMIT to fail');
     assert.match(failed.message, /foreign key constraint/i);
-    verifyRows(project, scenarios[0], requestId, false);
+    verifyRows(project, scenarios()[0], requestId, false);
 
     // A second connection must be able to acquire the lock while the first is still open.
     const other = await openCollaborationStore({ dataRoot: project.dataRoot, projectId, busyTimeoutMs: 0 });
@@ -303,7 +305,7 @@ test('R4 a deferred foreign key error at COMMIT rolls back the command and relea
       const retry = success(other.store.publishRevision(input));
       assert.equal(retry.stateRevision, state + 1);
       assert.equal(retry.replayed, false);
-      assert.equal(verifyRows(project, scenarios[0], requestId, true), retry.data);
+      assert.equal(verifyRows(project, scenarios()[0], requestId, true), retry.data);
     } finally {
       other.store.close();
     }
@@ -319,7 +321,7 @@ test('R4 refuses damaged input and recovers an independent WAL backup without re
   const db = new DatabaseSync(path.databasePath);
   const writer = new CollaborationStore(db, projectId, path.databasePath);
   const requestId = 'backed-up';
-  const input = { ...scenarios[0].payload, requestId };
+  const input = { ...scenarios()[0][1], requestId };
   try {
     db.exec('PRAGMA wal_autocheckpoint = 0');
     success(writer.publishRevision(input));
@@ -360,7 +362,7 @@ test('R4 refuses damaged input and recovers an independent WAL backup without re
     const replay = success(restored.store.publishRevision(input));
     assert.equal(replay.replayed, true);
     assert.equal(verifyRows({ ...project, databasePath: target.databasePath },
-      scenarios[0], requestId, true), replay.data);
+      scenarios()[0], requestId, true), replay.data);
     assert.ok((await readFile(backup)).equals(bytes));
     assert.ok((await readFile(damaged.databasePath)).equals(corrupted));
   } finally {

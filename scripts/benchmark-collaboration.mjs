@@ -85,6 +85,7 @@ async function benchmark(sample, dataRoot) {
       if (!response.ok) throw new Error(response.message);
       assert.equal(response.stateRevision, i + 1);
     }
+    /** @type {number | undefined} */
     let beforeSeq;
     let rows = 0;
     let maxHistoryBytes = 0;
@@ -95,7 +96,7 @@ async function benchmark(sample, dataRoot) {
       assert.ok(Array.isArray(result.data) && result.data.length > 0 && result.data.length <= 30);
       maxHistoryBytes = Math.max(maxHistoryBytes, Buffer.byteLength(JSON.stringify(result)));
       rows += result.data.length;
-      beforeSeq = result.data.at(-1).seq;
+      beforeSeq = result.data[result.data.length - 1].seq;
       assert.equal(beforeSeq, sample.revisions - rows + 1);
     }
     console.log('full history', rows, (performance.now() - start).toFixed(2), 'ms, max bytes', maxHistoryBytes);

@@ -2,9 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { safeRecord, type DiagnosticsSink, type DiagnosticEvent } from '../../shared/diagnostics';
 import type {
-  CollaborationMutationOperation, CollaborationQueryOperation,
-  CollaborationWorkerRequest, CollaborationWorkerResponse,
-  WorkerCallFailure, WorkerCommand, WorkerQueryResult
+  CallIdentity, CollaborationWorkerResponse,
+  MutationArgs, OperationData, QueryArgs, WorkerCallFailure, WorkerCommand, WorkerQueryResult
 } from './worker-protocol';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -23,14 +22,18 @@ export interface ProjectConnection {
   readonly projectId: string;
   readonly databasePath: string;
   isActive(): boolean;
-  query(operation: CollaborationQueryOperation, payload?: unknown, timeoutMs?: number): Promise<Result>;
-  mutate(
-    operation: CollaborationMutationOperation, payload: unknown, requestId?: string, timeoutMs?: number
-  ): Promise<Result>;
+  query<A extends QueryArgs>(...args: A): Promise<WorkerQueryResult<OperationData<A[0]>>>;
+  mutate<A extends MutationArgs>(...args: A): Promise<WorkerQueryResult<OperationData<A[0]>>>;
 }
 
+type LifecycleCommand = Extract<WorkerCommand, { type: 'open' | 'close' }>;
+type OperationCommand =
+  | { type: 'query'; args: QueryArgs }
+  | { type: 'mutate'; args: MutationArgs; requestId: string };
+type QueuedCommand = LifecycleCommand | OperationCommand;
+
 interface PendingRequest {
-  request: CollaborationWorkerRequest;
+  request: CallIdentity & QueuedCommand;
   resolve(value: Result): void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -104,10 +107,10 @@ export class CollaborationWorkerClient {
     const connection: ProjectConnection = {
       projectId, databasePath: data.databasePath,
       isActive: () => !this.disposing && Boolean(this.worker) && generation === this.generation,
-      query: (operation, payload = {}, timeout) =>
-        this.call(generation, { type: 'query', operation, payload }, timeout),
-      mutate: (operation, payload, requestId = randomUUID(), timeout) =>
-        this.call(generation, { type: 'mutate', operation, payload, requestId }, timeout)
+      query: (...args) => this.call(generation, { type: 'query', args }, args[2]),
+      mutate: (...args) => this.call(generation, {
+        type: 'mutate', args, requestId: args[2] === undefined ? randomUUID() : args[2]
+      }, args[3])
     };
     return { ...result, data: connection };
   }
@@ -154,7 +157,13 @@ export class CollaborationWorkerClient {
     this.retiring = retiring;
   }
 
-  private call(generation: number, command: WorkerCommand, timeoutMs = this.defaultTimeoutMs): Promise<Result> {
+  // Only the transport multiplexes different result types. Public calls retain
+  // the operation from the same argument tuple that is queued for dispatch.
+  private call<C extends OperationCommand>(
+    generation: number, command: C, timeoutMs?: number
+  ): Promise<WorkerQueryResult<OperationData<C['args'][0]>>>;
+  private call(generation: number, command: LifecycleCommand, timeoutMs?: number): Promise<Result>;
+  private call(generation: number, command: QueuedCommand, timeoutMs = this.defaultTimeoutMs): Promise<Result> {
     if (this.disposing) return Promise.resolve(closed());
     if (generation !== this.generation) return Promise.resolve(cancelled());
     if (!this.worker) return Promise.resolve(failed('Worker is unavailable.'));
@@ -215,7 +224,15 @@ export class CollaborationWorkerClient {
       const next = this.pending.values().next().value;
       if (!next) return;
       try {
-        this.worker.postMessage(next.request);
+        if ('args' in next.request) {
+          const { args, ...header } = next.request;
+          const [operation, payload] = args;
+          this.worker.postMessage({
+            ...header, operation, payload: header.type === 'query' && payload === undefined ? {} : payload
+          });
+        } else {
+          this.worker.postMessage(next.request);
+        }
         this.active = {
           callId: next.request.callId,
           generation: next.request.generation,

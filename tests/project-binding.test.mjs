@@ -248,6 +248,21 @@ for (const late of ['success', 'failure']) {
   });
 }
 
+test('F13 scope matching leaves persisted v1 project and root IDs unchanged', () => {
+  for (const [platform, rootPath, key] of /** @type {const} */ ([
+    ['win32', 'D:\\Work\\tmp\\..\\Repo\\.\\', 'd:/work/tmp/../repo/.'],
+    ['posix', '/work/tmp/../Repo/./', '/work/tmp/../Repo/.']
+  ])) {
+    const environmentId = 'local:' + platform;
+    const projectId = createHash('sha256')
+      .update(JSON.stringify(['extensor-project-v1', environmentId, key])).digest('hex');
+    const rootId = createHash('sha256')
+      .update(JSON.stringify(['extensor-root-v1', 'file', key])).digest('hex').slice(0, 24);
+    assert.deepEqual(identity.resolveProjectIdentity({ environmentId, rootPath, platform }), { ok: true, projectId });
+    assert.equal(identity.computeWorkspaceRootId('file', rootPath, platform), 'root-' + rootId);
+  }
+});
+
 test('07 computeWorkspaceRootId is stable across case/slash variations and keeps resolveProjectIdentity compatible', () => {
   const computeWorkspaceRootId = /** @type {any} */ (identity).computeWorkspaceRootId;
   assert.equal(typeof computeWorkspaceRootId, 'function', 'computeWorkspaceRootId must be exported');

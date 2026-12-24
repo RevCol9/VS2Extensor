@@ -229,16 +229,16 @@ export type CollabRequest =
     type: 'collab.saveProfile';
     payload: {
       sessionId: string;
-      groupId?: string;
-      membershipId?: string;
       name?: string;
       role?: string;
       rules?: string;
       workNote?: string;
       fileLabel?: string | null;
       mode?: ReceiveMode;
-      topics?: string[];
-    };
+    } & (
+      | { topics?: undefined; groupId?: string; membershipId?: string }
+      | { topics: string[]; groupId: string; membershipId: string }
+    );
   })
   | (CollabEnvelopeBase & {
     type: 'collab.publish';

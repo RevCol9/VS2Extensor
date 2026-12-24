@@ -1,6 +1,7 @@
+import type { PullAction } from '../storage/store-pull';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
-import type { ProjectConnection } from '../storage/worker-client';
+import type { MutationArgs, OperationData, WorkerQueryResult } from '../storage/worker-protocol';
 import { isOpaqueId, normalizeSequences } from '../storage/validation';
 
 export const toolList = { tools: [{
@@ -66,7 +67,10 @@ export function matchesCodexThread(meta: unknown, expected: string): boolean {
 }
 
 interface PullOptions {
-  connection: ProjectConnection;
+  connection: {
+    isActive(): boolean;
+    mutate(...args: Extract<MutationArgs, ['pull', ...unknown[]]>): Promise<WorkerQueryResult<OperationData<'pull'>>>;
+  };
   bindingId: string;
   threadId: string;
   signal: AbortSignal;
@@ -92,8 +96,8 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
   const ready = new Promise<boolean>(resolve => { finish = resolve; });
   const timer = setTimeout(close, 30_000);
   const usable = () => !closed && !signal.aborted && connection.isActive() && !!peer && !peer.destroyed;
-  const mutate = (action: string, other: RecordValue = {}) =>
-    connection.mutate('pull', { action, bindingId, owner, ...other }, randomUUID(), 4000);
+  const mutate = (command: PullAction) =>
+    connection.mutate('pull', { bindingId, owner, ...command }, randomUUID(), 4000);
 
   function close() {
     if (closed) return;
@@ -102,7 +106,7 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     signal.removeEventListener('abort', close);
     if (server.listening) server.close();
     peer?.destroy();
-    if (authenticated && connection.isActive()) void mutate('disconnect').catch(() => {});
+    if (authenticated && connection.isActive()) void mutate({ action: 'disconnect' }).catch(() => {});
     finish(false);
     options.onClose?.();
   }
@@ -110,17 +114,18 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
   async function pull(id: unknown, tokens: number) {
     const deadline = Date.now() + 8000;
     if (!usable() || !await options.current() || !usable()) return reply(id, empty);
-    const claim = await mutate('claim', { tokens, deadline });
+    const claim = await mutate({ action: 'claim', tokens, deadline });
     if (!claim.ok || !record(claim.data) || !isOpaqueId(claim.data.planId)) return reply(id, empty);
     if (!usable() || !await options.current() || !usable() || Date.now() >= deadline) return reply(id, empty);
     const { planId } = claim.data;
-    const sent = await mutate('send', { tokens, planId, deadline });
-    if (!sent.ok || !record(sent.data) || sent.data.planId !== planId || typeof sent.data.text !== 'string' ||
+    const sent = await mutate({ action: 'send', tokens, planId, deadline });
+    if (!sent.ok || !record(sent.data) || !('seqs' in sent.data) || !('text' in sent.data) ||
+        sent.data.planId !== planId || typeof sent.data.text !== 'string' ||
         !Array.isArray(sent.data.seqs) || !normalizeSequences(sent.data.seqs)) return reply(id, empty);
     const { seqs, text } = sent.data;
     const report = (outcome: 'handedOff' | 'failed' | 'unknown') => {
       // Lost reports leave the committed sending marker visible as unknown.
-      void mutate('settle', { planId, seqs, outcome }).catch(() => {});
+      void mutate({ action: 'settle', planId, seqs, outcome }).catch(() => {});
     };
     if (!usable() || !await options.current() || !usable() || Date.now() >= deadline) {
       report('failed');
@@ -131,7 +136,7 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
 
   async function acknowledge(id: unknown, planId: string, seqs: number[]) {
     if (!usable() || !await options.current() || !usable()) return reply(id, empty);
-    const result = await mutate('ack', { planId, seqs });
+    const result = await mutate({ action: 'ack', planId, seqs });
     if (!result.ok || result.data !== true) return reply(id, null, -32000);
     reply(id, { content: [{ type: 'text', text: 'Acknowledged' }] });
   }
@@ -216,7 +221,7 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
         void (async () => {
           if (await launched !== pid || !usable() || !await options.current() || !usable()) return close();
           authenticated = true;
-          const result = await mutate('connect');
+          const result = await mutate({ action: 'connect' });
           if (!result.ok || result.data !== true || !usable()) return close();
           active = true;
           clearTimeout(timer);

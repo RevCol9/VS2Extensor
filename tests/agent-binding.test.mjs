@@ -650,7 +650,7 @@ test('M06-05 two Workers race to claim, crash after sending and reconnect withou
     body: 'shared', status: 'active', risk: 'normal', publishedAtMs: 1 })).ok);
   const batch = await a.data.query('getDeliverableRevisions', { ...target, seqs: [1] });
   assert.ok(batch.ok);
-  const data = /** @type {import('../src/collaboration/storage/types').DeliverableBatch} */ (batch.data);
+  const data = batch.data;
   assert.ok(data.binding);
   const bindingId = data.binding.id;
   const result = await a.data.mutate('approveContext', { ...target, seqs: [1], criticalSeqs: [], bindingId,
@@ -659,13 +659,13 @@ test('M06-05 two Workers race to claim, crash after sending and reconnect withou
   assert.ok(result.ok);
   const channel = { bindingId, owner: 'verified' };
   assert.ok((await a.data.mutate('pull', { action: 'connect', ...channel })).ok);
-  const claim = { action: 'claim', ...channel, tokens: 4096, deadline: Date.now() + 30000 };
+  const claim = { action: /** @type {const} */ ('claim'), ...channel, tokens: 4096, deadline: Date.now() + 30000 };
   const attempts = await Promise.all([a.data, b.data].map(conn => conn.mutate('pull', claim)));
   const winners = attempts.filter(r => r.ok && r.data);
   assert.equal(winners.length, 1);
   const winner = winners[0];
   assert.ok(winner.ok && winner.data && typeof winner.data === 'object' && 'planId' in winner.data);
-  const send = { ...claim, action: 'send', planId: winner.data.planId };
+  const send = { ...claim, action: /** @type {const} */ ('send'), planId: winner.data.planId };
   const sent = await a.data.mutate('pull', send, 'stop-after-send');
   assert.ok(!sent.ok && 'outcome' in sent && sent.outcome === 'unknown');
   await clients[0].dispose();
@@ -675,7 +675,7 @@ test('M06-05 two Workers race to claim, crash after sending and reconnect withou
   assert.ok(next.ok && next.data === null);
   const inbox = await b.data.query('projectInbox', target);
   assert.ok(inbox.ok);
-  const page = /** @type {import('../src/collaboration/storage/types').InboxPage} */ (inbox.data);
+  const page = inbox.data;
   assert.equal(page.items[0].evidence, 'unknown');
   assert.equal(page.counts.received, 0);
 });

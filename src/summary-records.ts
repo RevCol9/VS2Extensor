@@ -283,7 +283,8 @@ export function summarizeRecords(
       addRecordToBucket(sevenDayBucket, record, tokens, sourceId, project, dayId, cap);
       if (timestampMs >= todayStartMs) {
         addRecordToBucket(todayBucket, record, tokens, sourceId, project, dayId, cap);
-        const hourIndex = Math.max(0, Math.min(23, Math.floor((timestampMs - todayStartMs) / 3_600_000)));
+        // Use wall-clock labels: spring gaps stay empty and both fall occurrences share a bucket.
+        const hourIndex = new Date(timestampMs).getHours();
         const h = todayHourBuckets[hourIndex];
         h.requests += 1;
         h.tokens += tokens;

@@ -110,6 +110,8 @@ code --install-extension extensor-0.1.0.vsix
 
 打开「统计」，先选 **当前工作区** 或 **全局**，再看全部、近 7 日、今日或某一天的记录。发现某天请求突增时，可以继续查看 Agent 分布、模型分布和最近请求。
 
+**当前工作区** 按日志中的项目路径筛选。以 `/repo` 为例，`/repo/src/../app` 计入当前工作区，`/repo/../other` 只在全局可见。打开多个根目录时，同一条记录只统计一次。
+
 <picture>
   <source type="image/svg+xml" srcset="media/readme/usage.svg">
   <img src="media/readme/usage.png" width="100%" alt="示例数据，本周共 840 次请求，周四最多，达 175 次。126 万 Token 中，Codex 占 40%，Claude Code 占 30%，Antigravity 占 20%，agy CLI 占 10%。">
@@ -219,9 +221,9 @@ Codex 和 Claude Code 配置项填写根目录，扩展会继续查找 `sessions
 
 当前包版本为 **v0.1.0**。[变更记录](CHANGELOG.md)列出了近期改动，包括前置修订、交接复核和拉取连接管理。
 
-**v0.2.0** 已支持保留异常来源的上次完整统计和独立读取 agy CLI。Codex 跨午夜重复通知也会保留原计费日期。接下来处理工作区归属、夏令时分桶和 Worker 类型检查。
+**v0.2.0 的计划改动已完成，尚未发布。** 统计支持独立读取 agy CLI，保留异常来源的上次完整结果，并修正了 Codex 跨日重复通知、工作区路径和夏令时小时图。协作 Worker 现在按操作检查参数和返回类型。
 
-后续计划包括会话状态与待办、原生工具接入、共享记忆搜索和版本对比。具体顺序与验收场景见[产品开发路线图](ROADMAP.md)。各工具当前可用的入口见[能力矩阵](src/collaboration/adapters/README.md#能力矩阵)。
+下一项是本机会话发现与关联，随后处理会话状态与待办、原生工具接入、共享记忆搜索和版本对比。具体顺序与验收场景见[产品开发路线图](ROADMAP.md)。各工具当前可用的入口见[能力矩阵](src/collaboration/adapters/README.md#能力矩阵)。
 
 ## 参与项目
 

@@ -28,6 +28,7 @@
     "src/**/*.mjs",
     "vendor/**/*.d.mts",
     "tests/**/*.mjs",
+    "tests/types/**/*.ts",
     "tests/vscode/**/*.ts",
     "scripts/**/*.mjs"
   ]

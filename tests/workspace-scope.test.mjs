@@ -68,6 +68,57 @@ test('normalizes Windows paths and respects directory boundaries', () => {
   );
 });
 
+for (const platform of /** @type {const} */ (['win32', 'posix'])) {
+  const base = platform === 'win32' ? 'D:/Work' : '/work';
+  const root = base + '/repo';
+
+  test('F13 resolves dot segments before matching roots and candidates on ' + platform, () => {
+    assert.equal(isPathWithinWorkspace(root, root + '/../other', platform), false);
+    assert.equal(isPathWithinWorkspace(root, root + '/src/../../repo-old', platform), false);
+    assert.equal(isPathWithinWorkspace(root, base + '/other/../repo/./src', platform), true);
+    assert.equal(isPathWithinWorkspace(root + '/./src/..', root, platform), true);
+    assert.equal(isPathWithinWorkspace(root, 'relative/../repo', platform), false);
+
+    const outer = { path: root + '/long-folder/..' };
+    const inner = { path: root + '/app' };
+    const folders = [outer, inner];
+    assert.equal(findWorkspaceForPath(root + '/app/../lib', folders, platform), outer);
+    assert.equal(findWorkspaceForPath(root + '/lib/../app/src', folders, platform), inner);
+    assert.equal(findWorkspaceForPath(root + '/app/../../other', folders, platform), undefined);
+  });
+
+  test('F13 current and all scopes agree on attribution on ' + platform, () => {
+    const rows = [
+      record('outside', root + '/../other'),
+      record('inside', base + '/other/../repo/src'),
+      record('same', root + '/./src/..'),
+      record('missing')
+    ];
+    for (const mode of /** @type {const} */ (['current', 'all'])) {
+      const result = filterUsageRecordsByScope(rows, {
+        platform, mode, workspaceFolders: [{ path: root }, { path: root + '/src' }]
+      });
+      assert.deepEqual(result.records.map(row => row.id),
+        mode === 'current' ? ['inside', 'same'] : ['outside', 'inside', 'same', 'missing']);
+      assert.equal(result.totalRecords, 4);
+      assert.equal(result.matchedRecords, 2);
+      assert.equal(result.unattributedRecords, 2);
+    }
+  });
+}
+
+test('F13 preserves platform-specific separators, roots and filename characters', () => {
+  assert.equal(isPathWithinWorkspace('D:\\Repo', 'd:/repo\\src/..\\..\\other', 'win32'), false);
+  assert.equal(isPathWithinWorkspace('D:\\', 'D:\\..\\src', 'win32'), true);
+  assert.equal(isPathWithinWorkspace('D:\\', 'D:repo\\src', 'win32'), false);
+  assert.equal(isPathWithinWorkspace('\\\\host\\share\\repo', '\\\\host\\share\\repo\\..\\other', 'win32'), false);
+  assert.equal(isPathWithinWorkspace('\\\\host\\share', '\\\\host\\share\\..\\repo', 'win32'), true);
+  assert.equal(isPathWithinWorkspace('/repo', '/repo/..\\other', 'posix'), true);
+  assert.equal(isPathWithinWorkspace('/repo', '/repo/.. ', 'posix'), true);
+  assert.equal(isPathWithinWorkspace('/repo', '/repo/../Repo', 'posix'), false);
+  assert.equal(isPathWithinWorkspace('/', '/../../other', 'posix'), true);
+});
+
 test('chooses the longest matching workspace in a multi-root project', () => {
   const folders = [
     { path: 'D:\\NIII\\extensor', name: 'extensor' },

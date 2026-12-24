@@ -47,17 +47,17 @@ export function createRestoreAdapter(channel: RestoreChannel) {
     try {
       const event = await normalizeLifecycleEvent(channel, raw, verifiedCompactionId, CALLBACK_MS);
       if (!event || !usable()) return;
-      const key = event.correlationKey;
       const timing = channel.timing;
       const supported = (timing === 'same-turn' || timing === 'next-input') &&
         channel.handoff && channel.restoreGrant;
       if (event.phase === 'completed') {
         const result = await connection.mutate('nativeRestore', {
-          ...target, action: 'complete', key
+          ...target, action: 'complete', key: event.correlationKey
         }, undefined, deadline - Date.now());
         if (result.ok && !result.replayed && usable()) return supported ? timing : 'manual';
         return;
       }
+      const key = event.correlationKey;
       // SessionStart(compact) is only an opportunity to check a matching completion.
       if (event.phase === 'check') {
         if (!key || !supported || timing !== 'same-turn') return;

@@ -1,3 +1,4 @@
+import { posix, win32 } from 'node:path';
 import type { UsageRecord } from '../model/usage';
 
 export type UsageScopeMode = 'current' | 'all';
@@ -53,6 +54,15 @@ export function normalizeWorkspacePath(
   return normalized;
 }
 
+// Keep dot resolution out of normalizeWorkspacePath: its output is part of persisted v1 IDs.
+function normalizeForMatch(value: string, platform: WorkspacePlatform): string {
+  const path = platform === 'win32' ? value.trim() : value;
+  if (!isAbsolutePath(path, platform)) return '';
+  // Resolve before folding separators so a Windows UNC share remains the root.
+  const resolved = platform === 'win32' ? win32.normalize(path) : posix.normalize(path);
+  return normalizeWorkspacePath(resolved, platform);
+}
+
 function isNormalizedWithinRoot(normalizedRoot: string, normalizedCandidate: string): boolean {
   if (!normalizedRoot || !normalizedCandidate) return false;
   if (normalizedCandidate === normalizedRoot) return true;
@@ -66,8 +76,8 @@ export function isPathWithinWorkspace(
   candidatePath: string,
   platform: WorkspacePlatform = detectPlatform()
 ): boolean {
-  const root = normalizeWorkspacePath(workspacePath, platform);
-  const candidate = normalizeWorkspacePath(candidatePath, platform);
+  const root = normalizeForMatch(workspacePath, platform);
+  const candidate = normalizeForMatch(candidatePath, platform);
   return isNormalizedWithinRoot(root, candidate);
 }
 
@@ -76,12 +86,12 @@ export function findWorkspaceForPath(
   workspaceFolders: readonly WorkspaceFolderDescriptor[],
   platform: WorkspacePlatform = detectPlatform()
 ): WorkspaceFolderDescriptor | undefined {
-  const candidate = normalizeWorkspacePath(candidatePath, platform);
+  const candidate = normalizeForMatch(candidatePath, platform);
   if (!candidate) return undefined;
   let best: WorkspaceFolderDescriptor | undefined;
   let bestLen = -1;
   for (const folder of workspaceFolders) {
-    const root = normalizeWorkspacePath(folder.path, platform);
+    const root = normalizeForMatch(folder.path, platform);
     if (root.length > bestLen && isNormalizedWithinRoot(root, candidate)) {
       best = folder;
       bestLen = root.length;
@@ -97,7 +107,7 @@ export function filterUsageRecordsByScope(
   const platform = options.platform ?? detectPlatform();
   const normalizedRoots: string[] = [];
   for (const folder of options.workspaceFolders) {
-    const root = normalizeWorkspacePath(folder.path, platform);
+    const root = normalizeForMatch(folder.path, platform);
     if (root) normalizedRoots.push(root);
   }
   const mode = options.mode === 'current' && normalizedRoots.length > 0
@@ -114,7 +124,7 @@ export function filterUsageRecordsByScope(
       if (!path || normalizedRoots.length === 0) {
         matched = false;
       } else {
-        const candidate = normalizeWorkspacePath(path, platform);
+        const candidate = normalizeForMatch(path, platform);
         matched = Boolean(candidate && normalizedRoots.some(root =>
           isNormalizedWithinRoot(root, candidate)));
       }

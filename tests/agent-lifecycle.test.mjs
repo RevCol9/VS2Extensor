@@ -77,7 +77,7 @@ async function recovery(t, timing) {
   async function state() {
     const result = await connection.query('getSessionContextState', { sessionId });
     assert.ok(result.ok);
-    return /** @type {import('../src/collaboration/storage/types').SessionContextState} */ (result.data);
+    return result.data;
   }
   async function allow(tokens = 4096) {
     const result = await connection.query('getStateRevision');
@@ -197,7 +197,7 @@ test('M07-03 uncertain handoff cannot be silently retried or confirmed after rev
 test('M07-02 pre-compact preserves current L2 and pending restore through cancellation, replay and restart', async t => {
   const { channel, connection, hook, client } = await setup(t);
   const pre = { ...hook, hook_event_name: 'PreCompact' };
-  const blockers = [{ id: 'issue', text: 'private blocker', createdEpoch: 0, lastTouchedEpoch: 0, status: 'open' }];
+  const blockers = [{ id: 'issue', text: 'private blocker', createdEpoch: 0, lastTouchedEpoch: 0, status: /** @type {const} */ ('open') }];
   assert.ok((await connection.mutate('saveProfile', { id: sessionId, workNote: 'private task', rules: 'private rules' })).ok);
   assert.ok((await connection.mutate('saveSessionBlockers', { sessionId, blockers, savedAtMs: 1 })).ok);
   const previous = await connection.mutate('recordCompactionEvent', {
@@ -392,11 +392,12 @@ test('M07-01 malformed or forged signals do not reach storage, losing trust duri
   const { channel, connection, hook } = await setup(t);
   const query = connection.query;
   let reads = 0;
-  connection.query = (operation, payload) => {
+  connection.query = (...args) => {
+    const [operation, payload] = args;
     reads++;
     assert.equal(operation, 'getBinding');
     assert.deepEqual(payload, { sessionId });
-    return query(operation, payload);
+    return query(...args);
   };
   const { agent_id, ...ambiguous } = hook;
   for (const raw of [
@@ -420,8 +421,8 @@ test('M07-01 malformed or forged signals do not reach storage, losing trust duri
 test('M07-01 tool policy follows the binding only, unverified checkpoint sources cannot count', async t => {
   const { channel, connection, hook } = await setup(t);
   for (const adapterId of ['codex', 'claude-code', 'antigravity-app', 'agy']) {
-    connection.query = async () => ({ ok: true, stateRevision: 1, replayed: false,
-      data: { ...source, adapterId, id: channel.bindingId } });
+    const lookup = t.mock.method(connection, 'query', async () => ({ ok: true, stateRevision: 1, replayed: false,
+      data: { ...source, adapterId, id: channel.bindingId } }));
     const compact = adapterId === 'codex' || adapterId === 'claude-code';
     const post = await normalizeLifecycleEvent(channel, hook, 'attempt');
     assert.equal(post?.phase, compact ? 'completed' : undefined);
@@ -429,5 +430,6 @@ test('M07-01 tool policy follows the binding only, unverified checkpoint sources
     assert.equal(invocation?.phase, compact ? undefined : 'continue');
     const start = await normalizeLifecycleEvent(channel, { ...hook, hook_event_name: 'SessionStart', source: 'compact' }, 'attempt');
     assert.equal(start?.phase, compact ? 'check' : undefined);
+    lookup.mock.restore();
   }
 });

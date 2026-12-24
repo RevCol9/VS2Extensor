@@ -368,19 +368,19 @@ for (const phase of ['handoffPreview', 'reviewHandoff', 'executeHandoff']) {
       const client = new CollaborationWorkerClient(WORKER_PATH);
       const writer = new CollaborationWorkerClient(WORKER_PATH);
       const open = client.open.bind(client);
-      /** @type {Record<string, unknown> | undefined} */
+      /** @type {import('../src/collaboration/storage/worker-protocol').MutationArgs | undefined} */
       let mutation;
       let committed = 0;
       client.open = async (...args) => {
         const result = await open(...args);
         if (!result.ok) return result;
         const query = result.data.query;
-        result.data.query = async (op, ...params) => {
-          const snapshot = await query(op, ...params);
-          if (op === 'getRestoreBundle' && snapshot.ok && mutation) {
+        result.data.query = async (...params) => {
+          const snapshot = await query(...params);
+          if (params[0] === 'getRestoreBundle' && snapshot.ok && mutation) {
             const other = await writer.open(args[0], args[1]);
             assert.ok(other.ok);
-            const updated = await other.data.mutate(change, mutation, 'concurrent-write');
+            const updated = await other.data.mutate(...mutation);
             assert.ok(updated.ok, JSON.stringify(updated));
             committed = updated.stateRevision;
             assert.equal(committed, snapshot.stateRevision + 1);
@@ -400,9 +400,9 @@ for (const phase of ['handoffPreview', 'reviewHandoff', 'executeHandoff']) {
           ? { sourceSessionId, targetMode: 'existing', targetSessionId, targetAgent: 'Codex' }
           : { previewId: pv.previewId, ...(phase === 'reviewHandoff' ? { seqs: [1] } : {}) };
         mutation = change === 'switchGroup'
-          ? { groupId, membershipId, targetGroupId: other.groupId, newMembershipId: 'other-member',
-            topics: ['api'], leftAtMs: 'now', joinedAtMs: 'now' }
-          : { groupId, seq: 1 };
+          ? [change, { groupId, membershipId, targetGroupId: other.groupId, newMembershipId: 'other-member',
+            topics: ['api'], leftAtMs: 'now', joinedAtMs: 'now' }, 'concurrent-write']
+          : [change, { groupId, seq: 1 }, 'concurrent-write'];
         const result = await host.send('collab.' + phase, payload, pv.stateRevision);
         assert.equal(committed, pv.stateRevision + 1);
         assert.equal(host.clipboard, '');
@@ -427,9 +427,9 @@ test('F03 a failed version check blocks copying until a successful retry', async
     const result = await open(...args);
     if (!result.ok) return result;
     const query = result.data.query;
-    result.data.query = async (op, ...params) => {
-      if (busy && op === 'getStateRevision') return { ok: false, code: 'STORAGE_BUSY', message: 'busy' };
-      return query(op, ...params);
+    result.data.query = async (...params) => {
+      if (busy && params[0] === 'getStateRevision') return { ok: false, code: 'STORAGE_BUSY', message: 'busy' };
+      return query(...params);
     };
     return result;
   };

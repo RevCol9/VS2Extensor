@@ -1,7 +1,6 @@
 import { buildContextPlan, type ContextPlanInput } from '../context';
 import type { AccessPermissions } from '../domain/types';
 import type { RestoreBundle } from '../storage/types';
-import type { WorkerQueryResult } from '../storage/worker-protocol';
 import { failureResponse, firstRef, isWorkerTransportFailure, mapFailure, sanitizeStorageError, successResponse } from './errors';
 import type { PreviewContext } from './previews';
 import { resourceId } from './requests';
@@ -216,7 +215,7 @@ export class RestorePreviewStore {
   ): Promise<CollabResponseMessage> {
     const bundleRes = await ctx.connection.query('getRestoreBundle', {
       sessionId: request.payload.sessionId
-    }) as WorkerQueryResult<RestoreBundle>;
+    });
     if (!bundleRes.ok) return mapFailure(request, bundleRes);
 
     const bundle = bundleRes.data;
@@ -308,7 +307,7 @@ export class RestorePreviewStore {
     }
     const verify = await ctx.connection.query('getRestoreBundle', {
       sessionId: preview.sessionId
-    }) as WorkerQueryResult<RestoreBundle>;
+    });
     if (!verify.ok) {
       if (isWorkerTransportFailure(verify.code)) return mapFailure(request, verify);
       this.restoreEntries.delete(preview.previewId);
@@ -406,7 +405,7 @@ export class RestorePreviewStore {
     const sourceRes = await ctx.connection.query('getRestoreBundle', {
       sessionId: p.sourceSessionId,
       ...(p.targetMode === 'existing' ? { targetSessionId: p.targetSessionId } : {})
-    }) as WorkerQueryResult<RestoreBundle>;
+    });
     if (!sourceRes.ok) return mapFailure(request, sourceRes);
     const { detail, handoffTarget: target } = sourceRes.data;
     if (p.targetMode === 'existing' && target?.id !== p.targetSessionId) return stale(sourceRes.stateRevision);
@@ -508,7 +507,7 @@ export class RestorePreviewStore {
     const sourceVerify = await ctx.connection.query('getRestoreBundle', {
       sessionId: preview.sourceSessionId,
       ...(preview.targetSessionId ? { targetSessionId: preview.targetSessionId } : {})
-    }) as WorkerQueryResult<RestoreBundle>;
+    });
     if (!sourceVerify.ok) {
       if (isWorkerTransportFailure(sourceVerify.code)) return mapFailure(request, sourceVerify);
       this.handoffEntries.delete(preview.previewId);
@@ -562,7 +561,7 @@ export class RestorePreviewStore {
         name: preview.targetName,
         role: preview.targetRole,
         mode: 'confirm'
-      }, request.requestId) as WorkerQueryResult<string>;
+      }, request.requestId);
       if (!created.ok) return mapFailure(request, created);
       // Target creation can commit after the original view was invalidated.
       if (this.handoffEntries.get(preview.previewId) !== preview || this.now() >= preview.expiresAtMs ||

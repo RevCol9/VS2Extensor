@@ -1,6 +1,4 @@
-import type { DeliverableBatch } from '../storage/types';
 import type { ProjectConnection } from '../storage/worker-client';
-import type { WorkerQueryResult } from '../storage/worker-protocol';
 import { failureResponse, isWorkerTransportFailure, mapFailure, parseRefArray, successResponse } from './errors';
 import { formatHandoffPayload } from './sanitize';
 import type { CollabRequest, CollabResponseMessage } from './types';
@@ -48,7 +46,7 @@ export class PreviewStore {
       groupId: request.payload.groupId,
       membershipId: request.payload.membershipId,
       seqs: request.payload.seqs
-    }) as WorkerQueryResult<DeliverableBatch>;
+    });
     if (!result.ok) return mapFailure(request, result);
 
     const { binding, revisions, mode } = result.data;
@@ -110,7 +108,7 @@ export class PreviewStore {
       groupId: preview.groupId, membershipId: preview.membershipId, bindingId: preview.bindingId,
       seqs: preview.seqs, criticalSeqs: request.payload.criticalSeqs, digest: preview.digest,
       expectedStateRevision: preview.stateRevision, deadlineMs: Date.now() + remaining
-    }, request.requestId) as WorkerQueryResult<string>;
+    }, request.requestId);
     if (!result.ok) return mapFailure(request, result);
     const [expires] = parseRefArray(result.data);
     if (result.replayed || typeof expires !== 'number') {
@@ -139,7 +137,7 @@ export class PreviewStore {
       groupId: preview.groupId,
       membershipId: preview.membershipId,
       seqs: preview.seqs
-    }) as WorkerQueryResult<DeliverableBatch>;
+    });
     if (!verify.ok) {
       if (isWorkerTransportFailure(verify.code)) return mapFailure(request, verify);
       this.entries.delete(preview.previewId);
