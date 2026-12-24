@@ -17,6 +17,7 @@ export interface ProviderContext {
 export interface ProviderSuccessPayload {
   ok: true;
   records: readonly UsageRecord[];
+  path?: string;
   warning?: string;
 }
 
@@ -35,11 +36,7 @@ interface ProviderResultBase {
   durationMs: number;
 }
 
-export interface ProviderSuccess extends ProviderResultBase {
-  ok: true;
-  records: readonly UsageRecord[];
-  warning?: string;
-}
+export interface ProviderSuccess extends ProviderResultBase, ProviderSuccessPayload {}
 
 export interface ProviderFailure extends ProviderResultBase {
   ok: false;

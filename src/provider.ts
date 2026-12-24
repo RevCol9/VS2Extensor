@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { resolveCliDataDirectory } from '../vendor/agy-core/analytics.mjs';
 import type { UsageSnapshot } from './shared/types';
 import { AntigravityProvider } from './providers/antigravity';
 import { ClaudeCodeProvider } from './providers/claude-code';
@@ -33,13 +34,7 @@ export function resolveDataDirectory(configuredPath = ''): string {
   return join(homedir(), '.gemini', 'antigravity');
 }
 
-export function resolveCliDataDirectory(dataDirectory: string): string {
-  const configured = process.env.ANTIGRAVITY_CLI_DATA_DIR?.trim();
-  if (configured !== undefined) return configured ? resolve(configured) : '';
-  return basename(dataDirectory).toLowerCase() === 'antigravity'
-    ? join(dirname(dataDirectory), 'antigravity-cli')
-    : '';
-}
+export { resolveCliDataDirectory };
 
 export function resolveCodexDataDirectory(configuredPath = ''): string {
   const configured = typeof configuredPath === 'string' ? configuredPath.trim() : '';
@@ -154,9 +149,7 @@ export async function readUsageSnapshot(
       ...(result.ok
         ? result.warning ? { message: result.warning } : {}
         : { message: result.error }),
-      ...(providerPaths.get(result.providerId)
-        ? { path: providerPaths.get(result.providerId) }
-        : {}),
+      path: (result.ok && result.path) || providerPaths.get(result.providerId),
       recordCount: providerScope.records.length,
       lastSuccessAtMs: providerScope.lastSuccessAtMs,
       stale: providerScope.stale,

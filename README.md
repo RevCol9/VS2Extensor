@@ -121,7 +121,7 @@ code --install-extension extensor-0.1.0.vsix
 
 这份备用数据只保留在当前扩展进程的内存中。重启后首次读取失败、切换范围、更换目录或禁用来源时，旧值不会混入新的统计。没有完整记录可用时，请查看各来源的「不可用」或「不完整」提示。
 
-如果数字偏低，可切到「全局」检查未归属工作区的记录。仅有 agy CLI 日志时，也请检查 Antigravity 数据目录是否存在。
+**只使用 agy CLI 也能统计。** 保持 `extensor.includeCli` 开启，无需创建 Antigravity 桌面端目录。默认查找 `~/.gemini/antigravity-cli`。如果日志放在别处，用 `ANTIGRAVITY_CLI_DATA_DIR` 指向包含 `conversations` 的 CLI 根目录。记录缺少工作区信息时，可切到「全局」查看。
 
 ## Codex 按需拉取
 
@@ -158,9 +158,11 @@ code --install-extension extensor-0.1.0.vsix
 | 来源 | 目录设置 | 环境变量 | 默认读取位置 |
 | --- | --- | --- | --- |
 | Antigravity | `extensor.antigravityDataDir` | `ANTIGRAVITY_APP_DATA_DIR` | `~/.gemini/antigravity` |
-| agy CLI | 随 Antigravity 读取 | `ANTIGRAVITY_CLI_DATA_DIR` | `~/.gemini/antigravity-cli` |
+| agy CLI | 可独立读取 | `ANTIGRAVITY_CLI_DATA_DIR` | `~/.gemini/antigravity-cli` |
 | Codex | `extensor.codexDataDir` | `CODEX_HOME` | `~/.codex/sessions` |
 | Claude Code | `extensor.claudeDataDir` | `CLAUDE_CONFIG_DIR` | `~/.claude/projects` |
+
+未设置 `ANTIGRAVITY_CLI_DATA_DIR` 时，若桌面端配置路径的末级目录名为 `antigravity`，扩展会在同级查找 `antigravity-cli`。使用其他目录名时，请显式指定 CLI 根目录。将环境变量设为空字符串会停用自动查找。关闭 `extensor.includeCli` 后不再额外扫描 CLI 目录。
 
 Codex 和 Claude Code 配置项填写根目录，扩展会继续查找 `sessions` 和 `projects` 子目录。Codex 的档案绑定只使用 `CODEX_HOME` 或默认目录，独立于统计设置。
 
@@ -217,7 +219,7 @@ Codex 和 Claude Code 配置项填写根目录，扩展会继续查找 `sessions
 
 当前包版本为 **v0.1.0**。[变更记录](CHANGELOG.md)列出了近期改动，包括前置修订、交接复核和拉取连接管理。
 
-**v0.2.0** 已完成部分来源失败时的统计保留。下一项是修复仅使用 agy CLI 时的漏计，随后处理 Codex 跨日去重、工作区归属、夏令时分桶和 Worker 类型检查。
+**v0.2.0** 已完成异常来源的统计保留和 agy CLI 独立扫描。下一项是 Codex 跨日去重，随后处理工作区归属、夏令时分桶和 Worker 类型检查。
 
 后续计划包括会话状态与待办、原生工具接入、共享记忆搜索和版本对比。具体顺序与验收场景见[产品开发路线图](ROADMAP.md)。各工具当前可用的入口见[能力矩阵](src/collaboration/adapters/README.md#能力矩阵)。
 

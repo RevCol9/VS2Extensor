@@ -10,11 +10,14 @@ export interface UsageDashboardOptions {
 }
 
 export interface UsageDashboardResult {
+  cliOnly?: boolean;
   failedReads?: number;
   readableDatabases?: number;
   requests?: unknown;
   updatedAtMs?: unknown;
 }
+
+export function resolveCliDataDirectory(dataDirectory: string, env?: NodeJS.ProcessEnv): string;
 
 export function flushPendingAnalyticsWrites(options?: { timeoutMs: number }): Promise<void>;
 

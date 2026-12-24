@@ -132,12 +132,19 @@ export async function run() {
         await delay(50);
       }
     };
-    await wait('partial');
+    await wait('cli-only');
     await config.update('antigravityDataDir', join(__dirname, 'missing'), vscode.ConfigurationTarget.Global);
+    await config.update('includeClaude', false, vscode.ConfigurationTarget.Global);
+    await config.update('includeCodex', false, vscode.ConfigurationTarget.Global);
+    await wait('partial');
+    await config.update('includeCodex', true, vscode.ConfigurationTarget.Global);
+    await config.update('includeClaude', true, vscode.ConfigurationTarget.Global);
+    await config.update('includeCli', false, vscode.ConfigurationTarget.Global);
     await wait('failure');
     await config.update('includeClaude', false, vscode.ConfigurationTarget.Global);
     await config.update('includeCodex', false, vscode.ConfigurationTarget.Global);
     await wait('restore');
+    await config.update('includeCli', true, vscode.ConfigurationTarget.Global);
     await config.update('includeCodex', true, vscode.ConfigurationTarget.Global);
     await config.update('includeClaude', true, vscode.ConfigurationTarget.Global);
     await config.update('antigravityDataDir', join(__dirname, 'antigravity'), vscode.ConfigurationTarget.Global);

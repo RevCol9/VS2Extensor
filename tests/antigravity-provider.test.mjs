@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AntigravityProvider } from '../src/providers/antigravity';
+import { ScanWorkerClient } from '../src/worker/client';
 
 /** @typedef {import('../src/providers/types').ProviderContext} ProviderContext */
 /** @typedef {import('../src/providers/antigravity').AntigravityDashboardReader} AntigravityDashboardReader */
@@ -156,6 +157,123 @@ test('R1 redacts prior archive errors while preserving usage and failure status'
   assert.equal(result.records[0].status, 'error');
   assert.equal(result.records[0].inputTokens, 7);
   assert.doesNotMatch(await readFile(archive, 'utf8'), /secret/);
+});
+
+/** @param {string} directory @param {string} name @param {number} tokens */
+async function seedUsage(directory, name, tokens) {
+  const conversations = join(directory, 'conversations');
+  await mkdir(conversations, { recursive: true });
+  const db = new DatabaseSync(join(conversations, name + '.db'));
+  try {
+    db.exec('CREATE TABLE steps(idx, metadata); CREATE TABLE gen_metadata(idx, data);');
+    db.prepare('INSERT INTO gen_metadata VALUES (1, ?)').run(Buffer.from([10, 4, 34, 2, 16, tokens]));
+  } finally {
+    db.close();
+  }
+}
+
+test('F11 an explicit CLI directory works without a desktop install and respects the switch', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-cli-only-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dataDirectory = join(root, 'absent');
+  const cli = join(root, 'custom-cli');
+  await seedUsage(cli, 'cli', 7);
+  const options = { ...context, env: { ANTIGRAVITY_CLI_DATA_DIR: cli } };
+  const disabled = await new AntigravityProvider({ dataDirectory, includeCli: false }).scan(options);
+  assert.ok(!disabled.ok && disabled.code === 'DATA_DIRECTORY_NOT_FOUND');
+  assert.deepEqual(await readdir(cli), ['conversations']);
+  const provider = new AntigravityProvider({ dataDirectory });
+  for (const force of [true, false]) {
+    const result = await provider.scan({ ...options, force });
+    if (!result.ok) assert.fail(result.error);
+    assert.equal(result.path, cli);
+    assert.equal(result.warning, undefined);
+    assert.deepEqual(result.records.map(row => [row.agent, row.inputTokens]), [['agy-cli', 7]]);
+  }
+  assert.deepEqual(await readdir(root), ['custom-cli']);
+  await mkdir(dataDirectory);
+  const emptyDesktop = await provider.scan(options);
+  assert.ok(emptyDesktop.ok && !emptyDesktop.warning);
+  assert.equal(emptyDesktop.records[0].agent, 'agy-cli');
+  assert.deepEqual(await readdir(dataDirectory), []);
+});
+
+test('F11 the sibling CLI default can be overridden, suppressed or combined with desktop data', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-sibling-cli-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dataDirectory = join(root, 'antigravity');
+  const cli = join(root, 'antigravity-cli');
+  const custom = join(root, 'custom');
+  await seedUsage(cli, 'cli', 7);
+  await seedUsage(custom, 'configured', 11);
+  /** @param {NodeJS.ProcessEnv} env @param {boolean} [includeCli] */
+  async function totals(env, includeCli = true) {
+    const result = await new AntigravityProvider({ dataDirectory, includeCli }).scan({ ...context, env });
+    if (!result.ok) return result.code;
+    assert.equal(result.warning, undefined);
+    return result.records.map(r => [r.agent, r.inputTokens]).sort();
+  }
+  assert.deepEqual(await totals({}), [['agy-cli', 7]]);
+  assert.deepEqual(await totals({ ANTIGRAVITY_CLI_DATA_DIR: custom }), [['agy-cli', 11]]);
+  assert.equal(await totals({ ANTIGRAVITY_CLI_DATA_DIR: ' ' }), 'DATA_DIRECTORY_NOT_FOUND');
+  assert.equal(await totals({ ANTIGRAVITY_CLI_DATA_DIR: join(root, 'missing') }), 'DATA_DIRECTORY_NOT_FOUND');
+  await seedUsage(dataDirectory, 'desktop', 5);
+  assert.deepEqual(await totals({}), [['agy-cli', 7], ['antigravity', 5]]);
+  assert.deepEqual(await totals({}, false), [['antigravity', 5]]);
+  assert.deepEqual(await totals({ ANTIGRAVITY_CLI_DATA_DIR: dataDirectory }), [['antigravity', 5]]);
+  await rm(cli, { recursive: true });
+  assert.deepEqual(await totals({}), [['antigravity', 5]]);
+});
+
+test('F11 a broken CLI database still reports a read failure without desktop data', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-broken-cli-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = join(root, 'antigravity-cli');
+  const provider = new AntigravityProvider({ dataDirectory: join(root, 'antigravity') });
+  await mkdir(join(cli, 'conversations'), { recursive: true });
+  await writeFile(join(cli, 'conversations', 'broken.db'), 'invalid');
+  const failed = await provider.scan(context);
+  assert.ok(!failed.ok && failed.code === 'SCAN_FAILED');
+  await seedUsage(cli, 'ok', 11);
+  const partial = await provider.scan(context);
+  assert.ok(partial.ok);
+  assert.match(partial.warning ?? '', /^1 /);
+  assert.equal(partial.records.length, 1);
+});
+
+test('F11 a CLI-only Worker snapshot updates, survives an outage and clears on disable', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-cli-worker-'));
+  const cli = join(root, 'cli');
+  const client = new ScanWorkerClient(join(process.cwd(), 'dist', 'scan-worker.cjs'));
+  const previous = process.env.ANTIGRAVITY_CLI_DATA_DIR;
+  t.after(async () => {
+    client.dispose();
+    if (previous === undefined) delete process.env.ANTIGRAVITY_CLI_DATA_DIR;
+    else process.env.ANTIGRAVITY_CLI_DATA_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  process.env.ANTIGRAVITY_CLI_DATA_DIR = cli;
+  const scan = (includeCli = true) => client.scan({
+    dataDirectory: join(root, 'missing'), includeCli, includeClaude: false, includeCodex: false,
+    scope: 'all', workspaceFolders: []
+  });
+  await seedUsage(cli, 'first', 7);
+  const first = await scan();
+  assert.ok(first.ok);
+  assert.equal(first.providers[0].path, cli);
+  assert.equal(first.providers[0].status, 'ok');
+  assert.deepEqual(first.data.sources, [{ id: 'cli', label: 'agy CLI', requests: 1, tokens: 7 }]);
+  await seedUsage(cli, 'second', 11);
+  const second = await scan();
+  assert.ok(second.ok && !second.providers[0].stale);
+  assert.equal(second.data.totalTokens, 18);
+  await rm(cli, { recursive: true });
+  const offline = await scan();
+  assert.ok(offline.ok && offline.providers[0].stale);
+  assert.equal(offline.data.totalTokens, 18);
+  const disabled = await scan(false);
+  assert.ok(!disabled.ok && disabled.code === 'DATA_DIRECTORY_NOT_FOUND');
+  assert.equal((await scan()).ok, false);
 });
 
 test('reports a stable error code when the data directory is missing', async () => {

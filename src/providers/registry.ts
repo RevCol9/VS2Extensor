@@ -46,6 +46,7 @@ export class ProviderRegistry {
             startedAtMs,
             durationMs,
             records: payload.records,
+            ...(payload.path ? { path: payload.path } : {}),
             ...(payload.warning ? { warning: payload.warning } : {})
           });
         } else {

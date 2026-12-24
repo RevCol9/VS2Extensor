@@ -135,16 +135,19 @@ function externalCacheDirForCanon(primaryDir, canonKey) {
   return join(primaryDir, 'plugin_data', 'extensor', 'external', keyHash);
 }
 
+export function resolveCliDataDirectory(dataDirectory, env = process.env, override) {
+  const configured = typeof override === 'string' ? override : env.ANTIGRAVITY_CLI_DATA_DIR;
+  if (typeof configured === 'string') return configured.trim() ? resolve(configured.trim()) : '';
+  return basename(dataDirectory).toLowerCase() === DESKTOP_APP_DIR_NAME
+    ? join(dirname(dataDirectory), CLI_APP_DIR_NAME)
+    : '';
+}
+
 function resolveUsageDataSourcesWithMeta(appDataDir, options = {}) {
   const resolvedPrimaryDir = typeof appDataDir === 'string' && appDataDir.trim() ? resolve(appDataDir.trim()) : '';
   if (!resolvedPrimaryDir) return { sources: [], disabledExternalCacheDirs: new Set() };
   const env = options?.env || process.env;
-  const configuredCliDir = typeof options?.cliDataDir === 'string' ? options.cliDataDir : env.ANTIGRAVITY_CLI_DATA_DIR;
-  const cliDir = typeof configuredCliDir === 'string'
-    ? (configuredCliDir.trim() ? resolve(configuredCliDir.trim()) : '')
-    : (basename(resolvedPrimaryDir).toLowerCase() === DESKTOP_APP_DIR_NAME
-      ? join(dirname(resolvedPrimaryDir), CLI_APP_DIR_NAME)
-      : '');
+  const cliDir = resolveCliDataDirectory(resolvedPrimaryDir, env, options?.cliDataDir);
   const cliKey = usageDirKey(cliDir);
   const includeCli = options?.includeCli !== false;
   const candidates = [];
@@ -841,6 +844,7 @@ export function usageDashboard(appDataDir, options = {}) {
   };
 
   let failedReads = 0, readableDatabases = 0;
+  let missingDesktop = false, cliDirectoryRead = false;
   for (const entry of dataSources) {
     const { dataDir, source, readOnly } = entry;
     const parsedIds = new Set();
@@ -853,7 +857,16 @@ export function usageDashboard(appDataDir, options = {}) {
       activeExternalCacheDirs.add(usageDirKey(cacheDir));
     }
     let entries = [];
-    try { entries = readdirSync(convDir); } catch (error) {
+    try {
+      entries = readdirSync(convDir);
+      if (source === 'cli') cliDirectoryRead = true;
+    } catch (error) {
+      // A CLI-only installation has no desktop conversations. Defer only
+      // that ENOENT until the CLI directory has actually been enumerated.
+      if (error.code === 'ENOENT' && dataDir === primaryDir) {
+        missingDesktop = true;
+        continue;
+      }
       if (error.code !== 'ENOENT' || source === 'app') {
         failedReads++;
         continue;
@@ -1015,6 +1028,8 @@ export function usageDashboard(appDataDir, options = {}) {
     const day = days.get(key); day.requests++; day.tokens += r.inputTokens + r.cacheReadTokens + r.outputTokens;
   }
   const errors = requests.flatMap(r => [...(r.error ? [r] : []), ...requestRetryErrors(r).map((error, index) => ({ ...r, id: `${r.id}:retry:${index}`, status: 'error', error }))]);
-  const value = { failedReads, readableDatabases, requests, totalRequests: requests.length, errors, totalErrors: errors.length, days: [...days.values()], updatedAtMs: Date.now() };
+  const cliOnly = missingDesktop && cliDirectoryRead;
+  if (missingDesktop && !cliOnly) failedReads++;
+  const value = { cliOnly, failedReads, readableDatabases, requests, totalRequests: requests.length, errors, totalErrors: errors.length, days: [...days.values()], updatedAtMs: Date.now() };
   cache = { dir: cacheKey, at: Date.now(), value }; return value;
 }

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { flushPendingAnalyticsWrites, usageDashboard } from '../../vendor/agy-core/analytics.mjs';
+import { flushPendingAnalyticsWrites, resolveCliDataDirectory, usageDashboard } from '../../vendor/agy-core/analytics.mjs';
 import type {
   UsageDashboardOptions,
   UsageDashboardResult
@@ -41,11 +41,13 @@ export class AntigravityProvider implements UsageProvider {
   }
 
   async scan(context: ProviderContext): Promise<ProviderPayload> {
-    if (!existsSync(this.dataDirectory)) {
+    const cliDir = this.includeCli ? resolveCliDataDirectory(this.dataDirectory, context.env) : '';
+    if (!existsSync(this.dataDirectory) && (!cliDir || !existsSync(cliDir))) {
       return {
         ok: false,
         code: 'DATA_DIRECTORY_NOT_FOUND',
-        error: 'Antigravity data directory was not found.'
+        error: cliDir ? 'Antigravity and agy CLI data directories were not found.'
+          : 'Antigravity data directory was not found.'
       };
     }
 
@@ -75,14 +77,15 @@ export class AntigravityProvider implements UsageProvider {
           : record];
       });
 
+      const path = dashboard.cliOnly ? cliDir : this.dataDirectory;
       if (dashboard.failedReads) {
         const message = `${dashboard.failedReads} Antigravity database or directory read(s) failed.`;
         if (!dashboard.readableDatabases && !records.length) {
           return { ok: false, code: 'SCAN_FAILED', error: message };
         }
-        return { ok: true, records, warning: message };
+        return { ok: true, records, path, warning: message };
       }
-      return { ok: true, records };
+      return { ok: true, records, path };
     } catch (error) {
       return {
         ok: false,
