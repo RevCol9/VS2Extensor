@@ -21,7 +21,6 @@ import type {
   CollabProjectContext,
   CollabRequest,
   CollabResponseMessage,
-  CollabSnapshotData,
   WorkspaceRootOption
 } from './types';
 
@@ -59,6 +58,19 @@ type ResolvedTarget =
   | { ok: true; active: ActiveProjectBinding; roots: WorkspaceRootOption[] }
   | { ok: false; context: CollabProjectContext; error: CollabError };
 
+function unresolvedResponse(
+  request: CollabRequest, target: Extract<ResolvedTarget, { ok: false }>
+): CollabResponseMessage {
+  // A stale result must not replace the current view with an empty snapshot.
+  if (target.error.code !== 'INVALID_VIEW' &&
+      (request.type === 'collab.snapshot' || request.type === 'collab.selectRoot')) {
+    return successResponse(request.requestId, request.viewId, 0, {
+      context: target.context, groups: [], independentSessions: []
+    });
+  }
+  return failureResponse(request.requestId, request.viewId, 0, target.error);
+}
+
 interface PullChannel {
   controller: AbortController;
   bindingId: string;
@@ -76,6 +88,7 @@ export class CollaborationHostController {
   private activeViewId: string | undefined;
   private selectedRootId: string | undefined;
   private activeProject: ActiveProjectBinding | undefined;
+  private openingProject?: ReturnType<CollaborationWorkerClient['open']>;
   private lastBoundProject: { rootId: string; dataRoot: string; projectId: string } | undefined;
   private bindingVersion = 0;
 
@@ -133,11 +146,12 @@ export class CollaborationHostController {
     this.clearViewRequests();
   }
 
-  private detachProject(): void {
+  private detachProject() {
+    this.openingProject = undefined;
     this.activeProject = undefined;
     this.lastBoundProject = undefined;
     this.clearViewRequests();
-    void this.deps.workerClient.close();
+    return this.deps.workerClient.close();
   }
 
   invalidateEnvironment(): CollabProjectContext {
@@ -161,8 +175,9 @@ export class CollaborationHostController {
       boundDataRoot === dataRoot &&
       (boundFsPath === undefined || boundFsPath === chosen.fsPath)
     );
-    if (!bindingStillValid && (this.activeProject || this.lastBoundProject)) {
-      this.detachProject();
+    // A first open already owns a Worker generation before there is an active binding.
+    if (this.openingProject || (!bindingStillValid && (this.activeProject || this.lastBoundProject))) {
+      void this.detachProject();
     }
     return this.describeContextSync();
   }
@@ -170,6 +185,7 @@ export class CollaborationHostController {
   async dispose(): Promise<void> {
     this.bindingVersion += 1;
     this.activeViewId = undefined;
+    this.openingProject = undefined;
     this.activeProject = undefined;
     this.lastBoundProject = undefined;
     this.clearViewRequests();
@@ -243,17 +259,7 @@ export class CollaborationHostController {
       });
     }
 
-    if (!resolved.ok) {
-      if (request.type === 'collab.snapshot') {
-        const snapshot: CollabSnapshotData = {
-          context: resolved.context,
-          groups: [],
-          independentSessions: []
-        };
-        return successResponse(request.requestId, request.viewId, 0, snapshot);
-      }
-      return failureResponse(request.requestId, request.viewId, 0, resolved.error);
-    }
+    if (!resolved.ok) return unresolvedResponse(request, resolved);
 
     // User approvals cannot be transparently retried after a Worker reconnect.
     if (request.type === 'collab.pairSession' || request.type === 'collab.unpairSession') {
@@ -308,16 +314,7 @@ export class CollaborationHostController {
             message: 'Project context changed while reconnecting storage.'
           });
         }
-        if (!reconnected.ok) {
-          if (request.type === 'collab.snapshot') {
-            return successResponse(request.requestId, request.viewId, 0, {
-              context: reconnected.context,
-              groups: [],
-              independentSessions: []
-            });
-          }
-          return failureResponse(request.requestId, request.viewId, 0, reconnected.error);
-        }
+        if (!reconnected.ok) return unresolvedResponse(request, reconnected);
         response = await dispatch(reconnected);
         if (!this.isStillCurrent(request.viewId, versionAtStart)) {
           return failureResponse(request.requestId, request.viewId, 0, {
@@ -425,11 +422,8 @@ export class CollaborationHostController {
       this.bindingVersion += 1;
       nextVersion = this.bindingVersion;
       this.selectedRootId = chosen.id;
-      this.clearViewRequests();
-      this.activeProject = undefined;
-      this.lastBoundProject = undefined;
-      await this.deps.setPersistedRootId?.(chosen.id);
-      await this.deps.workerClient.close();
+      // Revoke the old connection before persistence yields to a newer selection.
+      await Promise.all([this.detachProject(), this.deps.setPersistedRootId?.(chosen.id)]);
       if (!this.isStillCurrent(request.viewId, nextVersion)) {
         return failureResponse(request.requestId, request.viewId, 0, {
           code: 'INVALID_VIEW',
@@ -444,41 +438,54 @@ export class CollaborationHostController {
         message: 'Workspace changed during root selection.'
       });
     }
-    if (!resolved.ok) {
-      return successResponse(request.requestId, request.viewId, 0, {
-        context: resolved.context,
-        groups: [],
-        independentSessions: []
-      });
-    }
+    if (!resolved.ok) return unresolvedResponse(request, resolved);
     return buildSnapshot(request.requestId, request.viewId, resolved.active, resolved.roots, {});
   }
 
   private async ensureProject(versionAtStart: number): Promise<ResolvedTarget> {
+    const changed = (): ResolvedTarget => {
+      const error: CollabError = { code: 'INVALID_VIEW', message: 'Project changed while resolving storage.' };
+      return { ok: false, context: { status: 'unavailable', roots: [], error }, error };
+    };
+    if (versionAtStart !== this.bindingVersion) return changed();
     const state = this.deps.getWorkspaceState();
     const roots = localRoots(state.roots);
     const options = roots.map(root => ({ id: root.id, label: root.label }));
     if (!state.trusted) {
-      if (this.activeProject || this.lastBoundProject) this.detachProject();
+      if (this.openingProject || this.activeProject || this.lastBoundProject) void this.detachProject();
       const error: CollabError = { code: 'UNTRUSTED', message: 'Workspace is not trusted. Collaboration is paused.' };
       return { ok: false, context: { status: 'untrusted', roots: options, error }, error };
     }
     if (roots.length === 0) {
-      if (this.activeProject || this.lastBoundProject) this.detachProject();
+      if (this.openingProject || this.activeProject || this.lastBoundProject) void this.detachProject();
       const error: CollabError = { code: 'NO_PROJECT', message: 'Open a local workspace folder to use collaboration.' };
       return { ok: false, context: { status: 'no_project', roots: [], error }, error };
     }
     const chosen = this.pickRoot(roots);
     if (!chosen) {
-      if (this.activeProject || this.lastBoundProject) this.detachProject();
+      if (this.openingProject || this.activeProject || this.lastBoundProject) void this.detachProject();
       const error: CollabError = { code: 'ROOT_SELECTION_REQUIRED', message: 'Select a workspace root for collaboration.' };
       return { ok: false, context: { status: 'select_root', roots: options, error }, error };
     }
 
+    // Snapshot values, not references to workspace objects that may change during realpath.
+    const { id: rootId, fsPath: rootFsPath } = chosen;
+    const defaultPlatform = process.platform === 'win32' ? 'win32' : 'posix';
+    const { environmentId, platform = defaultPlatform } = state;
+    const dataRoot = this.deps.getDataRoot();
+    const current = () => {
+      if (versionAtStart !== this.bindingVersion) return false;
+      const latest = this.deps.getWorkspaceState();
+      const root = this.pickRoot(localRoots(latest.roots));
+      return latest.trusted && latest.environmentId === environmentId &&
+        (latest.platform ?? defaultPlatform) === platform &&
+        root?.id === rootId && root.fsPath === rootFsPath && this.deps.getDataRoot() === dataRoot;
+    };
     let realRootPath: string;
     try {
-      realRootPath = await this.resolveRealPath(chosen.fsPath);
+      realRootPath = await this.resolveRealPath(rootFsPath);
     } catch {
+      if (!current()) return changed();
       const error: CollabError = {
         code: 'INVALID_PROJECT_ROOT',
         message: 'Selected workspace folder could not be resolved on disk.'
@@ -490,9 +497,9 @@ export class CollaborationHostController {
       };
     }
 
-    const platform = state.platform ?? (process.platform === 'win32' ? 'win32' : 'posix');
+    if (!current()) return changed();
     const identity = resolveProjectIdentity({
-      environmentId: state.environmentId,
+      environmentId,
       rootPath: realRootPath,
       platform
     });
@@ -505,26 +512,34 @@ export class CollaborationHostController {
       };
     }
 
-    const dataRoot = this.deps.getDataRoot();
     if (this.activeProject &&
       this.activeProject.projectId === identity.projectId &&
       this.activeProject.dataRoot === dataRoot &&
-      this.activeProject.rootId === chosen.id &&
-      this.activeProject.rootFsPath === chosen.fsPath &&
+      this.activeProject.rootId === rootId &&
+      this.activeProject.rootFsPath === rootFsPath &&
       this.activeProject.connection.isActive()) {
       return { ok: true, active: this.activeProject, roots: options };
     }
 
-    const sameProject = this.lastBoundProject?.rootId === chosen.id &&
+    const sameProject = this.lastBoundProject?.rootId === rootId &&
       this.lastBoundProject.dataRoot === dataRoot &&
       this.lastBoundProject.projectId === identity.projectId;
 
-    const opened = await this.deps.workerClient.open(dataRoot, identity.projectId);
+    const opening = this.deps.workerClient.open(dataRoot, identity.projectId);
+    this.openingProject = opening;
+    const opened = await opening;
+    const ownsOpen = this.openingProject === opening;
+    if (ownsOpen) this.openingProject = undefined;
+    // Check both success and failure before touching shared state. An obsolete failure
+    // must never detach a newer project's connection.
+    if (!current()) {
+      if (ownsOpen && opened.ok && opened.data.isActive()) void this.detachProject();
+      return changed();
+    }
     if (!opened.ok) {
-      if (!sameProject) {
-        this.detachProject();
-      } else {
-        this.activeProject = undefined;
+      if (ownsOpen) {
+        if (sameProject) this.activeProject = undefined;
+        else void this.detachProject();
       }
       const error = sanitizeStorageError(opened);
       return {
@@ -533,21 +548,18 @@ export class CollaborationHostController {
         error
       };
     }
-    if (versionAtStart !== this.bindingVersion) {
-      const error: CollabError = { code: 'INVALID_VIEW', message: 'Project changed while opening storage.' };
-      return {
-        ok: false,
-        context: { status: 'unavailable', roots: options, selectedRootId: chosen.id, projectLabel: chosen.label, error },
-        error
-      };
+    // The live Worker generation identifies a successful open. Concurrent callers
+    // may receive the same connection through different wrapper promises.
+    if (!opened.data.isActive()) return changed();
+    if (this.activeProject?.connection === opened.data) {
+      return { ok: true, active: this.activeProject, roots: options };
     }
-
     if (!sameProject && this.lastBoundProject) this.clearViewRequests();
-    this.lastBoundProject = { rootId: chosen.id, dataRoot, projectId: identity.projectId };
+    this.lastBoundProject = { rootId, dataRoot, projectId: identity.projectId };
     this.activeProject = {
-      rootId: chosen.id,
+      rootId,
       rootLabel: chosen.label,
-      rootFsPath: chosen.fsPath,
+      rootFsPath,
       dataRoot,
       projectId: identity.projectId,
       connection: opened.data

@@ -8,13 +8,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { buildSync } from 'esbuild';
 
 const require = createRequire(import.meta.url);
-const executableArg = process.argv[2] || process.env.VSCODE_EXECUTABLE_PATH;
+const args = process.argv.slice(2).filter(arg => arg !== '--blocked-only');
+const executableArg = args[0] || process.env.VSCODE_EXECUTABLE_PATH;
 if (!executableArg || !existsSync(executableArg)) {
   throw new Error('Pass the local VS Code executable path as argv[2] or VSCODE_EXECUTABLE_PATH.');
 }
 /** @type {string} */
 const executable = executableArg;
-const puppeteer = require(require.resolve('puppeteer-core', { paths: [process.argv[3] || process.cwd()] }));
+const puppeteer = require(require.resolve('puppeteer-core', { paths: [args[1] || process.cwd()] }));
 const { exerciseMain, exerciseBlocked } = require(resolve('tests/vscode/m04-sidebar.cjs'));
 
 const testRoot = resolve('.vscode-test');
@@ -191,13 +192,16 @@ async function runScenario(name, options) {
 /** @type {Record<string, Awaited<ReturnType<typeof runScenario>>>} */
 const summary = {};
 
-summary.main = await runScenario('main', {
-  mode: 'multiroot',
-  trusted: true,
-  run: (p, root, child) => exerciseMain(p, root, child)
-});
-if (summary.main.collabDbCount !== 2) {
-  throw new Error('Expected 2 isolated project SQLite databases in main scenario, got ' + summary.main.collabDbCount);
+// Allow storage-boundary checks without the main scenario's system clipboard writes.
+if (!process.argv.includes('--blocked-only')) {
+  summary.main = await runScenario('main', {
+    mode: 'multiroot',
+    trusted: true,
+    run: (p, root, child) => exerciseMain(p, root, child)
+  });
+  if (summary.main.collabDbCount !== 2) {
+    throw new Error('Expected 2 isolated project SQLite databases in main scenario, got ' + summary.main.collabDbCount);
+  }
 }
 
 summary.untrusted = await runScenario('untrusted', {

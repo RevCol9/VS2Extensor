@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -16,7 +16,7 @@ import { isOpaqueId } from '../src/collaboration/storage/validation';
 const WORKER_PATH = resolve('dist', 'collaboration-worker.cjs');
 
 /**
- * @param {{ roots: Array<{ id: string, label: string, fsPath: string, scheme: string }>, trusted?: boolean, dataRoot: string }} initial
+ * @param {{ roots: Array<{ id: string, label: string, fsPath: string, scheme: string }>, trusted?: boolean, dataRoot: string, resolveRealPath?: (path: string) => Promise<string> }} initial
  */
 function setupController(initial) {
   let trusted = initial.trusted ?? true;
@@ -39,6 +39,7 @@ function setupController(initial) {
 
   const controller = new CollaborationHostController({
     workerClient,
+    resolveRealPath: initial.resolveRealPath,
     getWorkspaceState: () => ({ trusted, environmentId: 'local:test', roots }),
     getDataRoot: () => dataRoot,
     writeClipboard: async () => {},
@@ -70,23 +71,181 @@ function setupController(initial) {
 
   return {
     controller,
+    workerClient,
     send,
     getCloseCalls: () => closeCalls,
     getPersistedRootId: () => persistedRootId,
     setOnPersist: (/** @type {undefined | (() => Promise<void> | void)} */ fn) => { onPersist = fn; },
-    setTrusted: (/** @type {boolean} */ value) => {
+    setTrusted: (/** @type {boolean} */ value, notify = true) => {
       trusted = value;
-      return controller.invalidateEnvironment();
+      if (notify) return controller.invalidateEnvironment();
     },
     setRoots: (/** @type {typeof roots} */ nextRoots) => {
       roots = nextRoots;
       return controller.invalidateEnvironment();
     },
-    setDataRoot: (/** @type {string} */ nextRoot) => {
+    setDataRoot: (/** @type {string} */ nextRoot, notify = true) => {
       dataRoot = nextRoot;
-      return controller.invalidateEnvironment();
+      if (notify) return controller.invalidateEnvironment();
     }
   };
+}
+
+function pauseOnce() {
+  let enter = () => {}, release = () => {};
+  const waiting = new Promise(resolve => { enter = () => resolve(true); });
+  const resume = new Promise(resolve => { release = () => resolve(true); });
+  let used = false;
+  return { waiting, release, async pause() {
+    if (used) return;
+    used = true;
+    enter();
+    await resume;
+  } };
+}
+
+/** @param {import('node:test').TestContext} t */
+async function bindingRace(t, delayPath = false) {
+  const base = await mkdtemp(join(tmpdir(), 'extensor-f09-'));
+  const [dataA, dataB, repoA, repoB] = ['data-a', 'data-b', 'repo-a', 'repo-b'].map(name => join(base, name));
+  await Promise.all([dataA, dataB, repoA, repoB].map(path => mkdir(path)));
+  const gate = pauseOnce();
+  const root = { id: 'root-a', label: 'A', fsPath: repoA, scheme: 'file' };
+  const host = setupController({
+    dataRoot: dataA, roots: [root],
+    async resolveRealPath(path) {
+      if (delayPath) await gate.pause();
+      return realpath(path);
+    }
+  });
+  host.controller.bindView('view');
+  t.after(async () => {
+    gate.release();
+    await host.controller.dispose();
+    await rm(base, { recursive: true, force: true });
+  });
+  const snapshot = () => host.send('view', 'collab.snapshot');
+  return { ...host, dataA, dataB, repoB, root, gate, snapshot };
+}
+
+test('F09 a delayed path resolution cannot create storage after the environment changes', async t => {
+  for (const change of ['data root', 'trust', 'trust before event', 'data root before event',
+    'same id with new path', 'different root', 'away and back']) {
+    const host = await bindingRace(t, true);
+    let opens = 0;
+    const open = host.workerClient.open.bind(host.workerClient);
+    host.workerClient.open = (...args) => { opens++; return open(...args); };
+    const pending = host.send('view', 'collab.createGroup', { name: 'Stale' });
+    await host.gate.waiting;
+    switch (change) {
+      case 'data root': host.setDataRoot(host.dataB); break;
+      case 'trust': host.setTrusted(false); break;
+      case 'trust before event': host.setTrusted(false, false); break;
+      case 'data root before event': host.setDataRoot(host.dataB, false); break;
+      case 'same id with new path': host.root.fsPath = host.repoB; break;
+      case 'different root': host.root.id = 'root-b'; break;
+      case 'away and back': host.setDataRoot(host.dataB); host.setDataRoot(host.dataA); break;
+    }
+    host.gate.release();
+    const result = await pending;
+    assert.deepEqual(await readdir(host.dataA), [], change);
+    assert.deepEqual(await readdir(host.dataB), [], change);
+    assert.equal(opens, 0, change);
+    assert.ok(!result.ok && result.error.code === 'INVALID_VIEW', change);
+  }
+});
+
+for (const notify of [true, false]) {
+  test('F09 trust lost during first open releases the connection ' + (notify ? 'on event' : 'before event'), async t => {
+    const host = await bindingRace(t);
+    const open = host.workerClient.open.bind(host.workerClient);
+    let active = () => false;
+    host.workerClient.open = async (...args) => {
+      const result = await open(...args);
+      assert.ok(result.ok);
+      active = result.data.isActive;
+      await host.gate.pause();
+      return result;
+    };
+    const pending = host.snapshot();
+    await host.gate.waiting;
+    assert.ok(active());
+    host.setTrusted(false, notify);
+    if (notify) assert.equal(active(), false);
+    host.gate.release();
+    const result = await pending;
+    assert.ok(!result.ok && result.error.code === 'INVALID_VIEW');
+    assert.equal(active(), false);
+    host.setTrusted(true);
+    const fresh = await host.snapshot();
+    assert.ok(fresh.ok && fresh.data && 'context' in fresh.data && fresh.data.context.status === 'ready');
+  });
+}
+
+test('F09 concurrent initial reads share one live project connection', async t => {
+  const host = await bindingRace(t);
+  const open = host.workerClient.open.bind(host.workerClient);
+  const attempts = /** @type {ReturnType<typeof open>[]} */ ([]);
+  host.workerClient.open = async (...args) => {
+    const opening = open(...args);
+    attempts.push(opening);
+    return opening;
+  };
+  const responses = await Promise.all([host.snapshot(), host.snapshot(), host.snapshot()]);
+  for (const result of responses) {
+    assert.ok(result.ok && result.data && 'context' in result.data && result.data.context.status === 'ready');
+  }
+  assert.equal(new Set(attempts).size, 1);
+  assert.ok((await host.send('view', 'collab.createGroup', { name: 'Shared' })).ok);
+  assert.equal(new Set(attempts).size, 1);
+});
+
+test('F09 an old selection finishing persistence cannot detach the next selected root', async t => {
+  const host = await bindingRace(t);
+  host.setRoots([host.root, { ...host.root, id: 'root-b', fsPath: host.repoB }]);
+  host.setOnPersist(host.gate.pause);
+  const pending = host.send('view', 'collab.selectRoot', { rootId: 'root-a' });
+  await host.gate.waiting;
+  const selected = await host.send('view', 'collab.selectRoot', { rootId: 'root-b' });
+  assert.ok(selected.ok && selected.data && 'context' in selected.data);
+  assert.equal(selected.data.context.selectedRootId, 'root-b');
+  const closes = host.getCloseCalls();
+  host.gate.release();
+  const stale = await pending;
+  assert.ok(!stale.ok && stale.error.code === 'INVALID_VIEW');
+  assert.equal(host.getCloseCalls(), closes);
+  assert.ok((await host.send('view', 'collab.createGroup', { name: 'B' })).ok);
+});
+
+for (const late of ['success', 'failure']) {
+  test('F09 a late open ' + late + ' cannot close or replace the new project', async t => {
+    const host = await bindingRace(t);
+    const open = host.workerClient.open.bind(host.workerClient);
+    const connections = /** @type {import('../src/collaboration/storage/worker-client').ProjectConnection[]} */ ([]);
+    host.workerClient.open = async (...args) => {
+      const result = await open(...args);
+      assert.ok(result.ok);
+      connections.push(result.data);
+      if (connections.length === 1) {
+        await host.gate.pause();
+        if (late === 'failure') return { ok: false, code: 'WORKER_CANCELLED', message: 'obsolete' };
+      }
+      return result;
+    };
+    const pending = host.snapshot();
+    await host.gate.waiting;
+    host.setDataRoot(host.dataB);
+    assert.ok((await host.send('view', 'collab.createGroup', { name: 'Current' })).ok);
+    host.gate.release();
+    const stale = await pending;
+    assert.ok(!stale.ok && stale.error.code === 'INVALID_VIEW');
+    assert.equal(connections[0].isActive(), false);
+    assert.ok(connections[1].isActive());
+    const current = await host.snapshot();
+    assert.ok(current.ok && current.data && 'groups' in current.data);
+    assert.deepEqual(current.data.groups.map(group => group.name), ['Current']);
+    assert.equal(connections.length, 2);
+  });
 }
 
 test('07 computeWorkspaceRootId is stable across case/slash variations and keeps resolveProjectIdentity compatible', () => {
