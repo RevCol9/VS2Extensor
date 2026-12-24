@@ -110,14 +110,19 @@ export function listGroups(
   if (!isPageSize(limit) || (after !== undefined && !isNameCursor(after))) {
     return invalidInput('Invalid group page.');
   }
-  return ctx.read(() => ctx.database.prepare(`
+  return ctx.read(() => readGroups(ctx, after, limit));
+}
+
+// The overview reads both lists inside its own transaction, with one extra row for pagination.
+export function readGroups(ctx: StoreContext, after: NameCursor | undefined, limit: number): GroupRecord[] {
+  return ctx.database.prepare(`
     SELECT id, name FROM groups
     ${after ? 'WHERE (name, id) > (?, ?)' : ''}
     ORDER BY name, id LIMIT ?
   `).all(...(after ? [after.name, after.id] : []), limit).map(row => ({
     id: text(row.id),
     name: text(row.name)
-  })));
+  }));
 }
 
 export function listMembers(
@@ -158,7 +163,11 @@ export function listIndependentSessions(
   if (!isPageSize(limit) || (after !== undefined && !isNameCursor(after))) {
     return invalidInput('Invalid session page.');
   }
-  return ctx.read(() => ctx.database.prepare(`
+  return ctx.read(() => readIndependentSessions(ctx, after, limit));
+}
+
+export function readIndependentSessions(ctx: StoreContext, after: NameCursor | undefined, limit: number): SessionSummary[] {
+  return ctx.database.prepare(`
     SELECT s.id, s.agent, s.name, s.role, s.mode
     FROM sessions s
     WHERE NOT EXISTS (
@@ -172,7 +181,7 @@ export function listIndependentSessions(
     name: text(row.name),
     role: text(row.role),
     mode: mode(row.mode)
-  })));
+  }));
 }
 
 export function getSession(ctx: StoreContext, sessionId: string): StorageResult<SessionRecord> {

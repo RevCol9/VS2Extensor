@@ -363,9 +363,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         }
         state.stateRevision = res.stateRevision;
         setNotice('ok', '已记录手工接收回执', '已确认 ' + seqs.map(s => 'v' + s).join(', ') + '（不代表已完成适配或测试通过）。');
-        const members = state.activeGroup.members;
-        const index = members.findIndex(m => m.membershipId === receiver.membershipId);
-        const member = members[index];
+        const member = state.activeGroup.members.find(m => m.membershipId === receiver.membershipId);
         void loadMemberInboxForChecklist(page, member);
         const parent = state.stack.at(-2)?.page;
         if (parent?.kind === 'sessionDetail' && parent.detail.membership?.membershipId === member.membershipId) {
@@ -373,12 +371,8 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         } else if (parent?.kind === 'revisionDetail') {
           void loadDeliveryPage(parent, []);
         }
-        // Refresh the receiver's counts and gap flag even if it was beyond the first page.
-        const previous = members[index - 1];
-        await refreshCollaboration({
-          groupId: page.groupId, skipRevisions: true, receipt: true,
-          memberAfter: previous && { name: previous.name, id: previous.membershipId }
-        });
+        // A receipt advances the project revision. Rebuild all lists before paging again.
+        await refreshCollaboration({ groupId: page.groupId, skipRevisions: true, keepReceiver: member.membershipId });
       });
     }
 

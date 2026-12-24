@@ -30,7 +30,7 @@ export const COLLAB_CORE_SCRIPT = `
       activeGroupId: undefined,
       activeGroupByRoot: {},
       activeGroup: undefined,
-      groupRevision: undefined,
+      overviewRevision: undefined,
       revisions: [],
       revisionsCursor: undefined,
       revisionsFilter: 'active',
@@ -320,7 +320,7 @@ export const COLLAB_CORE_SCRIPT = `
       state.independentSessions = [];
       state.nextGroupCursor = state.nextIndependentCursor = undefined;
       state.activeGroup = state.activeGroupId = undefined;
-      state.groupRevision = undefined;
+      state.overviewRevision = undefined;
       state.switching = false;
       state.revisionsQuery = '';
       state.notice = null;
@@ -357,6 +357,10 @@ export const COLLAB_CORE_SCRIPT = `
       return Array.from(byId.values());
     }
 
+    function isOverviewPaging(options) {
+      return options?.appendGroups || options?.appendMembers || options?.appendIndependent;
+    }
+
     function applySnapshotData(data, options, revision) {
       const nextGroup = data.activeGroup?.group.id || data.groups[0]?.id;
       const changed = state.context.selectedRootId !== data.context.selectedRootId ||
@@ -366,8 +370,8 @@ export const COLLAB_CORE_SCRIPT = `
         options = undefined;
       }
       state.context = data.context;
-      // A snapshot includes all lists even when only one cursor advanced.
-      const paging = options?.appendGroups || options?.appendMembers || options?.appendIndependent || options?.receipt;
+      // A revision change makes the Worker return first pages for all three lists.
+      const paging = revision === state.overviewRevision && isOverviewPaging(options);
       if (!paging || options.appendGroups) {
         state.groups = mergePage(paging ? state.groups : [], data.groups, 'id');
         state.nextGroupCursor = data.nextGroupCursor;
@@ -382,25 +386,15 @@ export const COLLAB_CORE_SCRIPT = `
           : data.independentSessions;
         state.nextIndependentCursor = data.nextIndependentCursor;
       }
-      if (options?.receipt && state.activeGroup && data.activeGroup) {
-        const fresh = new Map(data.activeGroup.members.map(member => [member.membershipId, member]));
-        state.activeGroup = {
-          ...data.activeGroup,
-          members: state.activeGroup.members.map(member => fresh.get(member.membershipId) || member),
-          nextMemberCursor: state.activeGroup.nextMemberCursor
-        };
-      } else if (options?.appendMembers && state.activeGroup && data.activeGroup) {
+      if (paging && options.appendMembers && state.activeGroup && data.activeGroup) {
         state.activeGroup = {
           ...data.activeGroup,
           members: mergePage(state.activeGroup.members, data.activeGroup.members, 'membershipId')
         };
       } else if (!paging) {
         state.activeGroup = data.activeGroup;
-      } else if (state.activeGroup && data.activeGroup) {
-        // Keep the displayed group and its version together even on list-only refreshes.
-        state.activeGroup = { ...state.activeGroup, group: data.activeGroup.group };
       }
-      state.groupRevision = data.activeGroup ? revision : undefined;
+      state.overviewRevision = revision;
       state.activeGroupId = nextGroup;
       const rootKey = data.context?.selectedRootId || 'default';
       if (state.activeGroupId) {
@@ -410,6 +404,27 @@ export const COLLAB_CORE_SCRIPT = `
       }
       persistUiState();
       updateTabCounts();
+    }
+
+    // A receipt may target a later page. Rebuild only as far as the previously loaded
+    // members, and never append a page from a different revision or a superseded request.
+    async function restoreReceiverPage(first, membershipId, serial) {
+      const group = first.data?.activeGroup;
+      const loaded = state.activeGroup?.members.length || 0;
+      if (!first.ok || !group || group.group.id !== state.activeGroupId) return first;
+      while (group.nextMemberCursor && group.members.length < loaded &&
+          !group.members.some(member => member.membershipId === membershipId)) {
+        const next = await sendCollab('collab.snapshot', {
+          groupId: group.group.id, memberAfter: group.nextMemberCursor
+        }, { expectedStateRevision: first.stateRevision });
+        if (serial !== snapshotSerial || !next.ok) break;
+        const page = next.data.activeGroup;
+        if (next.stateRevision !== first.stateRevision || page?.group.id !== group.group.id) return next;
+        if (!page.members.length) break;
+        group.members.push(...page.members);
+        group.nextMemberCursor = page.nextMemberCursor;
+      }
+      return first;
     }
 
     async function refreshCollaboration(options) {
@@ -427,13 +442,18 @@ export const COLLAB_CORE_SCRIPT = `
         collabMain.append(element('div', 'loading', '正在切换协作范围…'));
       }
       const serial = ++snapshotSerial;
-      const res = rootId ? await sendCollab('collab.selectRoot', { rootId }) : await sendCollab('collab.snapshot', {
+      const baseline = isOverviewPaging(options) ? state.overviewRevision : undefined;
+      let res = rootId ? await sendCollab('collab.selectRoot', { rootId }) : await sendCollab('collab.snapshot', {
         ...(options?.groupId !== undefined ? { groupId: options.groupId } : state.activeGroupId ? { groupId: state.activeGroupId } : {}),
         ...(options?.groupAfter ? { groupAfter: options.groupAfter } : {}),
         ...(options?.memberAfter ? { memberAfter: options.memberAfter } : {}),
         ...(options?.independentAfter ? { independentAfter: options.independentAfter } : {})
-      });
+      }, { expectedStateRevision: baseline });
       if (serial !== snapshotSerial) return;
+      if (options?.keepReceiver) {
+        res = await restoreReceiverPage(res, options.keepReceiver, serial);
+        if (serial !== snapshotSerial) return;
+      }
       state.switching = false;
       const context = res.data?.context;
       if (!res.ok || (hasDraft() && context?.status === 'unavailable' &&
@@ -446,8 +466,11 @@ export const COLLAB_CORE_SCRIPT = `
       const sameGroup = state.activeGroupId === res.data.activeGroup?.group.id;
       applySnapshotData(res.data, options, res.stateRevision);
       state.stateRevision = res.stateRevision;
+      if (baseline !== undefined && baseline !== res.stateRevision && context.status === 'ready') {
+        setNotice('warn', '协作数据已更新', '已从第一页重新加载协作组、成员和独立会话。');
+      }
       const page = state.stack.at(-1)?.page;
-      if (page?.kind === 'manageGroup' && page.revision !== state.groupRevision) {
+      if (page?.kind === 'manageGroup' && page.revision !== state.overviewRevision) {
         // Revoke even a confirmation waiting for the draft-discard prompt.
         if (!page.stale) state.pendingSwitch = null;
         renderWorkspace();
@@ -456,8 +479,10 @@ export const COLLAB_CORE_SCRIPT = `
       if (options?.appendGroups && state.context.status === 'ready' && sameGroup) {
         const target = document.getElementById('session-group-target');
         if (target) fillGroupOptions(target, target.value, state.stack.at(-1)?.page.detail?.membership?.groupId);
-        renderContextBar();
-        return;
+        if (baseline === res.stateRevision) {
+          renderContextBar();
+          return;
+        }
       }
       // Only these two forms mirror every field into the page as the user types.
       if (options?.pickerPage && options.pickerPage === state.stack.at(-1)?.page) {
@@ -531,10 +556,13 @@ export const COLLAB_CORE_SCRIPT = `
       const more = element('button', 'secondary-button', '加载更多成员');
       more.type = 'button';
       more.id = 'btn-more-members';
-      more.addEventListener('click', () => void refreshCollaboration({
-        groupId: overview.group.id, memberAfter: overview.nextMemberCursor,
-        appendMembers: true, skipRevisions: true, pickerPage
-      }));
+      more.addEventListener('click', () => {
+        if (overview.group.id !== state.activeGroupId || !state.activeGroup?.nextMemberCursor) return;
+        void refreshCollaboration({
+          groupId: overview.group.id, memberAfter: state.activeGroup.nextMemberCursor,
+          appendMembers: true, skipRevisions: true, pickerPage
+        });
+      });
       return more;
     }
 
@@ -549,7 +577,7 @@ export const COLLAB_CORE_SCRIPT = `
     }
 
     function manageGroupPage(draftName) {
-      return { kind: 'manageGroup', group: state.activeGroup.group, revision: state.groupRevision,
+      return { kind: 'manageGroup', group: state.activeGroup.group, revision: state.overviewRevision,
         confirmDelete: false, draftName };
     }
 

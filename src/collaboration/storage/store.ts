@@ -29,6 +29,8 @@ import type {
   GroupRecord,
   InboxPage,
   MemberSummary,
+  OverviewPage,
+  OverviewQuery,
   RestoreBundle,
   RevisionDetail,
   RevisionSummary,
@@ -216,6 +218,10 @@ export class CollaborationStore {
 
   revokeBinding(input: bindings.RevokeBindingInput, bindingActor?: string) {
     return bindings.revokeBinding(this.ctx, input, bindingActor);
+  }
+
+  getOverviewPage(query: OverviewQuery, expectedStateRevision?: number): StorageResult<OverviewPage> {
+    return revisions.getOverviewPage(this.ctx, query, expectedStateRevision);
   }
 
   listGroups(after?: NameCursor, limit = 30): StorageResult<GroupRecord[]> {

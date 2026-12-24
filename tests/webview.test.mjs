@@ -967,6 +967,62 @@ test('F01 a delete conflict before refresh revokes the confirmation', async () =
   assert.equal(ui.pendingRequests.size, 0);
 });
 
+test('F07 paging uses the overview revision even after another action advanced the UI version', async () => {
+  for (const [flag, cursor] of [['appendMembers', 'memberAfter'], ['appendGroups', 'groupAfter'],
+    ['appendIndependent', 'independentAfter']]) {
+    const ui = scopeUi();
+    const data = ui.snapshot('A');
+    const after = { name: 'Before', id: 'old' };
+    ui.applySnapshotData({ ...data, groups: [...data.groups, after], nextGroupCursor: after,
+      activeGroup: { ...data.activeGroup, members: [{ membershipId: 'old' }], nextMemberCursor: after },
+      independentSessions: [{ id: 'C' }], nextIndependentCursor: after }, undefined, 7);
+    ui.state.stateRevision = 8;
+    const pending = ui.refreshCollaboration({ [flag]: true, [cursor]: after });
+    const request = ui.takeRequest();
+    assert.equal(request.message.expectedStateRevision, 7);
+    assert.deepEqual(request.message.payload[cursor], after);
+    request.resolve({ ok: true, stateRevision: 8, data: { ...data, activeGroup: {
+      ...data.activeGroup, members: [{ membershipId: 'new', sessionId: 'C' }]
+    } } });
+    await pending;
+    assert.equal(ui.state.groups.length, 1);
+    assert.equal(ui.state.independentSessions.length, 0);
+    assert.equal(ui.state.activeGroup.members.length, 1);
+    assert.equal(ui.state.activeGroup.members[0].sessionId, 'C');
+    assert.equal(ui.state.nextGroupCursor, undefined);
+    assert.equal(ui.state.nextIndependentCursor, undefined);
+    assert.equal(ui.state.activeGroup.nextMemberCursor, undefined);
+  }
+});
+
+test('F07 a receipt reloads a later receiver without carrying over members from another revision', async () => {
+  for (const changedAgain of [false, true]) {
+    const ui = scopeUi();
+    const data = ui.snapshot('A');
+    const cursor = { name: 'New', id: 'new' };
+    const snapshot = (/** @type {string[]} */ ids, more = false) => ({
+      ...data, activeGroup: { ...data.activeGroup, members: ids.map(membershipId => ({ membershipId })),
+        ...(more && { nextMemberCursor: cursor }) }
+    });
+    ui.applySnapshotData(snapshot(['old', 'target']), undefined, 7);
+    const pending = ui.refreshCollaboration({ groupId: 'A', keepReceiver: 'target' });
+    const first = ui.takeRequest();
+    assert.equal(first.message.payload.memberAfter, undefined);
+    first.resolve({ ok: true, stateRevision: 8, data: snapshot(['new'], true) });
+    await setImmediate();
+    const next = ui.takeRequest();
+    assert.equal(next.message.expectedStateRevision, 8);
+    assert.deepEqual(next.message.payload.memberAfter, cursor);
+    next.resolve(changedAgain ? { ok: true, stateRevision: 9, data: snapshot(['latest']) } :
+      { ok: true, stateRevision: 8, data: snapshot(['target']) });
+    await pending;
+    assert.deepEqual(ui.state.activeGroup.members.map((/** @type {any} */ m) => m.membershipId),
+      changedAgain ? ['latest'] : ['new', 'target']);
+    assert.equal(ui.state.overviewRevision, changedAgain ? 9 : 8);
+    assert.equal(ui.state.activeGroup.nextMemberCursor, undefined);
+  }
+});
+
 test('M04-R3 a pinned group never duplicates and each list keeps its own cursor', () => {
   const ui = scopeUi();
   const data = ui.snapshot('Z');

@@ -6,13 +6,12 @@ import type {
 import type { ReceiveMode, Risk } from '../domain/types';
 import type { NameCursor } from '../storage/validation';
 import type {
-  GroupOverviewPage,
-  GroupRecord,
   MemberSummary,
+  OverviewPage,
+  OverviewQuery,
   RevisionDetail,
   RevisionSummary,
   SessionPage,
-  SessionSummary,
   StoredOpenBlocker
 } from '../storage/types';
 
@@ -64,13 +63,8 @@ export interface CollabProjectContext {
   error?: CollabError;
 }
 
-export interface CollabSnapshotData {
+export interface CollabSnapshotData extends OverviewPage {
   context: CollabProjectContext;
-  groups: GroupRecord[];
-  nextGroupCursor?: NameCursor;
-  independentSessions: SessionSummary[];
-  nextIndependentCursor?: NameCursor;
-  activeGroup?: GroupOverviewPage;
 }
 
 export interface CollabPreviewData {
@@ -179,13 +173,7 @@ export type CollabRequest =
     { type: 'collab.openPull' } | { type: 'collab.stopPull' }))
   | (CollabEnvelopeBase & {
     type: 'collab.snapshot';
-    payload: {
-      groupId?: string;
-      groupAfter?: NameCursor;
-      memberAfter?: NameCursor;
-      independentAfter?: NameCursor;
-      limit?: number;
-    };
+    payload: OverviewQuery;
   })
   | (CollabEnvelopeBase & {
     type: 'collab.selectRoot';

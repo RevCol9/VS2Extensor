@@ -20,12 +20,14 @@ import {
   type CommandInput,
   type StoreContext
 } from './store-helpers';
-import type { MembershipCommandInput } from './store-members';
+import { readGroups, readIndependentSessions, type MembershipCommandInput } from './store-members';
 import type {
   DeliverableBatch,
   GroupOverviewPage,
   InboxCounts,
   InboxPage,
+  OverviewPage,
+  OverviewQuery,
   RevisionDetail,
   RevisionSummary,
   StorageResult
@@ -374,6 +376,44 @@ export function readInbox(
   };
 }
 
+function nextNameCursor(rows: NameCursor[], limit: number): NameCursor | undefined {
+  if (rows.length <= limit) return;
+  rows.pop();
+  const { name, id } = rows[limit - 1];
+  return { name, id };
+}
+
+export function getOverviewPage(
+  ctx: StoreContext, query: OverviewQuery, expectedStateRevision?: number
+): StorageResult<OverviewPage> {
+  const { groupId, limit = 30 } = query;
+  if (!isPageSize(limit) || (groupId !== undefined && !isOpaqueId(groupId)) ||
+      (expectedStateRevision !== undefined && !isTimestamp(expectedStateRevision)) ||
+      [query.groupAfter, query.independentAfter, query.memberAfter].some(c => c !== undefined && !isNameCursor(c))) {
+    return invalidInput('Invalid overview page.');
+  }
+  return ctx.read(revision => {
+    // All cursors belong to the same revision. A changed project needs fresh first pages.
+    const restart = expectedStateRevision !== undefined && expectedStateRevision !== revision;
+    const { groupAfter, independentAfter, memberAfter } = restart ? {} : query;
+    const groups = readGroups(ctx, groupAfter, limit + 1);
+    const independentSessions = readIndependentSessions(ctx, independentAfter, limit + 1);
+    const nextGroupCursor = nextNameCursor(groups, limit);
+    const nextIndependentCursor = nextNameCursor(independentSessions, limit);
+    const target = groupId ?? groups[0]?.id;
+    let activeGroup = target ? readGroupOverview(ctx, target, memberAfter, limit) : undefined;
+    if (!activeGroup && groups.length && groups[0].id !== target) {
+      activeGroup = readGroupOverview(ctx, groups[0].id, undefined, limit);
+    }
+    return {
+      groups, independentSessions,
+      ...(nextGroupCursor && { nextGroupCursor }),
+      ...(nextIndependentCursor && { nextIndependentCursor }),
+      ...(activeGroup && { activeGroup })
+    };
+  });
+}
+
 export function projectGroupOverview(
   ctx: StoreContext,
   groupId: string,
@@ -385,9 +425,17 @@ export function projectGroupOverview(
     return invalidInput('Invalid group overview page.');
   }
   return ctx.read(() => {
-    const groupRow = ctx.database.prepare('SELECT id, name FROM groups WHERE id = ?').get(groupId);
-    if (!groupRow) throw storeFailure('NOT_FOUND', 'Group not found.');
+    const overview = readGroupOverview(ctx, groupId, after, limit);
+    if (!overview) throw storeFailure('NOT_FOUND', 'Group not found.');
+    return overview;
+  });
+}
 
+function readGroupOverview(
+  ctx: StoreContext, groupId: string, after: NameCursor | undefined, limit: number
+): GroupOverviewPage | undefined {
+  const groupRow = ctx.database.prepare('SELECT id, name FROM groups WHERE id = ?').get(groupId);
+  if (groupRow) {
     const memberRows = ctx.database.prepare(`
       SELECT m.group_id, m.id, m.session_id, m.joined_ms,
         s.agent, s.name, s.role, s.mode
@@ -511,7 +559,7 @@ export function projectGroupOverview(
         : {}),
       recentRevisions: recentRows.map(revisionSummary)
     };
-  });
+  }
 }
 
 export function listRevisions(

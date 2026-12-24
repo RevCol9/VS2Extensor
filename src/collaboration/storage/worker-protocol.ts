@@ -4,6 +4,7 @@ export type CollaborationQueryOperation =
   | 'getStateRevision'
   | 'getBinding'
   | 'hasCommand'
+  | 'getOverviewPage'
   | 'listGroups'
   | 'listMembers'
   | 'listIndependentSessions'

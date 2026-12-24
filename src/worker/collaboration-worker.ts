@@ -132,6 +132,12 @@ function handleQuery(
     case 'hasCommand':
       if (!matches(payload, { commandId: string })) break;
       return current.hasCommand(payload.commandId);
+    case 'getOverviewPage':
+      if (!matches(payload, {
+        groupId: optional(string), groupAfter: optional(isNameCursor), memberAfter: optional(isNameCursor),
+        independentAfter: optional(isNameCursor), limit: optional(integer), expectedStateRevision: optional(integer)
+      })) break;
+      return current.getOverviewPage(payload, payload.expectedStateRevision);
     case 'listGroups':
       if (!matches(payload, namePage)) break;
       return current.listGroups(payload.after, payload.limit);

@@ -42,12 +42,12 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const group = page.group;
       collabMain.append(pageHeader('管理协作组 · ' + group.name, focusHeading));
       const isCurrent = () => state.stack.at(-1)?.page === page && !page.stale && page.revision !== undefined &&
-        group.id === state.activeGroup?.group.id && page.revision === state.groupRevision;
+        group.id === state.activeGroup?.group.id && page.revision === state.overviewRevision;
       if (!isCurrent()) {
         page.confirmDelete = false;
         page.stale = true;
         const latest = state.activeGroup?.group;
-        const latestRevision = state.groupRevision;
+        const latestRevision = state.overviewRevision;
         const canReview = latest?.id === group.id && latestRevision !== undefined && latestRevision !== page.revision;
         const warning = element('div', 'banner warn');
         warning.setAttribute('role', 'alert');
@@ -59,7 +59,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         review.type = 'button';
         review.addEventListener('click', () => {
           const entry = state.stack.at(-1);
-          if (entry?.page !== page || latestRevision !== state.groupRevision) return;
+          if (entry?.page !== page || latestRevision !== state.overviewRevision) return;
           if (!canReview) return refreshCollaboration();
           state.pendingSwitch = null;
           entry.page = manageGroupPage(page.draftName);

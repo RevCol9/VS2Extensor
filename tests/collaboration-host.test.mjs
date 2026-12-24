@@ -311,6 +311,71 @@ test('M04-R3 only detail reads accept validated delivery cursors', () => {
   }
 });
 
+test('F07 joining during an overview read never shows one session as both independent and a member', async t => {
+  const env = await setupHost(t);
+  const view = 'overview';
+  env.controller.bindView(view);
+  const open = env.workerClient.open.bind(env.workerClient);
+  let groupId = '', sessionId = '';
+  let joined = false;
+  env.workerClient.open = async (...args) => {
+    const result = await open(...args);
+    if (!result.ok) return result;
+    const { query, mutate } = result.data;
+    result.data.query = async (...args) => {
+      const reply = await query(...args);
+      if (!joined && (args[0] === 'listIndependentSessions' || args[0] === 'getOverviewPage')) {
+        joined = true;
+        assert.ok((await mutate('joinGroup', {
+          groupId, sessionId, membershipId: 'member-c', topics: ['api'], joinedAtMs: 1
+        })).ok);
+      }
+      return reply;
+    };
+    return result;
+  };
+  const group = await env.send(view, 'collab.createGroup', { name: 'Team' });
+  const session = await env.send(view, 'collab.createSession', { agent: 'Codex', name: 'C', role: 'dev' });
+  assert.ok(group.ok && group.data && 'groupId' in group.data && group.data.groupId);
+  assert.ok(session.ok && session.data && 'sessionId' in session.data && session.data.sessionId);
+  groupId = group.data.groupId;
+  sessionId = session.data.sessionId;
+  const before = await env.send(view, 'collab.snapshot', { groupId });
+  assert.ok(joined && before.ok && before.data && 'independentSessions' in before.data);
+  assert.deepEqual(before.data.independentSessions.map(s => s.id), [sessionId]);
+  assert.deepEqual(before.data.activeGroup?.members, []);
+  assert.equal(before.stateRevision, session.stateRevision);
+  const after = await env.send(view, 'collab.snapshot', { groupId });
+  assert.ok(after.ok && after.data && 'independentSessions' in after.data);
+  assert.deepEqual(after.data.independentSessions, []);
+  assert.deepEqual(after.data.activeGroup?.members.map(m => m.sessionId), [sessionId]);
+  assert.equal(after.stateRevision, session.stateRevision + 1);
+});
+
+test('F07 a stale cursor restarts the overview in the Worker and retains the selected group', async t => {
+  const env = await setupHost(t);
+  const view = 'paging';
+  env.controller.bindView(view);
+  await env.send(view, 'collab.createGroup', { name: 'B' });
+  const selected = await env.send(view, 'collab.createGroup', { name: 'C' });
+  assert.ok(selected.ok && selected.data && 'groupId' in selected.data);
+  const params = { groupId: selected.data.groupId, limit: 1 };
+  const first = await env.send(view, 'collab.snapshot', params);
+  assert.ok(first.ok && first.data && 'nextGroupCursor' in first.data && first.data.nextGroupCursor);
+  const next = { ...params, groupAfter: first.data.nextGroupCursor };
+  const same = await env.send(view, 'collab.snapshot', next, first.stateRevision);
+  assert.ok(same.ok && same.data && 'groups' in same.data);
+  assert.equal(same.data.groups[0].name, 'C');
+  const added = await env.send(view, 'collab.createGroup', { name: 'A' });
+  assert.ok(added.ok);
+  const fresh = await env.send(view, 'collab.snapshot', next, first.stateRevision);
+  assert.ok(fresh.ok && fresh.data && 'groups' in fresh.data);
+  assert.equal(fresh.stateRevision, added.stateRevision);
+  assert.equal(fresh.data.groups[0].name, 'A');
+  assert.equal(fresh.data.nextGroupCursor?.name, 'A');
+  assert.equal(fresh.data.activeGroup?.group.name, 'C');
+});
+
 test('M04-R3 group 101 remains selectable after a maximum-size page and refresh', async t => {
   const env = await setupHost(t);
   const view = 'many';
@@ -1101,7 +1166,7 @@ test('host controller recovers read queries after dropped reply and worker exit'
   const faultDir = await mkdtemp(join(tmpdir(), 'extensor-host-read-fault-'));
   t.after(() => rm(faultDir, { recursive: true, force: true }));
   const fault = createFaultWorkerEntry(faultDir, [
-    { type: 'query', operation: 'listGroups', action: 'drop', stage: 'reply', once: true }
+    { type: 'query', operation: 'getOverviewPage', action: 'drop', stage: 'reply', once: true }
   ]);
   const env = await setupHost(t, { workerClient: fault.workerClient });
   const viewId = 'recover-read-view';
@@ -1119,7 +1184,7 @@ test('host controller recovers read queries after dropped reply and worker exit'
   assert.ok(recoveredAfterDrop.data && 'groups' in recoveredAfterDrop.data);
   assert.equal(recoveredAfterDrop.data.groups.length, 1);
 
-  fault.addRule({ type: 'query', operation: 'listGroups', action: 'exit', stage: 'reply', exitCode: 75, once: true });
+  fault.addRule({ type: 'query', operation: 'getOverviewPage', action: 'exit', stage: 'reply', exitCode: 75, once: true });
   const recoveredAfterExit = await env.send(viewId, 'collab.snapshot');
   if (!recoveredAfterExit.ok) assert.fail(`${recoveredAfterExit.error.code}: ${recoveredAfterExit.error.message}`);
   assert.ok(recoveredAfterExit.data && 'groups' in recoveredAfterExit.data);

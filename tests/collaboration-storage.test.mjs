@@ -173,6 +173,73 @@ test('F03 handoff source, target and receipts share a WAL snapshot during withdr
   }
 });
 
+test('F07 an overview holds one WAL snapshot through concurrent membership and group edits', async t => {
+  const root = await temporaryRoot(t);
+  const writer = requireOpen(await openCollaborationStore({ dataRoot: root, projectId: PROJECT_ID }));
+  const db = new DatabaseSync(writer.databasePath);
+  const reader = new CollaborationStore(db, PROJECT_ID, writer.databasePath);
+  try {
+    seedGroupAndMember(writer);
+    const before = assertResult(writer.createSession({
+      requestId: 'create-c', id: 'session-c', agent: 'codex', name: 'C', role: 'dev'
+    })).stateRevision;
+    let injected = false;
+    const prepare = db.prepare.bind(db);
+    db.prepare = sql => {
+      if (!injected && sql.includes('SELECT id, name FROM groups WHERE id')) {
+        injected = true;
+        assertResult(writer.renameGroup({ requestId: 'rename', groupId: 'group-main', name: 'New' }));
+        assertResult(writer.joinGroup({ requestId: 'join-c', groupId: 'group-main', sessionId: 'session-c',
+          membershipId: 'member-c', topics: ['api'], joinedAtMs: 2 }));
+      }
+      return prepare(sql);
+    };
+    const first = assertResult(reader.getOverviewPage({ limit: 100 }));
+    assert.ok(injected);
+    assert.equal(first.stateRevision, before);
+    assert.equal(first.data.groups[0].name, 'Main');
+    assert.equal(first.data.activeGroup?.group.name, 'Main');
+    assert.deepEqual(first.data.independentSessions.map(s => s.id), ['session-c']);
+    assert.deepEqual(first.data.activeGroup?.members.map(m => m.sessionId), ['session-a']);
+    const next = assertResult(reader.getOverviewPage({ limit: 100 }));
+    assert.equal(next.stateRevision, before + 2);
+    assert.equal(next.data.activeGroup?.group.name, 'New');
+    assert.deepEqual(next.data.independentSessions, []);
+    assert.deepEqual(next.data.activeGroup?.members.map(m => m.sessionId), ['session-a', 'session-c']);
+  } finally {
+    reader.close();
+    writer.close();
+  }
+});
+
+test('F07 maximum pages use a single lookahead and stale cursors reset together', t => {
+  const { store } = memoryStore(t);
+  for (let i = 0; i < 101; i++) {
+    const id = 's' + String(i).padStart(3, '0');
+    assertResult(store.createSession({ requestId: id, id, agent: 'codex', name: id, role: 'dev' }));
+  }
+  const first = assertResult(store.getOverviewPage({ limit: 100 }));
+  assert.equal(first.data.independentSessions.length, 100);
+  assert.deepEqual(first.data.nextIndependentCursor, { name: 's099', id: 's099' });
+  const after = { limit: 100, groupId: 'group-main', independentAfter: first.data.nextIndependentCursor,
+    memberAfter: { name: 'Author', id: 'member-a' }, groupAfter: { name: 'Main', id: 'group-main' } };
+  const last = assertResult(store.getOverviewPage(after, first.stateRevision));
+  assert.deepEqual(last.data.independentSessions.map(s => s.id), ['s100']);
+  assert.equal(last.data.nextIndependentCursor, undefined);
+  assert.deepEqual(last.data.activeGroup?.members, []);
+  assert.deepEqual(last.data.groups, []);
+  assertResult(store.deleteSession({ sessionId: 's100', requestId: 'delete-last' }));
+  const reset = assertResult(store.getOverviewPage(after, first.stateRevision));
+  assert.equal(reset.data.independentSessions.length, 100);
+  assert.equal(reset.data.nextIndependentCursor, undefined);
+  assert.deepEqual(reset.data.activeGroup?.members.map(m => m.sessionId), ['session-a']);
+  assert.deepEqual(reset.data.groups, first.data.groups);
+  const fallback = assertResult(store.getOverviewPage({ groupId: 'deleted', memberAfter: after.memberAfter }));
+  assert.equal(fallback.data.activeGroup?.members[0].sessionId, 'session-a');
+  assert.equal(store.getOverviewPage({ limit: 101 }).ok, false);
+  assert.equal(store.getOverviewPage({ memberAfter: { name: '', id: 'm' } }, 0).ok, false);
+});
+
 test('M04-R1 session page keeps the original WAL revision during concurrent edits', async t => {
   const root = await temporaryRoot(t);
   const writer = requireOpen(await openCollaborationStore({ dataRoot: root, projectId: PROJECT_ID }));

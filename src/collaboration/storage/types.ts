@@ -1,3 +1,5 @@
+import type { NameCursor } from './validation';
+
 export type StorageErrorCode =
   | 'INVALID_DATA_ROOT'
   | 'INVALID_PROJECT_ID'
@@ -132,6 +134,22 @@ export interface MemberOverview extends MemberSummary {
   counts: InboxCounts;
   hasGap: boolean;
   highestReceivedSeq?: number;
+}
+
+export interface OverviewQuery {
+  groupId?: string;
+  groupAfter?: NameCursor;
+  memberAfter?: NameCursor;
+  independentAfter?: NameCursor;
+  limit?: number;
+}
+
+export interface OverviewPage {
+  groups: GroupRecord[];
+  nextGroupCursor?: NameCursor;
+  independentSessions: SessionSummary[];
+  nextIndependentCursor?: NameCursor;
+  activeGroup?: GroupOverviewPage;
 }
 
 export interface GroupOverviewPage {

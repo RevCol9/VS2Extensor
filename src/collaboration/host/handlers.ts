@@ -1,12 +1,11 @@
 import type {
-  GroupOverviewPage,
-  GroupRecord,
+  OverviewPage,
+  OverviewQuery,
   RevisionDetail,
   RevisionSummary,
-  SessionPage,
-  SessionSummary
+  SessionPage
 } from '../storage/types';
-import { MAX_PAGE_SIZE, type NameCursor } from '../storage/validation';
+import { MAX_PAGE_SIZE } from '../storage/validation';
 import type { ProjectConnection } from '../storage/worker-client';
 import type { WorkerQueryResult } from '../storage/worker-protocol';
 import {
@@ -66,72 +65,28 @@ async function readPage<T, C>(
   return { ...result, data: { items, ...(more && last ? { next: cursor(last) } : {}) } };
 }
 
-function byName({ name, id }: NameCursor): NameCursor {
-  return { name, id };
-}
-
 export async function buildSnapshot(
   requestId: string,
   viewId: string,
   active: ActiveProjectBinding,
   roots: WorkspaceRootOption[],
-  params: Extract<CollabRequest, { type: 'collab.snapshot' }>['payload']
+  params: OverviewQuery,
+  expectedStateRevision?: number
 ): Promise<CollabResponseMessage> {
-  const limit = params.limit ?? DEFAULT_PAGE_LIMIT;
-  const groupsResult = await readPage<GroupRecord, NameCursor>(limit, params.groupAfter, byName,
-    (after, size) => active.connection.query('listGroups', {
-      ...(after && { after }), limit: size
-    }) as Promise<WorkerQueryResult<GroupRecord[]>>);
-  if (!groupsResult.ok) {
-    return failureResponse(requestId, viewId, 0, sanitizeStorageError(groupsResult));
-  }
-  const independentResult = await readPage<SessionSummary, NameCursor>(limit, params.independentAfter, byName,
-    (after, size) => active.connection.query('listIndependentSessions', {
-      ...(after && { after }), limit: size
-    }) as Promise<WorkerQueryResult<SessionSummary[]>>);
-  if (!independentResult.ok) {
-    return failureResponse(requestId, viewId, 0, sanitizeStorageError(independentResult));
-  }
-  const groups = groupsResult.data.items;
-  let stateRevision = independentResult.stateRevision;
-  let activeGroup: GroupOverviewPage | undefined;
-  let targetGroupId = params.groupId ?? groups[0]?.id;
-
-  if (targetGroupId) {
-    let overviewResult = await active.connection.query('projectGroupOverview', {
-      groupId: targetGroupId,
-      ...(params.memberAfter ? { after: params.memberAfter } : {}),
-      limit
-    }) as WorkerQueryResult<GroupOverviewPage>;
-    if (!overviewResult.ok && overviewResult.code === 'NOT_FOUND' && groups[0] && groups[0].id !== targetGroupId) {
-      targetGroupId = groups[0].id;
-      overviewResult = await active.connection.query('projectGroupOverview', {
-        groupId: targetGroupId,
-        limit
-      }) as WorkerQueryResult<GroupOverviewPage>;
-    }
-    if (overviewResult.ok) {
-      activeGroup = overviewResult.data;
-      stateRevision = overviewResult.stateRevision;
-    } else if (overviewResult.code !== 'NOT_FOUND') {
-      return failureResponse(requestId, viewId, 0, sanitizeStorageError(overviewResult));
-    }
-  }
-
+  const result = await active.connection.query('getOverviewPage', {
+    ...params, ...(expectedStateRevision === undefined ? {} : { expectedStateRevision })
+  }) as WorkerQueryResult<OverviewPage>;
+  if (!result.ok) return failureResponse(requestId, viewId, 0, sanitizeStorageError(result));
   const data: CollabSnapshotData = {
+    ...result.data,
     context: {
       status: 'ready',
       roots,
       selectedRootId: active.rootId,
       projectLabel: active.rootLabel
-    },
-    groups,
-    ...(groupsResult.data.next && { nextGroupCursor: groupsResult.data.next }),
-    independentSessions: independentResult.data.items,
-    ...(independentResult.data.next && { nextIndependentCursor: independentResult.data.next }),
-    ...(activeGroup ? { activeGroup } : {})
+    }
   };
-  return successResponse(requestId, viewId, stateRevision, data);
+  return successResponse(requestId, viewId, result.stateRevision, data);
 }
 
 export async function dispatchCollabCommand(
@@ -150,7 +105,7 @@ export async function dispatchCollabCommand(
 
   switch (request.type) {
     case 'collab.snapshot':
-      return buildSnapshot(request.requestId, request.viewId, active, roots, request.payload);
+      return buildSnapshot(request.requestId, request.viewId, active, roots, request.payload, request.expectedStateRevision);
 
     case 'collab.listRevisions': {
       const limit = request.payload.limit ?? DEFAULT_PAGE_LIMIT;
