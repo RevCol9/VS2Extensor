@@ -4,6 +4,7 @@ import { buildSync } from 'esbuild';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import { setImmediate } from 'node:timers/promises';
+import { USAGE_CLIENT_SCRIPT } from '../src/webview/usage-script.mjs';
 
 const { outputFiles } = buildSync({
   entryPoints: ['src/extension.ts'], bundle: true, platform: 'node',
@@ -119,6 +120,22 @@ test('S02 the status bar and sidebar share stale totals, but never carry them ac
   assert.equal(messages.at(-1).ok, false);
   assert.equal(messages.at(-1).data, undefined);
   assert.match(status.text, /no data/);
+});
+
+test('R08 a partial file cache after restart stays marked stale without inventing a success time', async t => {
+  const { callbacks, status, messages } = host(t);
+  const provider = { providerId: 'codex', label: 'Codex', status: 'warning', stale: true };
+  callbacks.finish({ ok: true, scope: 'all', providers: [provider],
+    data: { generatedAt: Date.now(), totalRequests: 1, totalTokens: 5 } });
+  await setImmediate();
+  const staleLabel = runInNewContext(USAGE_CLIENT_SCRIPT + '\nstaleSourceLabel');
+  assert.equal(staleLabel(provider), '上次完整读取时间未知');
+  assert.match(status.tooltip, /Codex.*已过期.*时间未知/);
+  callbacks.message({ type: 'refresh' });
+  callbacks.finish({ ok: false, code: 'WORKER_TIMEOUT', message: 'timeout' });
+  await setImmediate();
+  assert.ok(messages.at(-1).providers[0].stale);
+  assert.match(status.tooltip, /已过期.*时间未知/);
 });
 
 test('R1 coalesces reveal, file bursts and forced refresh while discarding old scopes', async t => {

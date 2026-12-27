@@ -323,7 +323,7 @@ class UsageViewProvider implements vscode.Disposable {
       snapshot = {
         ...this.lastUsage, refreshFailure: snapshot.message, durationMs: snapshot.durationMs,
         providers: this.lastUsage.providers.map(provider => ({
-          ...provider, stale: provider.lastSuccessAtMs !== undefined, status: 'error'
+          ...provider, stale: provider.stale || provider.lastSuccessAtMs !== undefined, status: 'error'
         }))
       };
     } else {
@@ -350,8 +350,8 @@ class UsageViewProvider implements vscode.Disposable {
         ...(snapshot.refreshFailure ? [snapshot.refreshFailure] : []),
         ...snapshot.providers.map(provider =>
           `${provider.label}: ${provider.status}` +
-          (provider.stale && provider.lastSuccessAtMs !== undefined
-            ? ` · 已过期，上次成功 ${new Date(provider.lastSuccessAtMs).toLocaleString()}` : '') +
+          (provider.stale ? ' · 已过期，' + (provider.lastSuccessAtMs === undefined
+            ? '上次完整读取时间未知' : '上次成功 ' + new Date(provider.lastSuccessAtMs).toLocaleString()) : '') +
           `${provider.path ? ` - ${provider.path}` : ''}` +
           `${provider.message ? ` - ${provider.message}` : ''}`
         )

@@ -112,6 +112,7 @@ for (const Provider of [CodexProvider, ClaudeCodeProvider]) {
     history.clear();
     const restarted = await scan();
     assert.ok(restarted.stale);
+    assert.equal(restarted.lastSuccessAtMs, undefined);
     assert.equal(restarted.tokens, 127);
     assert.equal(history.size, 0);
   });

@@ -130,6 +130,12 @@ export const USAGE_CLIENT_SCRIPT = `
       return root;
     }
 
+    function staleSourceLabel(provider) {
+      return provider.lastSuccessAtMs === undefined
+        ? '上次完整读取时间未知'
+        : '上次成功 ' + new Date(provider.lastSuccessAtMs).toLocaleString();
+    }
+
     function renderProviderHealth(providers) {
       const issues = providers.filter(provider => provider.status !== 'ok').length;
       const root = section(
@@ -149,7 +155,7 @@ export const USAGE_CLIENT_SCRIPT = `
           element('span', 'provider-name', provider.label)
         );
         const detail = provider.stale
-          ? '上次成功 ' + new Date(provider.lastSuccessAtMs).toLocaleString()
+          ? staleSourceLabel(provider)
           : provider.message || (provider.recordCount + ' 条记录');
         const detailNode = element('div', 'provider-detail', detail);
         detailNode.title = [detail, provider.stale && provider.message, provider.path].filter(Boolean).join('\\n');
@@ -317,7 +323,7 @@ export const USAGE_CLIENT_SCRIPT = `
         );
         for (const provider of staleSources) {
           staleBox.append(element('div', undefined, provider.label + ' · ' +
-            new Date(provider.lastSuccessAtMs).toLocaleString() + ' · ' + provider.recordCount + ' 条记录'));
+            staleSourceLabel(provider) + ' · ' + provider.recordCount + ' 条记录'));
         }
         if (payload.refreshFailure) staleBox.append(element('div', undefined, payload.refreshFailure));
         const actions = element('div', 'empty-actions');
