@@ -12,6 +12,7 @@ import {
   dispatchCollabCommand,
   type ActiveProjectBinding
 } from './handlers';
+import { MemoryTransfers, type PickMemoryFile } from './memory-transfers';
 import { Pairing, type ApprovePairing } from './pairing';
 import { PreviewStore } from './previews';
 import { ClipboardRequests } from './requests';
@@ -47,6 +48,7 @@ export interface CollaborationHostDependencies {
   getDataRoot(): string | undefined;
   resolveDefaultDataRoot?(): Promise<string>;
   writeClipboard(text: string): Promise<void>;
+  pickMemoryFile?: PickMemoryFile;
   approvePairing?: ApprovePairing;
   codexAvailable?(): Promise<boolean>;
   claudeAvailable?(): Promise<boolean>;
@@ -91,6 +93,7 @@ export class CollaborationHostController {
     const viewId = this.activeViewId;
     if (viewId) this.deps.onPullStatus?.({ protocol: 1, type: 'collab.pullStatus', viewId, sessionId, pullStatus, pullVersion });
   });
+  private readonly transfers: MemoryTransfers;
   private readonly restorePreviews: RestorePreviewStore;
   private activeViewId: string | undefined;
   private selectedRootId: string | undefined;
@@ -109,6 +112,7 @@ export class CollaborationHostController {
     this.clipboard = new ClipboardRequests(now);
     this.previews = new PreviewStore(now, newId, deps.writeClipboard);
     this.restorePreviews = new RestorePreviewStore(now, newId, deps.writeClipboard);
+    this.transfers = new MemoryTransfers(now, newId, deps.pickMemoryFile);
     this.selectedRootId = deps.getPersistedRootId?.();
   }
 
@@ -125,6 +129,7 @@ export class CollaborationHostController {
     this.pairing.clear();
     this.previews.clear();
     this.restorePreviews.clear();
+    this.transfers.clear();
     this.clipboard.clear();
   }
 
@@ -282,6 +287,21 @@ export class CollaborationHostController {
     }
 
     if (!resolved.ok) return unresolvedResponse(request, resolved);
+
+    if (request.type === 'collab.previewMemoryTransfer' || request.type === 'collab.confirmMemoryTransfer') {
+      const response = await this.transfers.handle(request, resolved.active, async () =>
+        this.isStillCurrent(request.viewId, versionAtStart) && await this.sameProject(resolved.active, versionAtStart) &&
+        this.isStillCurrent(request.viewId, versionAtStart));
+      if (!this.isStillCurrent(request.viewId, versionAtStart)) {
+        return failureResponse(request.requestId, request.viewId, 0, { code: 'INVALID_VIEW', message: '项目已切换。' });
+      }
+      if (request.type === 'collab.confirmMemoryTransfer' && request.payload.direction === 'import' &&
+          (response.ok || response.error.outcome === 'unknown')) {
+        this.previews.clear();
+        this.restorePreviews.clear();
+      }
+      return response;
+    }
 
     if (request.type === 'collab.compactCodex') {
       const { sessionId } = request.payload;

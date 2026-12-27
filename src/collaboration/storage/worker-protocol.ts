@@ -1,6 +1,11 @@
 import type { CollaborationStore } from './store';
+import type { RevisionDiffQuery } from './store-diff';
+import type { RevisionGraphQuery, RevisionImpactQuery } from './store-graph';
+import type { RevisionLabelsQuery } from './store-labels';
+import type { MemoryTransferQuery } from './store-transfer';
 import type { OverviewQuery, RestoreScope, StorageResult } from './types';
-import type { NameCursor, PendingQuery, ReceiptCursor, RevisionSearchQuery } from './validation';
+import type { NameCursor, PendingQuery, ReceiptCursor } from './validation';
+import type { RevisionSearchQuery } from './store-search';
 
 type NamePage = { after?: NameCursor; limit?: number };
 type RevisionPage = { groupId: string; beforeSeq?: number; limit?: number };
@@ -24,6 +29,11 @@ export interface QueryPayloads {
   listRevisions: RevisionPage;
   getRevision: NamePage & { groupId: string; seq: number };
   searchRevisions: RevisionSearchQuery;
+  getRevisionDiff: RevisionDiffQuery;
+  getRevisionGraph: RevisionGraphQuery;
+  getRevisionImpact: RevisionImpactQuery;
+  getRevisionLabels: RevisionLabelsQuery;
+  previewMemoryTransfer: MemoryTransferQuery;
   getPendingPage: PendingQuery;
   getRevisionTimeline: TimelineTarget & { beforeSeq?: number };
   getRevisionReceipts: TimelineTarget & { after?: ReceiptCursor };
@@ -50,6 +60,8 @@ export type CollaborationMutationOperation =
   | 'leaveGroup'
   | 'setSubscriptions'
   | 'publishRevision'
+  | 'saveRevisionLabels'
+  | 'importMemory'
   | 'withdrawRevision'
   | 'deleteRevisionContent'
   | 'confirmReceipts'

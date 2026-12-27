@@ -8,7 +8,7 @@ import { formatHandoffPayload } from '../src/collaboration/host/sanitize';
 import { CollaborationStore } from '../src/collaboration/storage/store';
 import { projectId, seed } from './fixtures/collaboration-scale.mjs';
 
-/** @typedef {import('../src/collaboration/storage/validation').RevisionSearchQuery} SearchQuery */
+/** @typedef {import('../src/collaboration/storage/store-search').RevisionSearchQuery} SearchQuery */
 
 const revision = /** @type {const} */ ({
   groupId: 'main', topic: 'api', title: '约定', risk: 'normal', status: 'active', publishedAtMs: 10

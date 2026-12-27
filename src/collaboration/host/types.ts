@@ -1,13 +1,14 @@
 import type {
   BudgetEstimationMethod,
+  ContextBudgetPart,
   ContextOmission,
   InvalidationWarning
 } from '../context/types';
 import type { ReceiveMode, Risk } from '../domain/types';
 import type { PendingPage } from '../storage/store-pending';
-import type { RevisionSearchPage } from '../storage/store-search';
+import type { OperationData, QueryPayloads, MutationPayloads } from '../storage/worker-protocol';
 import type { RevisionReceiptPage, RevisionTimelinePage } from '../storage/store-timeline';
-import type { NameCursor, PendingQuery, ReceiptCursor, RevisionSearchQuery } from '../storage/validation';
+import type { NameCursor, PendingQuery, ReceiptCursor } from '../storage/validation';
 import type {
   MemberSummary,
   OverviewPage,
@@ -73,6 +74,8 @@ export interface CollabSnapshotData extends OverviewPage {
 }
 
 export interface CollabPreviewData {
+  breakdown?: ContextBudgetPart[];
+  estimatedTokens?: number;
   approval?: { bindingSuffix: string; criticalSeqs: number[] };
   previewId: string;
   groupId: string;
@@ -123,6 +126,7 @@ export type CollabSessionDetailData = Omit<SessionPage, 'pullBinding'> & {
 };
 
 export interface CollabRestorePreviewData {
+  breakdown?: ContextBudgetPart[];
   previewId: string;
   sessionId: string;
   sessionName: string;
@@ -156,6 +160,11 @@ export interface CollabRestorePreviewData {
 }
 
 export interface CollabHandoffPreviewData {
+  breakdown?: ContextBudgetPart[];
+  requiredTokens?: number;
+  requiredBytes?: number;
+  effectiveTokenBudget?: number;
+  effectiveByteBudget?: number;
   reviewableRevisions: { seq: number; topic: string; risk: 'normal' | 'critical'; requiresSeqs?: readonly number[] }[];
   previewId: string;
   sourceSessionId: string;
@@ -187,7 +196,25 @@ export interface CollabEnvelopeBase {
   expectedStateRevision?: number;
 }
 
+type VersionedRequest<T extends string, P> = CollabEnvelopeBase & {
+  type: T;
+  expectedStateRevision: number;
+  payload: Omit<P, 'expectedStateRevision' | 'requestId'>;
+};
+
+export type TransferTarget = { groupId: string; direction: 'import' | 'export' };
+export type TransferRequest =
+  | VersionedRequest<'collab.previewMemoryTransfer', TransferTarget>
+  | VersionedRequest<'collab.confirmMemoryTransfer', TransferTarget & { previewId: string }>;
+
 export type CollabRequest =
+  | TransferRequest
+  | VersionedRequest<'collab.searchRevisions', QueryPayloads['searchRevisions']>
+  | VersionedRequest<'collab.getRevisionDiff', QueryPayloads['getRevisionDiff']>
+  | VersionedRequest<'collab.getRevisionGraph', QueryPayloads['getRevisionGraph']>
+  | VersionedRequest<'collab.getRevisionImpact', QueryPayloads['getRevisionImpact']>
+  | VersionedRequest<'collab.getRevisionLabels', QueryPayloads['getRevisionLabels']>
+  | VersionedRequest<'collab.saveRevisionLabels', MutationPayloads['saveRevisionLabels']>
   | (CollabEnvelopeBase & {
     expectedStateRevision: number;
     payload: { sessionId: string };
@@ -208,11 +235,6 @@ export type CollabRequest =
   | (CollabEnvelopeBase & {
     type: 'collab.getRevision';
     payload: { groupId: string; seq: number; after?: NameCursor; limit?: number };
-  })
-  | (CollabEnvelopeBase & {
-    type: 'collab.searchRevisions';
-    expectedStateRevision: number;
-    payload: Omit<RevisionSearchQuery, 'expectedStateRevision'>;
   })
   | (CollabEnvelopeBase & {
     type: 'collab.getPendingPage';
@@ -392,7 +414,14 @@ export type CollabResponseData =
   | { sessionId: string; epoch: number; confirmed: true }
   | { revisions: RevisionSummary[]; nextCursor?: number }
   | { revision: RevisionDetail }
-  | { search: RevisionSearchPage }
+  | { search: OperationData<'searchRevisions'> }
+  | { diff: OperationData<'getRevisionDiff'> }
+  | { graph: OperationData<'getRevisionGraph'> }
+  | { impact: OperationData<'getRevisionImpact'> }
+  | { labels: OperationData<'getRevisionLabels'> }
+  | { transfer: OperationData<'previewMemoryTransfer'> & { previewId?: string } }
+  | { transferred: number }
+  | { cancelled: true }
   | { pending: PendingPage }
   | { timeline: RevisionTimelinePage }
   | { receipts: RevisionReceiptPage }

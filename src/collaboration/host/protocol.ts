@@ -1,3 +1,7 @@
+import { isRevisionSearchQuery } from '../storage/store-search';
+import { isRevisionDiffQuery } from '../storage/store-diff';
+import { isRevisionGraphQuery, isRevisionImpactQuery } from '../storage/store-graph';
+import { isRevisionLabelsQuery, isSaveRevisionLabelsInput } from '../storage/store-labels';
 import {
   isNameCursor,
   isOpaqueId,
@@ -5,7 +9,6 @@ import {
   isPendingQuery,
   isReceiptCursor,
   isReceiveMode,
-  isRevisionSearchQuery,
   isRisk,
   isSequence,
   isTimestamp,
@@ -196,13 +199,60 @@ function decodePayload(
         }
       };
 
-    case 'collab.searchRevisions': {
-      const query = { ...payload, expectedStateRevision: envelope.expectedStateRevision };
-      if ('expectedStateRevision' in payload || !isRevisionSearchQuery(query)) {
-        return invalid(requestId, viewId, 'Invalid revision search.');
+    case 'collab.searchRevisions':
+    case 'collab.getRevisionDiff':
+    case 'collab.getRevisionGraph':
+    case 'collab.getRevisionImpact':
+    case 'collab.getRevisionLabels':
+    case 'collab.saveRevisionLabels': {
+      const { expectedStateRevision } = envelope;
+      if (expectedStateRevision === undefined || 'expectedStateRevision' in payload || 'requestId' in payload) {
+        return invalid(requestId, viewId, 'Invalid memory request.');
       }
-      const { expectedStateRevision, ...target } = query;
-      return { ok: true, request: { ...envelope, type, expectedStateRevision, payload: target } };
+      const target = { ...payload, expectedStateRevision };
+      const base = { ...envelope, expectedStateRevision };
+      if (type === 'collab.searchRevisions' && isRevisionSearchQuery(target)) {
+        const { expectedStateRevision: _, ...fields } = target;
+        return { ok: true, request: { ...base, type, payload: fields } };
+      }
+      if (type === 'collab.getRevisionDiff' && isRevisionDiffQuery(target)) {
+        const { expectedStateRevision: _, ...fields } = target;
+        return { ok: true, request: { ...base, type, payload: fields } };
+      }
+      if (type === 'collab.getRevisionGraph' && isRevisionGraphQuery(target)) {
+        const { expectedStateRevision: _, ...fields } = target;
+        return { ok: true, request: { ...base, type, payload: fields } };
+      }
+      if (type === 'collab.getRevisionImpact' && isRevisionImpactQuery(target)) {
+        const { expectedStateRevision: _, ...fields } = target;
+        return { ok: true, request: { ...base, type, payload: fields } };
+      }
+      if (type === 'collab.getRevisionLabels' && isRevisionLabelsQuery(target)) {
+        const { expectedStateRevision: _, ...fields } = target;
+        return { ok: true, request: { ...base, type, payload: fields } };
+      }
+      const input = { ...target, requestId };
+      if (type === 'collab.saveRevisionLabels' && isSaveRevisionLabelsInput(input)) {
+        const { requestId: _, expectedStateRevision: __, ...fields } = input;
+        return { ok: true, request: { ...base, type, payload: fields } };
+      }
+      return invalid(requestId, viewId, 'Invalid memory request.');
+    }
+
+    case 'collab.previewMemoryTransfer':
+    case 'collab.confirmMemoryTransfer': {
+      const { groupId, direction, previewId } = payload;
+      const { expectedStateRevision } = envelope;
+      if (expectedStateRevision === undefined || !isOpaqueId(groupId) ||
+          (direction !== 'import' && direction !== 'export')) return invalid(requestId, viewId, 'Invalid memory transfer.');
+      if (type === 'collab.previewMemoryTransfer' && hasOnlyKeys(payload, ['groupId', 'direction'])) {
+        return { ok: true, request: { ...envelope, type, expectedStateRevision, payload: { groupId, direction } } };
+      }
+      if (type === 'collab.confirmMemoryTransfer' && isOpaqueId(previewId) &&
+          hasOnlyKeys(payload, ['groupId', 'direction', 'previewId'])) {
+        return { ok: true, request: { ...envelope, type, expectedStateRevision, payload: { groupId, direction, previewId } } };
+      }
+      return invalid(requestId, viewId, 'Invalid memory transfer.');
     }
 
     case 'collab.getPendingPage': {

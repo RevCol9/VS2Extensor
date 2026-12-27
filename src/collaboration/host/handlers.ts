@@ -16,6 +16,7 @@ import { resourceId, type ClipboardRequests } from './requests';
 import type { RestorePreviewStore } from './restore-previews';
 import type {
   CollabRequest,
+  CollabResponseData,
   CollabResponseMessage,
   CollabSnapshotData,
   WorkspaceRootOption
@@ -85,9 +86,26 @@ export async function buildSnapshot(
   return successResponse(requestId, viewId, result.stateRevision, data);
 }
 
+// A clear in another window can overtake a Worker snapshot in transit.
+async function checkedMemoryPage<T>(
+  request: CollabRequest, connection: ProjectConnection, result: WorkerQueryResult<T>,
+  wrap: (data: T) => CollabResponseData
+): Promise<CollabResponseMessage> {
+  if (!result.ok) return mapFailure(request, result);
+  const latest = await connection.query('getStateRevision');
+  if (!latest.ok) return mapFailure(request, latest);
+  if (result.stateRevision !== request.expectedStateRevision || latest.stateRevision !== result.stateRevision) {
+    return failureResponse(request.requestId, request.viewId, latest.stateRevision, {
+      code: 'CONFLICT', message: '共享记忆已变化，请刷新后重新查看。'
+    });
+  }
+  return successResponse(request.requestId, request.viewId, result.stateRevision, wrap(result.data));
+}
+
 export async function dispatchCollabCommand(
   request: Exclude<CollabRequest, { type: 'collab.selectRoot' | 'collab.openPull' | 'collab.stopPull' |
-    'collab.pairSession' | 'collab.unpairSession' | 'collab.compactCodex' }>,
+    'collab.pairSession' | 'collab.unpairSession' | 'collab.compactCodex' |
+    'collab.previewMemoryTransfer' | 'collab.confirmMemoryTransfer' }>,
   runtime: CommandRuntime
 ): Promise<CollabResponseMessage> {
   const { active, roots, previews, restorePreviews } = runtime;
@@ -125,20 +143,34 @@ export async function dispatchCollabCommand(
       });
     }
 
-    case 'collab.searchRevisions': {
-      const result = await connection.query('searchRevisions', {
+    case 'collab.searchRevisions':
+      return checkedMemoryPage(request, connection, await connection.query('searchRevisions', {
         ...request.payload, expectedStateRevision: request.expectedStateRevision
-      });
+      }), search => ({ search }));
+    case 'collab.getRevisionDiff':
+      return checkedMemoryPage(request, connection, await connection.query('getRevisionDiff', {
+        ...request.payload, expectedStateRevision: request.expectedStateRevision
+      }), diff => ({ diff }));
+    case 'collab.getRevisionGraph':
+      return checkedMemoryPage(request, connection, await connection.query('getRevisionGraph', {
+        ...request.payload, expectedStateRevision: request.expectedStateRevision
+      }), graph => ({ graph }));
+    case 'collab.getRevisionImpact':
+      return checkedMemoryPage(request, connection, await connection.query('getRevisionImpact', {
+        ...request.payload, expectedStateRevision: request.expectedStateRevision
+      }), impact => ({ impact }));
+    case 'collab.getRevisionLabels':
+      return checkedMemoryPage(request, connection, await connection.query('getRevisionLabels', {
+        ...request.payload, expectedStateRevision: request.expectedStateRevision
+      }), labels => ({ labels }));
+
+    case 'collab.saveRevisionLabels': {
+      const result = await connection.mutate('saveRevisionLabels', {
+        ...request.payload, expectedStateRevision: request.expectedStateRevision
+      }, request.requestId);
       if (!result.ok) return mapFailure(request, result);
-      // A clear in another window can overtake a search snapshot in transit.
-      const latest = await connection.query('getStateRevision');
-      if (!latest.ok) return mapFailure(request, latest);
-      if (result.stateRevision !== request.expectedStateRevision || latest.stateRevision !== result.stateRevision) {
-        return failureResponse(request.requestId, request.viewId, latest.stateRevision, {
-          code: 'CONFLICT', message: '共享记忆已变化，请重新搜索。'
-        });
-      }
-      return successResponse(request.requestId, request.viewId, result.stateRevision, { search: result.data });
+      const { groupId, seq } = request.payload;
+      return successResponse(request.requestId, request.viewId, result.stateRevision, { groupId, seq });
     }
 
     case 'collab.getPendingPage': {

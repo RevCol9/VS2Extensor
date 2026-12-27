@@ -68,6 +68,16 @@ class UsageViewProvider implements vscode.Disposable {
     this.collab = new CollaborationHostController({
       diagnostics,
       workerClient: collabWorker,
+      pickMemoryFile: async direction => {
+        const filters = { 'Extensor JSON': ['json'] };
+        const uri = direction === 'import'
+          ? (await vscode.window.showOpenDialog({
+            title: '预览导入共享记忆', canSelectMany: false, canSelectFolders: false, filters
+          }))?.[0]
+          : await vscode.window.showSaveDialog({ title: '导出共享记忆到新文件', filters });
+        if (uri && uri.scheme !== 'file') throw new Error('A local file is required.');
+        return uri?.fsPath;
+      },
       approvePairing: pairingDialog(vscode.Uri.joinPath(context.extensionUri, 'dist', 'pairing-worker.cjs').fsPath),
       codexAvailable, claudeAvailable, compactAvailable, compactCodex,
       openClaudePull: claudeLauncher(vscode.Uri.joinPath(context.extensionUri, 'dist', 'context-mcp.cjs').fsPath),

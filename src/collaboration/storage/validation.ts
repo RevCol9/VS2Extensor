@@ -62,31 +62,6 @@ export interface PendingCursor {
   membershipId: string;
 }
 
-export interface RevisionSearchQuery {
-  groupId: string;
-  expectedStateRevision: number;
-  query: string;
-  status: 'active' | 'all';
-  topic?: string;
-  after?: { rank: number; seq: number };
-  limit?: number;
-}
-
-const searchKeys = new Set(['groupId', 'expectedStateRevision', 'query', 'status', 'topic', 'after', 'limit']);
-
-export function isRevisionSearchQuery(value: unknown): value is RevisionSearchQuery {
-  if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      !Object.keys(value).every(key => searchKeys.has(key))) return false;
-  const { groupId, expectedStateRevision, query, status, topic, after, limit }: Partial<RevisionSearchQuery> = value;
-  if (!isOpaqueId(groupId) || !isTimestamp(expectedStateRevision) ||
-      typeof query !== 'string' || !isText(query.trim(), 128) || !query.trim() || /[\x00-\x1f\x7f]/.test(query) || query.trim().split(/\s+/u).length > 8 ||
-      (status !== 'active' && status !== 'all') || (topic !== undefined && !isTopic(topic)) ||
-      (limit !== undefined && !isPageSize(limit))) return false;
-  return after === undefined || (after !== null && typeof after === 'object' && !Array.isArray(after) &&
-    Object.keys(after).length === 2 && Object.hasOwn(after, 'rank') && Object.hasOwn(after, 'seq') &&
-    isTimestamp(after.rank) && after.rank <= 4 && isSequence(after.seq));
-}
-
 export interface PendingQuery {
   groupId: string;
   expectedStateRevision: number;

@@ -1,7 +1,35 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { integer, invalidInput, revisionFields, storeFailure, text, type StoreContext } from './store-helpers';
 import type { RevisionSummary, StorageResult } from './types';
-import { isRevisionSearchQuery, type RevisionSearchQuery } from './validation';
+import { isRevisionLabelFilter, revisionLabelPredicate, type RevisionLabelFilter } from './store-labels';
+import { isOpaqueId, isPageSize, isSequence, isText, isTimestamp, isTopic } from './validation';
+
+export interface RevisionSearchQuery {
+  groupId: string;
+  expectedStateRevision: number;
+  query: string;
+  status: 'active' | 'all';
+  topic?: string;
+  labels?: RevisionLabelFilter;
+  after?: { rank: number; seq: number };
+  limit?: number;
+}
+
+const searchKeys = new Set(['groupId', 'expectedStateRevision', 'query', 'status', 'topic', 'labels', 'after', 'limit']);
+
+export function isRevisionSearchQuery(value: unknown): value is RevisionSearchQuery {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      !Object.keys(value).every(key => searchKeys.has(key))) return false;
+  const { groupId, expectedStateRevision, query, status, topic, labels, after, limit }: Partial<RevisionSearchQuery> = value;
+  if (!isOpaqueId(groupId) || !isTimestamp(expectedStateRevision) ||
+      typeof query !== 'string' || !isText(query.trim(), 128) || (!query.trim() && !labels) ||
+      (labels !== undefined && !isRevisionLabelFilter(labels)) || /[\x00-\x1f\x7f]/.test(query) || query.trim().split(/\s+/u).length > 8 ||
+      (status !== 'active' && status !== 'all') || (topic !== undefined && !isTopic(topic)) ||
+      (limit !== undefined && !isPageSize(limit))) return false;
+  return after === undefined || (after !== null && typeof after === 'object' && !Array.isArray(after) &&
+    Object.keys(after).length === 2 && Object.hasOwn(after, 'rank') && Object.hasOwn(after, 'seq') &&
+    isTimestamp(after.rank) && after.rank <= 4 && isSequence(after.seq));
+}
 
 export interface RevisionSearchPage {
   items: Array<Omit<RevisionSummary, 'requiresSeqs'> & { snippet?: string }>;
@@ -67,13 +95,18 @@ export function searchRevisions(ctx: StoreContext, input: RevisionSearchQuery): 
     if (revision !== input.expectedStateRevision) throw storeFailure('CONFLICT', 'Project state changed.');
     const { groupId, status, topic, after, limit = 20 } = input;
     if (!ctx.exists('groups', groupId)) throw storeFailure('NOT_FOUND', 'Group not found.');
-    const terms = [...new Set(input.query.trim().split(/\s+/u))];
+    const terms = [...new Set(input.query.trim().split(/\s+/u).filter(Boolean))];
     const params: Record<string, string | number> = { groupId };
     let scope = visible;
     if (status === 'active') scope += " AND r.status = 'active'";
     if (topic) {
       scope += ' AND r.topic = $topic';
       params.topic = topic;
+    }
+    if (input.labels) {
+      const { sql, params: labels } = revisionLabelPredicate(input.labels);
+      scope += ' AND (' + sql + ')';
+      Object.assign(params, labels);
     }
     const db = ctx.database;
     // A trigram cannot find two-character Chinese words. Always verify every term against
@@ -98,7 +131,7 @@ export function searchRevisions(ctx: StoreContext, input: RevisionSearchQuery): 
         SELECT r.seq, ${rank} AS score
         FROM ${fts ? 'memory_search.terms CROSS JOIN' : ''} revisions r
         WHERE ${fts ? 'terms MATCH $match AND r.seq = terms.rowid AND' : ''} ${scope}
-          AND ${filters.join(' AND ')}
+          AND ${filters.join(' AND ') || '1'}
       ), page AS (
         SELECT * FROM hits
         ${after ? 'WHERE score > $rank OR (score = $rank AND seq < $seq)' : ''}

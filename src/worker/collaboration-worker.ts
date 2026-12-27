@@ -2,7 +2,12 @@ import { parentPort } from 'node:worker_threads';
 import { isPullCommand } from '../collaboration/storage/store-pull';
 import { isRestoreCommand } from '../collaboration/storage/store-native-restore';
 import type { CommandTime } from '../collaboration/storage/command';
-import { isNameCursor, isPendingQuery, isReceiptCursor, isRevisionSearchQuery } from '../collaboration/storage/validation';
+import { isRevisionDiffQuery } from '../collaboration/storage/store-diff';
+import { isRevisionGraphQuery, isRevisionImpactQuery } from '../collaboration/storage/store-graph';
+import { isRevisionLabelsQuery, isSaveRevisionLabelsInput } from '../collaboration/storage/store-labels';
+import { isMemoryTransferQuery, isImportMemoryInput } from '../collaboration/storage/store-transfer';
+import { isNameCursor, isPendingQuery, isReceiptCursor } from '../collaboration/storage/validation';
+import { isRevisionSearchQuery } from '../collaboration/storage/store-search';
 import { isNativeSource, type BindSessionInput, type RevokeBindingInput } from '../collaboration/storage/store-bindings';
 import type { ApproveContextInput, RevokeApprovalInput } from '../collaboration/storage/store-approvals';
 import {
@@ -106,9 +111,10 @@ async function handleRequest(
   if (!store) {
     return responseFor(request, unavailable('Collaboration store is not open.'));
   }
-  if (request.type === 'query' && request.operation === 'searchRevisions' &&
-      Object.keys(request).some(key => !['type', 'operation', 'payload', 'callId', 'generation'].includes(key))) {
-    return responseFor(request, invalid('Invalid search envelope.'));
+  if ((request.type === 'query' || request.type === 'mutate') && memoryOperations.has(request.operation) &&
+      Object.keys(request).some(key => !['type', 'operation', 'payload', 'callId', 'generation'].includes(key) &&
+        !(key === 'requestId' && request.type === 'mutate'))) {
+    return responseFor(request, invalid('Invalid memory request envelope.'));
   }
   if (!isRecord(request.payload) || 'requestId' in request.payload ||
     'projectId' in request.payload || 'generation' in request.payload || 'callId' in request.payload) {
@@ -181,6 +187,21 @@ function handleQuery(
     case 'searchRevisions':
       if (!isRevisionSearchQuery(payload)) break;
       return current.searchRevisions(payload);
+    case 'getRevisionDiff':
+      if (!isRevisionDiffQuery(payload)) break;
+      return current.getRevisionDiff(payload);
+    case 'getRevisionGraph':
+      if (!isRevisionGraphQuery(payload)) break;
+      return current.getRevisionGraph(payload);
+    case 'getRevisionImpact':
+      if (!isRevisionImpactQuery(payload)) break;
+      return current.getRevisionImpact(payload);
+    case 'getRevisionLabels':
+      if (!isRevisionLabelsQuery(payload)) break;
+      return current.getRevisionLabels(payload);
+    case 'previewMemoryTransfer':
+      if (!isMemoryTransferQuery(payload)) break;
+      return current.previewMemoryTransfer(payload);
     case 'getPendingPage':
       if (!isPendingQuery(payload)) break;
       return current.getPendingPage(payload);
@@ -248,6 +269,12 @@ function handleMutation(
   payload: Record<string, unknown>
 ): StorageResult<unknown> {
   switch (operation) {
+    case 'saveRevisionLabels':
+      if (!isSaveRevisionLabelsInput(payload)) break;
+      return current.saveRevisionLabels(payload);
+    case 'importMemory':
+      if (!isImportMemoryInput(payload)) break;
+      return current.importMemory(payload);
     case 'pull': {
       const { requestId, ...command } = payload;
       if (typeof requestId !== 'string' || !isPullCommand(command)) break;
@@ -386,13 +413,18 @@ function handleMutation(
   return invalid('Invalid mutation payload.');
 }
 
+const memoryOperations = new Set([
+  'searchRevisions', 'getRevisionDiff', 'getRevisionGraph', 'getRevisionImpact',
+  'getRevisionLabels', 'saveRevisionLabels', 'previewMemoryTransfer', 'importMemory'
+]);
+
 function responseFor(
   request: CollaborationWorkerRequest,
   result: StorageResult<unknown>
 ): CollaborationWorkerResponse {
   // SQLite errors and thrown exceptions may quote user input.
-  if (!result.ok && request.type === 'query' && request.operation === 'searchRevisions') {
-    result = { ok: false, code: result.code, message: 'Revision search failed.' };
+  if (!result.ok && (request.type === 'query' || request.type === 'mutate') && memoryOperations.has(request.operation)) {
+    result = { ok: false, code: result.code, message: 'Memory operation failed.' };
   }
   return { type: 'response', callId: request.callId, generation: request.generation, result };
 }

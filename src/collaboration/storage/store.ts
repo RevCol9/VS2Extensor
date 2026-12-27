@@ -25,7 +25,11 @@ import { isRestoreCommand, runNativeRestore, type RestoreCommand } from './store
 import * as members from './store-members';
 import { getPendingPage, type PendingPage } from './store-pending';
 import * as revisions from './store-revisions';
-import { searchRevisions, type RevisionSearchPage } from './store-search';
+import { getRevisionDiff, type RevisionDiffQuery } from './store-diff';
+import { getRevisionGraph, type RevisionGraphQuery, getRevisionImpact, type RevisionImpactQuery } from './store-graph';
+import { getRevisionLabels, type RevisionLabelsQuery, saveRevisionLabels, type SaveRevisionLabelsInput } from './store-labels';
+import { previewMemoryTransfer, type MemoryTransferQuery, importMemory, type ImportMemoryInput } from './store-transfer';
+import { searchRevisions, type RevisionSearchPage, type RevisionSearchQuery } from './store-search';
 import * as timeline from './store-timeline';
 import type {
   DeliverableBatch,
@@ -47,7 +51,7 @@ import type {
   StorageErrorCode,
   StorageResult
 } from './types';
-import { isOpaqueId, isTimestamp, type NameCursor, type PendingQuery, type ReceiptCursor, type RevisionSearchQuery } from './validation';
+import { isOpaqueId, isTimestamp, type NameCursor, type PendingQuery, type ReceiptCursor } from './validation';
 
 export type {
   CreateGroupInput,
@@ -343,6 +347,34 @@ export class CollaborationStore {
     limit = 30
   ): StorageResult<RevisionSummary[]> {
     return revisions.listRevisions(this.ctx, groupId, beforeSeq, limit);
+  }
+
+  getRevisionDiff(input: RevisionDiffQuery) {
+    return getRevisionDiff(this.ctx, input);
+  }
+
+  getRevisionGraph(input: RevisionGraphQuery) {
+    return getRevisionGraph(this.ctx, input);
+  }
+
+  getRevisionImpact(input: RevisionImpactQuery) {
+    return getRevisionImpact(this.ctx, input);
+  }
+
+  getRevisionLabels(input: RevisionLabelsQuery) {
+    return getRevisionLabels(this.ctx, input);
+  }
+
+  previewMemoryTransfer(input: MemoryTransferQuery) {
+    return previewMemoryTransfer(this.ctx, input);
+  }
+
+  saveRevisionLabels(input: SaveRevisionLabelsInput) {
+    return saveRevisionLabels(this.ctx, input);
+  }
+
+  importMemory(input: ImportMemoryInput) {
+    return importMemory(this.ctx, input);
   }
 
   searchRevisions(query: RevisionSearchQuery): StorageResult<RevisionSearchPage> {
