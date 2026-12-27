@@ -47,8 +47,9 @@ test('F05 schema v8 migration is atomic and does not infer dependencies from his
   assert.ok(runMigrations(db, PROJECT_ID, { migrations: old }).ok);
   db.exec(`
     INSERT INTO groups VALUES ('g', 'Group');
-    INSERT INTO revisions VALUES ('g',1,'one',NULL,NULL,'api','first','old',0,'replaced',1),
-      ('g',2,'one',1,NULL,'api','second','new',0,'active',2);
+    INSERT INTO revisions (group_id, seq, subject, base_seq, topic, title, body, critical, status, published_ms)
+    VALUES ('g',1,'one',NULL,'api','first','old',0,'replaced',1),
+      ('g',2,'one',1,'api','second','new',0,'active',2);
   `);
   const failed = runMigrations(db, PROJECT_ID, { migrations: [...old, {
     ...MIGRATIONS[7], up(database, id) { MIGRATIONS[7].up(database, id); throw Error('interrupted'); }

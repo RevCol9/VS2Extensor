@@ -247,9 +247,9 @@ export function withdrawRevision(
     () => {
       if (!isSequence(input.seq)) return invalidInput('Invalid revision sequence.');
       const update = ctx.database.prepare(`
-        UPDATE revisions SET status = 'withdrawn'
+        UPDATE revisions SET status = 'withdrawn', withdrawn_ms = ?
         WHERE group_id = ? AND seq = ? AND status IN ('active', 'review')
-      `).run(input.groupId, input.seq);
+      `).run(Date.now(), input.groupId, input.seq);
       if (Number(update.changes) !== 1) return notFound('Current revision not found.');
       revokeRevision(ctx, input.groupId, input.seq);
       return changed(resultRef([input.groupId, input.seq, 'withdrawn']));

@@ -536,8 +536,9 @@ test('M06-06 v5 migration preserves manual receipts and indeterminate sends, inc
     INSERT INTO sessions (id,agent,name,role) VALUES ('a','Codex','A','dev');
     INSERT INTO memberships VALUES ('g','ma','a',1,NULL);
     INSERT INTO subscriptions VALUES ('g','ma','api');
-    INSERT INTO revisions VALUES ('g',1,'one',NULL,NULL,'api','first','text',0,'active',1),
-      ('g',2,'two',NULL,NULL,'api','second','text',0,'active',2);
+    INSERT INTO revisions (group_id, seq, subject, topic, title, body, critical, status, published_ms)
+    VALUES ('g',1,'one','api','first','text',0,'active',1),
+      ('g',2,'two','api','second','text',0,'active',2);
     INSERT INTO receipts VALUES ('g','ma',1,42);
     INSERT INTO context_claims VALUES ('g','ma',2,'old','plan','owner','${'b'.repeat(64)}',NULL);
   `);

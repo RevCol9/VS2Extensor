@@ -43,6 +43,11 @@ const approvalIndexes = {
   approvals_binding: 'CREATE INDEX approvals_binding ON approvals(binding_id, expires_ms)'
 };
 
+const timelineIndexes = {
+  revisions_by_subject: 'CREATE INDEX revisions_by_subject ON revisions(group_id, subject, seq DESC)',
+  receipts_by_revision: 'CREATE INDEX receipts_by_revision ON receipts(group_id, seq, received_ms DESC, member_id DESC)'
+};
+
 const claimsIndex = 'CREATE INDEX claims_plan ON context_claims(plan_id)';
 const dependenciesIndex = 'CREATE INDEX dependencies_by_required ON revision_dependencies(group_id, required_seq)';
 const bindingColumns = 'session_id, id, environment_id, adapter_id, installation_id, native_session_id, native_agent_id';
@@ -323,6 +328,20 @@ export const MIGRATIONS = Object.freeze<Migration[]>([
         ) STRICT;
       `);
       database.exec(dependenciesIndex);
+    }
+  },
+  {
+    version: 9,
+    schema: {
+      tables: {
+        revisions: 'group_id, seq, subject, base_seq, author_member, topic, title, body, critical, status, published_ms, withdrawn_ms'
+      },
+      indexes: timelineIndexes
+    },
+    up(database) {
+      // Historical withdrawals have no recorded time.
+      database.exec('ALTER TABLE revisions ADD COLUMN withdrawn_ms INTEGER');
+      for (const sql of Object.values(timelineIndexes)) database.exec(sql);
     }
   }
 ]);
