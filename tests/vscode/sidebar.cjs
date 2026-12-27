@@ -225,6 +225,9 @@ exports.exercise = async (puppeteer, root, child) => {
     await wait('export blocked for replaced prerequisite', () => frame.evaluate(() =>
       document.querySelector('#collab-main [role="alert"]')?.innerText.includes('前置')));
     assert.equal(await frame.$('#btn-confirm-memory-transfer'), null);
+    await visit('#btn-cancel-memory-transfer');
+    await frame.waitForSelector('#btn-preview-memory-export', { visible: true });
+    assert.equal(await frame.$('#btn-confirm-memory-transfer'), null);
     await visit('#btn-page-back');
     await frame.waitForSelector(filter, { visible: true });
     console.log('M09 search, diff, impact, dependencies, favorites, export and budget passed');

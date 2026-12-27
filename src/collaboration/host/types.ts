@@ -209,6 +209,7 @@ export type TransferRequest =
 
 export type CollabRequest =
   | TransferRequest
+  | (CollabEnvelopeBase & { type: 'collab.cancelMemoryTransfer'; payload: { previewRequestId: string } })
   | VersionedRequest<'collab.searchRevisions', QueryPayloads['searchRevisions']>
   | VersionedRequest<'collab.getRevisionDiff', QueryPayloads['getRevisionDiff']>
   | VersionedRequest<'collab.getRevisionGraph', QueryPayloads['getRevisionGraph']>

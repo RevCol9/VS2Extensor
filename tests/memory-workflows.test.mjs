@@ -28,12 +28,12 @@ async function project(t) {
     await rm(root, { recursive: true, force: true, maxRetries: 4 });
   });
   host.bindView('view');
-  /** @param {string} type @param {object} payload @param {number} [version] */
-  async function send(type, payload, version = revision) {
+  /** @param {string} type @param {object} payload @param {number} [version] @param {string} [requestId] */
+  async function send(type, payload, version = revision, requestId = 'req-' + (++id)) {
     const res = await host.handleRawMessage({ protocol: 1, type: 'collab.' + type, viewId: 'view',
-      requestId: 'req-' + (++id), expectedStateRevision: version, payload });
+      requestId, expectedStateRevision: version, payload });
     assert.ok(res);
-    if (res.ok) revision = res.stateRevision;
+    if (res.ok && type !== 'cancelMemoryTransfer') revision = res.stateRevision;
     return res;
   }
   /** @param {string} type @param {object} payload */
@@ -145,4 +145,45 @@ test('M09 rejects forged, cancelled, expired and stale file operations without o
   const stale = await send('confirmMemoryTransfer', await approve());
   assert.ok(!stale.ok);
   await assert.rejects(readFile(next), { code: 'ENOENT' });
+});
+
+test('M09 Host revokes only the specified export or import preview', async t => {
+  const { send, run, groupId, group, file } = await project(t);
+  const out = { groupId, direction: 'export' };
+  const first = await send('previewMemoryTransfer', out);
+  assert.ok(first.ok && first.data && 'transfer' in first.data && first.data.transfer.previewId);
+  const cancel = { previewRequestId: first.requestId };
+  for (const payload of [{}, { ...cancel, groupId }, { previewRequestId: '' }]) {
+    const bad = await send('cancelMemoryTransfer', payload);
+    assert.ok(!bad.ok && bad.error.code === 'INVALID_INPUT');
+  }
+  assert.ok((await send('cancelMemoryTransfer', cancel)).ok);
+  const replay = await send('confirmMemoryTransfer', { ...out, previewId: first.data.transfer.previewId });
+  assert.ok(!replay.ok && replay.error.code === 'PREVIEW_STALE');
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+
+  const next = await run('previewMemoryTransfer', out);
+  assert.ok('transfer' in next && next.transfer.previewId);
+  assert.ok((await send('cancelMemoryTransfer', cancel)).ok);
+  assert.deepEqual(await run('confirmMemoryTransfer', { ...out, previewId: next.transfer.previewId }), { transferred: 2 });
+
+  const into = { groupId: await group('destination'), direction: 'import' };
+  const preview = await send('previewMemoryTransfer', into);
+  assert.ok(preview.ok && preview.data && 'transfer' in preview.data && preview.data.transfer.previewId);
+  assert.ok((await send('cancelMemoryTransfer', { previewRequestId: preview.requestId })).ok);
+  const retry = await send('confirmMemoryTransfer', { ...into, previewId: preview.data.transfer.previewId });
+  assert.ok(!retry.ok && retry.error.code === 'PREVIEW_STALE');
+  assert.deepEqual(await run('listRevisions', { groupId: into.groupId }), { revisions: [] });
+});
+
+test('M09 Host handles cancellation before resolving the project without opening the picker', async t => {
+  const { send, groupId, picker } = await project(t);
+  let picks = 0;
+  picker.pick = async () => { picks++; return undefined; };
+  const pending = send('previewMemoryTransfer', { groupId, direction: 'import' }, undefined, 'pending-preview');
+  const stop = await send('cancelMemoryTransfer', { previewRequestId: 'pending-preview' });
+  const preview = await pending;
+  assert.ok(stop.ok && preview.ok && preview.requestId === 'pending-preview');
+  assert.deepEqual(preview.data, { cancelled: true });
+  assert.equal(picks, 0);
 });
