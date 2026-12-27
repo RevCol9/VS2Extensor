@@ -230,7 +230,7 @@ export function resolveUsageDataDirs(appDataDir, options = {}) {
 }
 
 const DB_FILE_NAME_RE = /^[\w-]+\.db$/;
-const DB_CACHE_VERSION = 5;
+const DB_CACHE_VERSION = 6;
 const DB_CACHE_FLUSH_INTERVAL_MS = 300000;
 const ARCHIVE_MEM_TTL_MS = 300000;
 const ARCHIVE_FLUSH_INTERVAL_MS = 300000;
@@ -609,12 +609,17 @@ function appendEvents(target, items) {
   for (const item of items) target.push(item);
 }
 
+function sameProject(a, b) {
+  return a.projectPath === b.projectPath && a.projectName === b.projectName;
+}
+
 function sameCachedEvents(prev, next) {
   if (!Array.isArray(prev) || !Array.isArray(next) || prev.length !== next.length) return false;
   for (let i = 0; i < next.length; i++) {
     const a = prev[i], b = next[i];
     if (
       a?.id !== b?.id ||
+      !sameProject(a, b) ||
       a?.timestampMs !== b?.timestampMs ||
       a?.model !== b?.model ||
       a?.role !== b?.role ||
@@ -881,6 +886,7 @@ export function usageDashboard(appDataDir, options = {}) {
     const files = entries.filter(name => DB_FILE_NAME_RE.test(name));
     const cacheableFiles = [];
     let dirChanged = false, dirStampChanged = false, dirParsedCount = 0;
+    let projectChanged = false;
     const dirActiveFiles = new Set();
     for (const file of files) {
       const databasePath = join(convDir, file);
@@ -936,6 +942,11 @@ export function usageDashboard(appDataDir, options = {}) {
             continue;
           }
           effectiveStamp = 'snapshotStamp' in db ? db.snapshotStamp : stamp;
+          // All requests in a database share one workspace. Persist a move
+          // immediately, even inside the normal write batching interval.
+          if (cached?.events.length && events.length && !sameProject(cached.events[0], events[0])) {
+            projectChanged = true;
+          }
           const unchangedEvents = !force && sameCachedEvents(cached?.events, events);
           if (unchangedEvents) events = cached.events;
           if (effectiveStamp !== null) {
@@ -999,7 +1010,7 @@ export function usageDashboard(appDataDir, options = {}) {
       dirArchived = memArchive.events;
     } else {
       dirArchived = mergeUsageArchive(dataDir, source, parsedIds, liveEvents, nowMs, {
-        force,
+        force: force || projectChanged,
         dirDeleted,
         removedEvents,
         archivePath,
@@ -1018,7 +1029,7 @@ export function usageDashboard(appDataDir, options = {}) {
     // its archive intact and still support standalone archives without an index.
     const emptySource = trackSource && !files.length && (dirDeleted || dbCacheExists);
     if (!emptySource) appendEvents(archivedEvents, normalizedDirArchived);
-    const mustSyncDbCache = force || files.length === 0 || !dbCacheExists || staleDiskCacheDirs.has(dataDir);
+    const mustSyncDbCache = force || projectChanged || files.length === 0 || !dbCacheExists || staleDiskCacheDirs.has(dataDir);
     const flushDue = dirParsedCount >= 10 || nowMs - (diskFlushAt.get(dataDir) || 0) >= DB_CACHE_FLUSH_INTERVAL_MS;
     if (allowWrite && diskDirtyDirs.has(dataDir) && (files.length > 0 || dbCacheExists) && (mustSyncDbCache || flushDue)) {
       if (mustSyncDbCache) {
