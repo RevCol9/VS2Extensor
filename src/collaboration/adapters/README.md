@@ -1,8 +1,8 @@
 # Agent 会话识别与接入可行性
 
-2026-12-27 更新 · M06-01 至 M08-05 的验证记录与 M08 接入计划
+2026-12-27 更新 · M06-01 至 M08-06 的验证记录与 M08 接入计划
 
-**当前支持本机 Codex 根会话档案映射、受控拉取与[显式压缩](#codex-原生压缩验收)。** 仅对用户从 Extensor 明确启动的 Windows x64 Codex 终端开放拉取。其他入口仍使用手工交接，拉取后可由同一连接逐项回执。
+**支持本机 Codex 与 [Claude Code](#claude-code-按需拉取) 根会话的档案绑定、授权拉取与逐条回执。** 拉取限从 Extensor 明确启动的受支持 Windows x64 终端。只有指定的 Codex 构建可[显式压缩](#codex-原生压缩验收)。其他入口保留手工流程。
 
 ## M08 接入计划
 
@@ -15,12 +15,14 @@
 | M08-03（已完成） | 按业务键追踪发布、替代、撤回和逐版回执，按当前成员与订阅过滤 | 只有已落库的逐项回执算接收。历史撤回时间缺失时不推断 |
 | M08-04（已完成） | 在待办区集中展示待批准、待核实和前置失效的事项，按项目与目标筛选 | 发送结果未知时提示人工核实，不补写回执 |
 | M08-05（已完成） | 对真实压缩事件验证来源、关联键、重复、取消、失败及换绑，检查恢复提醒与历史残留 | 继续使用手动恢复，不从普通拉取请求推断压缩 |
-| M08-06 | 在 Claude Code 中验证两个会话和子代理。把 Hook 身份与实际读取、回执的调用方逐一对应 | 无法建立对应关系时不开放读取 |
+| M08-06（已完成） | 同一项目下验证两个 Claude Code 根会话和同根的两个子代理。核对 Hook、实际工具调用、读取、回执和撤权 | 不明版本、缺失或冲突的身份、子代理调用均不交付 |
 | M08-07 | 分开记录 Antigravity 桌面端、agy CLI 和 IDE 入口的版本、会话标识、调用方与撤权结果 | 只公布实测入口支持的动作，其他入口继续手工交接 |
 
 每次实测记录工具版本、平台、入口、合成样本、成功动作、拒绝场景和未覆盖项。记录中去除本机路径、真实会话标识和正文。
 
 ## 本机档案配对
+
+以下发现流程适用于 Codex。Claude Code 采用[手选文件及独立核验](#claude-code-按需拉取)。
 
 1. 打开已保存的 Codex 档案。侧栏只发送档案 ID、快照版本和请求 ID。Host 检查本机、信任状态、已选根、档案工具和命令记录。一次只接受一个确认，90 秒过期。远程、未知工具、未明确标识的子代理均保留手工路径。
 2. 点「查找并绑定」或「查找并更换」后，[发现进程](codex-discovery.ts)按日期目录从新到旧查找 `CODEX_HOME/sessions/YYYY/MM/DD/rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl`。默认根为 `~/.codex`，忽略统计页自定义路径。遍历上限为 128 个目录、4096 个目录项和 2 秒。按修改时间优先核对最多 256 个文件，发现过程总预算 4 秒，最多返回 20 个候选。遇到限制会提示列表可能不完整。跳过搜索范围内重复的线程 ID。支持手选文件或取消。
@@ -90,6 +92,33 @@ M06-04 落地本地许可和目标读取检查。M06-05 复用这些检查，接
 **输入与成本**　将读取 `get_context` 与写回执 `acknowledge` 分开，两者共用一个连接。紧凑序列化的 `tools/list` 结果为 635 字节（不含 RPC 信封），实际模型计费取决于客户端和分词器。读取的唯一可选参数 `tokens` 为 1536–4096 整数，默认 4096，正文另限 12 KiB。单连接一次处理一个拉取，请求帧上限 16 KiB，超长帧丢弃至换行，单次拉取期限 8 秒。
 
 **领取流程**　[存储处理器](../storage/store-pull.ts)从绑定推导目标，先排除无权、已收、已被领取和可能已发的记录，将互相依赖的已授权修订按完整组装入同一页，再补充独立项。每页最多 100 条。仅剩超限组时，工具提示提高预算或手工交接，既不领取也不产生回执。复用 M05 按完整修订适配预算，不发送私有角色、笔记或任务。领取事务只返回计划 ID。租约 10 秒，过期且尚未开始发送的条目可以再次领取。发送事务重新核对连接、绑定、成员、授权、条目及计划摘要，提交 `sending` 后才允许正文离开 Worker。此后即使丢失响应也不自动重发，避免两个窗口重复交付。
+
+## Claude Code 按需拉取
+
+**M08-06 实测范围**　2026-12-27，Windows x64，VS Code 1.151.1，扩展宿主 Node 24.22.3，Git Bash，官方 `@anthropic-ai/claude-code-win32-x64@2.1.358`。只开放由本扩展新建、恢复已绑定根会话的本地终端。现有聊天窗口、子代理、远程工作区和 Claude 原生压缩均不在支持范围内。
+
+### 从档案到工具请求
+
+1. **选文件**　用户在原生文件选择器指定 `CLAUDE_CONFIG_DIR/projects/<项目目录>/<uuid>.jsonl`，未配置时使用 `~/.claude`。[文件核验](claude-file.ts)检查目录边界、文件身份、所有者、链接和当前工作区。只读开头最多 128 KiB、16 行。允许先出现路由和队列记录。首条会话记录必须同时给出与文件一致的 `sessionId`、当前项目的 `cwd` 及 `isSidechain: false`。遇到子代理字段或身份冲突即拒绝。确认前仅检查文件名，用户确认后读取文件并在读取前后复核文件身份。绑定与统计目录、读取许可各自独立。
+2. **确认启动**　[启动器](../host/claude-terminal.ts)只查用户级 `extensor.claudeExecutable` 或 `~/.local/bin/claude.exe`。显示入口时检查路径和大小，用户确认后才流式核对文件 SHA-256（`3aa9da6362ba934b2fd096415918aab8281aa8c9d0fd03341477de9fbfaf5454`），并复查安装目录、绑定与项目。通过 [CLI 启动参数](https://code.claude.com/docs/en/cli-reference)传入 `--resume`、`--strict-mcp-config`、`--mcp-config` 及临时 `--settings`，本次仅加载内置服务和 Extensor MCP。不会代替用户确认工具权限。
+3. **核对连接**　[中继](../../worker/context-mcp.ts)报告本次启动的票据、父进程 PID 和 `CLAUDE_CODE_SESSION_ID`。[本机通道](context-mcp.ts)核对终端 PID、绑定的根会话及 MCP 初始化的 `claude-code` 客户端版本。与 Codex 共用连接生命周期、领取事务和逐项回执，双方身份字段不互用。
+4. **核对单次调用**　[PreToolUse](https://code.claude.com/docs/en/hooks) 只匹配 Extensor 的两个 [MCP 工具](https://code.claude.com/docs/en/mcp)。在受测版本上，根与子调用的 MCP 元数据都有 `claudecode/toolUseId` 和 `progressToken`。单看这两个键不能识别根会话。[核对逻辑](claude-proof.ts)要求动态服务来源、会话、项目、调用 ID、工具名和参数一致。子代理的 Hook 带有额外身份字段，不能取得读取或回执资格。Hook 向同一管道发送独立票据、调用 ID 和参数摘要，拒绝时不附摘要。不传原始 Hook 正文给侧栏，不改写工具输入。
+5. **单次使用**　每条连接同一时间只允许一个待核对调用。证明有效期 90 秒，最多记录 4096 个调用 ID。重复、缺失、过期、参数改变或重叠未能区分时拒绝。到达上限后重新启动。通过检查后仍须符合[接收授权](#接收授权)，连接、成员、许可及修订在交付前复核。换绑或断线不能靠重用旧计划补签。
+
+**信任边界**　只在信任项目、同用户进程、本机 CLI、Shell 与 Hook 时使用。环境变量和本机管道无法隔离有同用户权限的恶意进程。阻止子代理直接调用不限制根会话之后转述内容。工具输出可能进入模型与 Claude 的会话历史。确认耗时过长、Hook 被禁用或版本不符时，先核对权限与接收状态，必要时手工交接，不扩大授权。
+
+### 如何复验 Claude Code
+
+在仓库内使用独立的官方可执行文件和本机 Git Bash。两个脚本使用临时项目与配置目录、合成任务和本地回环模拟模型，不需要真实凭据。
+
+```powershell
+node scripts/test-claude-identity.mjs "<claude.exe>" "<Git bash.exe>"
+npm run test:claude -- "<Code.exe>" "<claude.exe>" "<Git bash.exe>"
+```
+
+- [身份探测](../../../scripts/test-claude-identity.mjs)按 A → B → A → A.1 → A.2 → A 执行。8 项检查均通过，覆盖两根会话、同根子代理区分、流事件、`SubagentStart`、`PreToolUse` 与工具调用 ID 对应。只保留键名和检查结果。
+- [双会话集成](../../../tests/vscode/claude-dual.ts)在隔离的 VS Code 用户设置中指定程序路径，使用真实 CLI 创建同名档案对应的两个会话，再从集成终端恢复。实测两根分别领取各自获准的内容、部分回执、跨会话代签拒绝、子代理读取及代签拒绝、撤权后读取和补签拒绝、新许可仍能读取、解绑后读取拒绝。
+- 集成测试由驱动代替原生选文件和确认操作，使用 CLI 的非交互模式。真实登录、在线模型、交互式工具授权提示未覆盖。接纳新构建前先核对来源，重做身份探测，在隔离分支更新构建校验和客户端版本后重跑双会话测试。不能只按版本字符串放行。
 
 ## 逐项回执与断线核实
 
@@ -194,7 +223,7 @@ npm run test:codex -- "<Code.exe>" "<codex.exe>" --compact
 | agy CLI 1.6.1，Google 扩展下载的后端，单独启动 ACP | Hook 自 CLI 1.5.22 起提供同类根 ID。[无界面输出](https://antigravity.google/docs/cli/headless/) 使用 `conversation_id`。它与 ACP 的 `sessionId` 及 Hook ID 的关系未知 | [ACP](https://antigravity.google/docs/cli/acp/) 初始化支持协议 1。无凭据时 `session/new` 返回 `-32000` 并要求认证。未创建双会话，MCP 读取与回执未知 | CLI 可恢复指定会话。未验证 Hook 历史、压缩事件及注入持久化。不会把 CLI 的结果套用到 [VS Code 扩展](https://antigravity.google/docs/ide/extensions/vscode/) 1.14.0 的现有窗口 |
 | Codex CLI 0.179.0-alpha.5.1，独立 [App Server](https://developers.openai.com/codex/app-server) 子进程 | 两个新根线程的 `thread.id` 分离，测试工具实收 `_meta.threadId` 与发起线程对应。[Hook](https://developers.openai.com/codex/hooks) 的子代理可复用父 `session_id`，需要事件级 `agent_id`。子代理未实测 | 支持由实验驱动在各自线程上调用本地 MCP 工具。已验证隔离线程主动拉取与逐项回执。模型自主拉取与已打开的 IDE 标签仍未验证 | 测试线程设置 `ephemeral=true`，响应中 `path=null`。未调用模型，未验证普通会话持久化。文档有 PreCompact 和 PostCompact，超长 Hook 输出可能写入临时文件 |
 | Codex CLI 0.180.0-alpha.5.1，[单次 App Server](#codex-原生压缩验收) | 本机已配对根线程，核对来源、文件、项目和父线程 | 压缩连接没有 MCP 拉取或自动恢复权限 | 已验证显式压缩、失败、中断、换绑和恢复提示。普通 [Hook](codex-hooks.md) 缺少单次压缩 ID。自动压缩不计数 |
-| Claude Code，本机未找到可执行文件，只有合成验证 | [Hook](https://code.claude.com/docs/en/hooks) 使用 `session_id` 与 `agent_id`。子代理事件缺 ID 时停止判定。合成日志的 `isSidechain`、`agentId` 只做反向核对 | [MCP](https://code.claude.com/docs/en/mcp) 有工具入口。未证实工具调用方与某个 Hook 处于同一会话，主动读取与回执未知 | [本地会话](https://code.claude.com/docs/en/how-claude-code-works) 通常以 JSONL 保存消息、工具调用及结果。PreCompact 可指导摘要，PostCompact 可收到摘要。未验证私有内容是否会残留 |
+| Claude Code 2.1.358，Windows x64 [指定构建](#claude-code-按需拉取) | 两个根会话与同根两个子代理可区分。单次 Hook 和 MCP 调用必须对应 | 隔离终端验证根会话拉取、部分回执、撤权及解绑。拒绝子代理和跨会话代签 | 使用非交互 CLI 和本地模拟模型。未测在线交互与原生压缩，保留手工恢复 |
 
 [标准 MCP 工具调用](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)可以由模型选择触发。注册工具不能保证下一轮一定调用。工具成功返回只证明通道完成调用，不能据此写入已接收、已理解或已完成。即使传入相同线程 ID，未经配对的连接也不得得到任何业务数据。
 
@@ -221,5 +250,5 @@ node --import tsx scripts/probe-agent.mjs agy "$env:USERPROFILE\.gemini\bin\agy.
 1. **Antigravity 双会话**。分别在 App 和 VS Code 侧栏开两个同名根会话。将会话 A、B 指向同一临时根，重复 A → B → A，再由 A 发起一个子任务。核对根 ID、当前 ID、工具入口与已选根。多根、空根、缺失根 ID 或仅有工作目录时停用。官方字段为小写开头的 `workspacePaths`，不要将进程工作目录当作项目归属。
 2. **压缩边界**。在同一会话内执行多步调用、下一轮和一次显式压缩。记录每轮首尾的 `invocationNum` 与 `initialNumSteps`，检查压缩前后、重开后的完整记录边界和重复观察次数。不得从调用序号归零或 Token 降低推断压缩完成。未证实的 `CHECKPOINT` 不推进代次。
 3. **历史留存**。Google 已弃用 `ephemeralMessage`，文档说明注入的 `systemMessage` 和 `userMessage` 会留在后续对话历史。不要用字段名推断不落盘。按独立版本测试无敏感标记能否在下一轮、重开、导出与隔离日志中找到。只记录是否命中，不保存正文。未验证时禁止向此入口发送私有笔记。
-4. **Claude 父子隔离**。用一个主会话和两个子代理对照 Hook 与各自的合成任务日志。要求两个子代理可区分，日志只可否决冲突，不可补齐缺失身份。单独核对工具调用与 Hook 的来源关联。
+4. **Claude 交互式终端**。在隔离项目中手选根会话，核对确认框、Git Bash 与交互式工具授权。分别测试允许、取消、授权等待超过 90 秒和禁用 Hook。交互授权或在线模型未验证前，不扩大[已验证范围](#claude-code-按需拉取)。
 5. **新入口配对验证**　对每个新入口确定连接与原生会话的对应关系，验证断开、换绑、撤权以及另一连接声明相同身份时的行为。只在明确授权后测试一条合成决策。未完成验证的入口维持手工交接。已支持的 Codex 终端另见[双终端验收](#双终端验收)。

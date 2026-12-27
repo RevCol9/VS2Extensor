@@ -15,6 +15,7 @@
   <a href="#压缩后恢复">压缩后恢复</a> ·
   <a href="#用量统计">用量统计</a> ·
   <a href="#codex-按需拉取">Codex 拉取</a> ·
+  <a href="#claude-code-按需拉取">Claude Code 拉取</a> ·
   <a href="#配置与开发">配置与开发</a>
 </p>
 
@@ -68,7 +69,7 @@ code --install-extension extensor-0.1.0.vsix
 | --- | --- |
 | 前置失效 | 检查依赖的版本、主题订阅和交接上限。即使旧内容已接收，前置变化后仍要复核。确认兼容后发布替代版本。 |
 | 待核实 | 区分已授权未发送、已交给通道、结果未知和发送失败。先核对目标会话，只有实际收到才确认。 |
-| 待批准 | 检查需要逐次确认的更新和关键变更。可手工交接，已绑定的 Codex 会话也可在预览后批准读取。 |
+| 待批准 | 检查需要逐次确认的更新和关键变更。可手工交接，已绑定的 Codex 或 Claude Code 根会话也可在预览后批准读取。 |
 
 例如，测试会话已收到依赖 v2 的测试约定 v3。接口 v4 替代 v2 后，v3 会列入「前置失效」。v3 的原回执仍保留，v4 单独核对。暂停接收的会话和仅可手工领取的普通更新不计入待办总数。
 
@@ -155,11 +156,11 @@ code --install-extension extensor-0.1.0.vsix
 2. 按来源、线程尾号和文件修改时间辨认当前项目的根会话。最多展示 20 个候选。修改时间不能证明会话在线。找不到目标时可点 **手动选择会话文件…**，也可以按 Esc 继续手工交接。
 3. 在原生窗口核对项目、档案和完整线程 ID 后确认。扩展会重新验证所选文件。取消或验证失败会保留原绑定。
 
-查找只在点击时运行，只解析会话文件首条元数据。绑定不启动 Codex，也不授予读取权限。其他 Agent 暂时使用手工交接。
+查找只在点击时运行，只解析会话文件首条元数据。绑定不启动 Codex，也不授予读取权限。Claude Code 请用[手选文件](#claude-code-按需拉取)。
 
 ## Codex 按需拉取
 
-**实验性功能，限 Windows x64 本机。** 已安装 Codex 扩展时，可以让从 Extensor 启动的 Codex 终端读取你批准的共享约定。其他工具和已打开的聊天窗口继续使用手动交接。
+**实验性功能，限 Windows x64 本机。** 已安装 Codex 扩展时，可以让从 Extensor 启动的 Codex 终端读取你批准的共享约定。已打开的聊天窗口继续使用手动交接。
 
 <picture>
   <source type="image/svg+xml" srcset="media/readme/codex.svg">
@@ -182,6 +183,18 @@ code --install-extension extensor-0.1.0.vsix
 隐藏侧栏后已建立的连接仍然有效。暂停接收时仍可点「停止拉取」或关闭终端来断开连接。Codex CLI 会使用自己的登录状态、网络和历史记录，拉取的内容可能发往模型。停止拉取或撤销许可都无法收回已经发出的内容。
 
 详见[本机档案配对](src/collaboration/adapters/README.md#本机档案配对)、[授权范围](src/collaboration/adapters/README.md#接收授权)和[中断处理](src/collaboration/adapters/README.md#codex-按需拉取)。
+
+## Claude Code 按需拉取
+
+**实验性功能，限受信任的 Windows x64 本机工作区。** 已验证 Claude Code `2.1.358` 的[指定构建](src/collaboration/adapters/README.md#claude-code-按需拉取)，需要 Git Bash。默认查找 `~/.local/bin/claude.exe`，也可在 VS Code **用户设置**中将 `extensor.claudeExecutable` 设为实际 `claude.exe` 的绝对路径。扩展不会自动安装或降级 CLI。
+
+1. **选择会话。** 打开已保存的 Claude Code 档案，点「选择文件并绑定」。在 `CLAUDE_CONFIG_DIR` 或默认的 `~/.claude` 下选择 `projects/<项目目录>/<会话 UUID>.jsonl`，核对当前项目和根会话。绑定只记录对应关系。
+2. **批准内容。** 在所属协作组的「接收记录 → 核实与交接」中勾选修订，生成预览并逐条核对关键变更。批准后 **15 分钟**内可读取，可逐条撤权。
+3. **启动拉取。** 关闭其他使用该会话的窗口，点「启动 Claude Code 拉取」，核对程序、工作区与会话后确认。若 Claude Code 提示工具授权，请先核对请求。在新终端请根会话调用 `get_context`，核实结果后在同一连接用 `acknowledge` 确认实际收到的序号。
+
+本次启动使用临时 MCP 和 Hook 参数，不写入 Claude 配置。Claude Code 仍会使用自己的登录状态、网络和历史，获批的内容可能发往模型。子代理不能直接读取或回执，但根会话可以转述已取得的内容。「停止拉取」断开连接，无法收回已发出的正文。
+
+其他构建、现有聊天窗口、远程工作区或无法核对调用来源时，请用[手工交接](#第一次交接)。Claude Code 压缩后仍需[手动恢复](#压缩后恢复)。
 
 ## 隐私与本地数据
 
@@ -207,7 +220,7 @@ code --install-extension extensor-0.1.0.vsix
 
 未设置 `ANTIGRAVITY_CLI_DATA_DIR` 时，若桌面端配置路径的末级目录名为 `antigravity`，扩展会在同级查找 `antigravity-cli`。使用其他目录名时，请显式指定 CLI 根目录。将环境变量设为空字符串会停用自动查找。关闭 `extensor.includeCli` 后不再额外扫描 CLI 目录。
 
-Codex 和 Claude Code 配置项填写根目录，扩展会继续查找 `sessions` 和 `projects` 子目录。Codex 的档案绑定只使用 `CODEX_HOME` 或默认目录，独立于统计设置。
+Codex 和 Claude Code 配置项填写根目录，扩展会继续查找 `sessions` 和 `projects` 子目录。两者的档案绑定分别使用 `CODEX_HOME`、`CLAUDE_CONFIG_DIR` 或各自的默认目录，独立于统计设置。
 
 | 设置 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -215,6 +228,7 @@ Codex 和 Claude Code 配置项填写根目录，扩展会继续查找 `sessions
 | `extensor.includeCli` | `true` | 纳入 agy CLI |
 | `extensor.includeCodex` | `true` | 纳入 Codex |
 | `extensor.includeClaude` | `true` | 纳入 Claude Code |
+| `extensor.claudeExecutable` | 空 | 本机 Claude Code 拉取程序的绝对路径，仅接受用户设置 |
 | `extensor.refreshIntervalMinutes` | `5` | 面板可见时的刷新间隔，可设为 1–60 分钟 |
 
 </details>
@@ -246,6 +260,7 @@ Codex 和 Claude Code 配置项填写根目录，扩展会继续查找 `sessions
 | `npm run typecheck` / `npm run check` | 检查 TypeScript 类型或五个构建入口的语法 |
 | `npm run test:host -- "<VS Code 可执行文件路径>"` | 在隔离的 VS Code 宿主中测试 |
 | `npm run test:codex -- "<Code.exe>" "<codex.exe>" --compact` | [压缩与恢复实测](src/collaboration/adapters/README.md#如何复验)，使用隔离会话和回环模拟模型 |
+| `npm run test:claude -- "<Code.exe>" "<claude.exe>" "<Git bash.exe>"` | [双根会话实测](src/collaboration/adapters/README.md#claude-code-按需拉取)，核对读取、回执、子代理拒绝与撤权 |
 | `npm run bench:collaboration` | 运行协作存储性能基准 |
 | `npm run verify:real` | 读取真实本地记录，验证用量统计 |
 | `npm run package` | 校验发布文件清单并构建 VSIX |
@@ -265,7 +280,7 @@ Codex 和 Claude Code 配置项填写根目录，扩展会继续查找 `sessions
 
 **v0.2.0 的计划改动已完成，尚未发布。** 统计支持独立读取 agy CLI，保留异常来源的上次完整结果，并修正了 Codex 跨日重复通知、工作区路径和夏令时小时图。协作 Worker 现在按操作检查参数和返回类型。
 
-已支持查找本机 Codex 根会话、查看拉取状态、逐版回执和待处理事项，并可在[已验证版本](src/collaboration/adapters/README.md#codex-原生压缩验收)上发起压缩和查看恢复提醒。接下来开发 Claude Code、Antigravity 适配、共享记忆搜索和版本对比。具体顺序与验收场景见[产品开发路线图](ROADMAP.md)。各工具当前可用的入口见[能力矩阵](src/collaboration/adapters/README.md#能力矩阵)。
+已支持查找本机 Codex 根会话、查看拉取状态、逐版回执和待处理事项，并可在[已验证版本](src/collaboration/adapters/README.md#codex-原生压缩验收)上发起压缩和查看恢复提醒。Claude Code 已支持手选根会话和按需拉取。接下来开发 Antigravity 适配、共享记忆搜索和版本对比。具体顺序与验收场景见[产品开发路线图](ROADMAP.md)。各工具当前可用的入口见[能力矩阵](src/collaboration/adapters/README.md#能力矩阵)。
 
 ## 参与项目
 
