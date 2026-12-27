@@ -760,10 +760,14 @@ test('an uncertain record write warns that the clipboard already changed', async
 function scopeUi() {
   const events = new Map();
   const elements = new Map();
+  const labels = new Map();
   const listeners = new Map();
   const node = () => ({
     handlers: new Map(),
-    id: '', value: '', childNodes: /** @type {Array<{id?: string}>} */ ([]), setAttribute() {}, focus() {},
+    id: '', value: '', childNodes: /** @type {Array<{id?: string}>} */ ([]), focus() {},
+    setAttribute(/** @type {string} */ key, /** @type {string} */ value) {
+      if (key === 'aria-label') labels.set(value, this);
+    },
     get isConnected() { return !this.id || elements.get(this.id) === this; },
     get firstChild() { return this.childNodes[0]; },
     append(/** @type {Array<{id?: string}>} */ ...children) {
@@ -797,6 +801,7 @@ function scopeUi() {
           'revisionTimeline', 'pending', 'syncChecklist'].includes(page.kind)) {
         events.clear();
         elements.clear();
+        labels.clear();
         collabMain.replaceChildren();
         renderContextBar();
         renderNotice();
@@ -809,7 +814,7 @@ function scopeUi() {
     ({ state, applySnapshotData, loadRevisions, refreshCollaboration, initCollaboration, pendingRequests,
        switchTab, pushPage, popPage, persistUiState, renderContextBar, openSessionDetail, openRevisionDetail, collabMain })
   `).runInNewContext({
-    events, elements, renders, setTimeout, clearTimeout, crypto,
+    events, elements, labels, renders, setTimeout, clearTimeout, crypto,
     window: { scrollTo() {}, addEventListener: listeners.set.bind(listeners) },
     document: { createElement: node, getElementById: (/** @type {string} */ id) => elements.get(id) || node(),
       querySelector: () => null, querySelectorAll: () => [] },
@@ -832,7 +837,7 @@ function scopeUi() {
     assert.fail('Missing request ' + type);
   }
   const receive = (/** @type {object} */ data) => listeners.get('message')({ data });
-  return { ...ui, events, elements, receive, renders, snapshot, takeRequest, getSaved: () => persisted };
+  return { ...ui, events, elements, labels, receive, renders, snapshot, takeRequest, getSaved: () => persisted };
 }
 
 const publishedAtMs = new Date(2025, 4, 16, 12, 34, 56).getTime();
@@ -2003,6 +2008,59 @@ test('M08-05 one manual request waits through the detail read and exposes only t
   assert.equal(preview.message.type, 'collab.restorePreview');
   preview.resolve({ ok: false, error: { code: 'INVALID_STATE' } });
   await setImmediate();
+});
+
+test('R05 compaction rechecks the epoch after adding or closing a blocker and retains newer drafts', async () => {
+  for (const action of ['add', 'close', 'add then edit']) {
+    const ui = pullUi();
+    const initial = compactDetail();
+    const blocker = { id: 'b1', text: '待确认', status: 'open', createdEpoch: 1, lastTouchedEpoch: 1 };
+    if (action === 'close') Object.assign(initial.data.contextState, { openBlockers: [blocker] });
+    await ui.open(initial);
+    const pending = ui.events.get('btn-compact-codex')();
+    const compact = ui.takeRequest();
+    assert.equal(compact.message.expectedStateRevision, 7);
+    const typeBlocker = (/** @type {string} */ value) => {
+      const field = ui.elements.get('input-new-blocker');
+      field.value = value;
+      field.handlers.get('input')();
+      return field;
+    };
+    if (action !== 'close') typeBlocker(blocker.text);
+    const saving = action === 'close' ? ui.labels.get('关闭阻塞项：待确认').handlers.get('click')()
+      : ui.events.get('btn-add-blocker')();
+    const save = ui.takeRequest();
+    assert.equal(save.message.type, 'collab.saveBlockers');
+    assert.equal(save.message.expectedStateRevision, 7);
+    const { blockers } = save.message.payload;
+    assert.equal(blockers[0].status, action === 'close' ? 'closed' : 'open');
+    save.resolve({ ok: true, stateRevision: 8 });
+    await saving;
+    assert.equal(ui.state.stack.at(-1).page.revision, 8);
+    const draft = action === 'add then edit' && typeBlocker('新草稿');
+    compact.resolve({ ok: true, data: null, stateRevision: 9 });
+    await setImmediate();
+    const read = ui.takeRequest();
+    assert.equal(read.message.type, 'collab.getSession');
+    assert.deepEqual(read.message.payload, { sessionId: 's1' });
+    const latest = compactDetail(9);
+    latest.data.contextState.openBlockers = action === 'close' ? [] : blockers;
+    read.resolve(latest);
+    await pending;
+    assert.match(ui.state.notice.title, /待恢复/);
+    assert.equal(ui.elements.get('btn-compact-codex').disabled, false);
+    if (draft) {
+      assert.equal(ui.elements.get('input-new-blocker'), draft);
+      assert.equal(draft.value, '新草稿');
+      assert.equal(ui.state.stack.at(-1).page.revision, 8);
+      assert.match(ui.state.notice.message, /保留草稿.*重新打开/);
+    } else {
+      assert.equal(ui.state.stack.at(-1).page.revision, 9);
+      assert.match(visibleText(ui.collabMain), /代次 #2 · 待恢复/);
+      assert.equal(ui.labels.has('关闭阻塞项：待确认'), action === 'add');
+    }
+    assert.equal(ui.pendingRequests.size, 0);
+  }
 });
 
 test('M08-05 cancellation, unknown outcome and invalid acknowledgements leave manual recovery available', async () => {

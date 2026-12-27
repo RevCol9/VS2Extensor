@@ -467,8 +467,9 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
     async function compactCodex(page) {
       const { revision, bindingSuffix } = page;
       const sessionId = page.detail.session.id;
+      // A blocker save can advance this same page while native compaction runs.
       const current = () => state.stack.at(-1)?.page === page && !page.restoreReload &&
-        page.revision === revision && page.bindingSuffix === bindingSuffix;
+        page.detail.session.id === sessionId && page.bindingSuffix === bindingSuffix;
       const busy = state.compacting;
       if (!current() || busy.has(sessionId) || page.pairing || page.pullAction) return;
       if (hasDraft()) return setNotice('warn', '请先保存草稿', '保存后再压缩 Codex 会话。');
@@ -491,8 +492,12 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           return;
         }
         const refreshed = sessionDetailPage(latest, sessionId, page);
-        if (!refreshed || refreshed.revision < Math.max(result.stateRevision, state.stateRevision) || hasDraft()) {
+        if (!refreshed || refreshed.revision < Math.max(result.stateRevision, state.stateRevision)) {
           return setNotice('warn', '请重新打开详情核对压缩结果', '请保留未保存的内容。' + manual);
+        }
+        if (hasDraft()) {
+          const pending = refreshed.bindingSuffix === bindingSuffix && refreshed.contextState?.needsRestore === true;
+          return setNotice('warn', pending ? '当前会话待恢复' : '请核对压缩结果', '请保留草稿，重新打开详情核对最新代次。');
         }
         state.stack.at(-1).page = refreshed;
         state.stateRevision = refreshed.revision;
