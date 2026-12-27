@@ -136,9 +136,10 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
       '未记录本次压缩前保存。最近本地保存时间' +
       (input.fallbackSavedAtMs === null || input.fallbackSavedAtMs > 8.64e15
         ? '未知' : ' ' + new Date(input.fallbackSavedAtMs).toISOString())
-    ]),
-    ...(input.target.rules.trim() ? [`- 私有会话规则:\n${clean(input.target.rules.trim())}`] : [])
+    ])
   ];
+  const rules = input.target.rules.trim();
+  if (rules) roleLines.push(input.purpose === 'handoff' ? `- ${clean(rules)}` : `- 私有会话规则:\n${clean(rules)}`);
   const roleBlock = makeBlock('role', 'role', roleLines.join('\n'));
 
   // 2. Critical invalidation / blocking warnings (rendered FIRST per M05-02.2!)

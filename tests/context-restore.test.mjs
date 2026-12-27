@@ -151,7 +151,7 @@ test('M05-05 & M05-06 deduplicates compaction events across sources/restarts, ag
 function restoreHost(workerClient = new CollaborationWorkerClient(WORKER_PATH)) {
   const dir = mkdtempSync(join(tmpdir(), 'extensor-m05-host-'));
   const rootA = join(dir, 'root-a');
-  let clipboard = '';
+  const clipboardWrites = /** @type {string[]} */ ([]);
   let clock = 2000;
   let idSeq = 0;
 
@@ -163,7 +163,7 @@ function restoreHost(workerClient = new CollaborationWorkerClient(WORKER_PATH)) 
       roots: [{ id: 'root-0', label: 'root-a', fsPath: rootA, scheme: 'file' }]
     }),
     getDataRoot: () => dir,
-    writeClipboard: async text => { clipboard = text; },
+    writeClipboard: async text => { clipboardWrites.push(text); await host.onCopy?.(); },
     resolveRealPath: async p => p,
     now: () => ++clock,
     newId: () => `id-${++idSeq}`
@@ -185,13 +185,18 @@ function restoreHost(workerClient = new CollaborationWorkerClient(WORKER_PATH)) 
   });
 
   controller.bindView(viewId);
-  return {
-    send, compact: compactionFixture(workerClient), get clipboard() { return clipboard; },
+  const host = {
+    send, compact: compactionFixture(workerClient), clipboardWrites,
+    /** @type {(() => Promise<void>) | undefined} */
+    onCopy: undefined,
+    expirePreviews() { clock += 5 * 60 * 1000; },
+    get clipboard() { return clipboardWrites.at(-1) ?? ''; },
     async dispose() {
       await controller.dispose();
       rmSync(dir, { recursive: true, force: true });
     }
   };
+  return host;
 }
 
 /** @param {import('node:test').TestContext} t @param {CollaborationWorkerClient} [workerClient] */
@@ -218,8 +223,35 @@ async function handoffPair(t, workerClient) {
   const preview = (options = {}) => run('handoffPreview', {
     sourceSessionId, targetMode: 'existing', targetSessionId, targetAgent: 'Codex', ...options
   });
-  return { host, run, preview, create, groupId, membershipId, targetSessionId, sourceMemberId, sourceSessionId };
+  function previewFor(/** @type {string} */ action) {
+    if (action === 'copy') return run('preview', { groupId, membershipId, seqs: [1] });
+    if (action === 'copyRestore') return run('restorePreview', { sessionId: targetSessionId });
+    return preview();
+  }
+  return { host, run, preview, previewFor, create, groupId, membershipId, targetSessionId, sourceMemberId, sourceSessionId };
 }
+
+test('handoff includes the selected source role independently of private rules and preserves the target role', async t => {
+  const { host, run, preview, sourceSessionId, targetSessionId } = await handoffPair(t);
+  await run('saveProfile', { sessionId: targetSessionId, role: '目标测试', rules: 'TARGET_PRIVATE' });
+  for (const rules of ['', 'SOURCE_PRIVATE']) {
+    await run('saveProfile', { sessionId: sourceSessionId, role: '源开发', rules });
+    for (const includeRole of [true, false]) {
+      const pv = await preview({ includeRole });
+      assert.equal(pv.targetRole, '目标测试');
+      assert.match(pv.text, /目标会话: B \(目标测试 \/ Codex\)/);
+      assert.doesNotMatch(JSON.stringify(pv), /SOURCE_PRIVATE|TARGET_PRIVATE|私有会话规则|未附带源职责/);
+      if (includeRole) assert.match(pv.text, /源会话（A）移交职责说明：源开发/);
+      else assert.doesNotMatch(pv.text, /源开发|移交职责说明/);
+      await run('executeHandoff', { previewId: pv.previewId });
+      assert.equal(host.clipboard, pv.text);
+    }
+  }
+  const { detail } = await run('getSession', { sessionId: targetSessionId });
+  assert.equal(detail.session.role, '目标测试');
+  assert.equal(detail.session.rules, 'TARGET_PRIVATE');
+  assert.match((await run('restorePreview', { sessionId: targetSessionId })).text, /私有会话规则:\nTARGET_PRIVATE/);
+});
 
 test('F05 published dependencies survive Worker restart and gate restore, handoff and copies', async t => {
   const client = new CollaborationWorkerClient(WORKER_PATH);
@@ -362,89 +394,155 @@ test('F02 stale or disabled review cannot include paused, unsubscribed, independ
   assert.equal(host.clipboard, latest.text);
 });
 
-for (const phase of ['handoffPreview', 'reviewHandoff', 'executeHandoff']) {
-  for (const change of /** @type {const} */ (['withdrawRevision', 'deleteRevisionContent', 'switchGroup'])) {
-    test(`F03 ${phase} rejects ${change} committed by a second Worker after the bundle read`, async t => {
-      const client = new CollaborationWorkerClient(WORKER_PATH);
-      const writer = new CollaborationWorkerClient(WORKER_PATH);
-      const open = client.open.bind(client);
-      /** @type {import('../src/collaboration/storage/worker-protocol').MutationArgs | undefined} */
-      let mutation;
-      let committed = 0;
-      client.open = async (...args) => {
-        const result = await open(...args);
-        if (!result.ok) return result;
-        const query = result.data.query;
-        result.data.query = async (...params) => {
-          const snapshot = await query(...params);
-          if (params[0] === 'getRestoreBundle' && snapshot.ok && mutation) {
-            const other = await writer.open(args[0], args[1]);
-            assert.ok(other.ok);
-            const updated = await other.data.mutate(...mutation);
-            assert.ok(updated.ok, JSON.stringify(updated));
-            committed = updated.stateRevision;
-            assert.equal(committed, snapshot.stateRevision + 1);
-            mutation = undefined;
-          }
-          return snapshot;
-        };
-        return result;
-      };
-      try {
-        const { host, run, preview, groupId, membershipId, sourceSessionId, targetSessionId } = await handoffPair(t, client);
-        const other = await run('createGroup', { name: 'Other' });
-        if (phase !== 'reviewHandoff') await run('confirmReceipt', { groupId, membershipId, seqs: [1] });
-        const pv = await preview();
-        if (phase !== 'reviewHandoff') assert.match(pv.text, /BODY_0/);
-        const payload = phase === 'handoffPreview'
-          ? { sourceSessionId, targetMode: 'existing', targetSessionId, targetAgent: 'Codex' }
-          : { previewId: pv.previewId, ...(phase === 'reviewHandoff' ? { seqs: [1] } : {}) };
-        mutation = change === 'switchGroup'
-          ? [change, { groupId, membershipId, targetGroupId: other.groupId, newMembershipId: 'other-member',
-            topics: ['api'], leftAtMs: 'now', joinedAtMs: 'now' }, 'concurrent-write']
-          : [change, { groupId, seq: 1 }, 'concurrent-write'];
-        const result = await host.send('collab.' + phase, payload, pv.stateRevision);
-        assert.equal(committed, pv.stateRevision + 1);
-        assert.equal(host.clipboard, '');
-        assert.ok(result && !result.ok && result.error.code === 'PREVIEW_STALE');
-        assert.equal(result.stateRevision, committed);
-        assert.doesNotMatch(JSON.stringify(result), /TITLE_0|BODY_0/);
-        const fresh = await preview();
-        assert.equal(fresh.stateRevision, committed);
-        assert.doesNotMatch(JSON.stringify(fresh), /TITLE_0|BODY_0/);
-      } finally {
-        await writer.dispose();
-      }
-    });
-  }
-}
-
-test('F03 a failed version check blocks copying until a successful retry', async t => {
+/** @param {import('node:test').TestContext} t @param {'getRestoreBundle' | 'getDeliverableRevisions'} operation */
+async function concurrentPair(t, operation) {
   const client = new CollaborationWorkerClient(WORKER_PATH);
+  const writer = new CollaborationWorkerClient(WORKER_PATH);
+  t.after(() => writer.dispose());
   const open = client.open.bind(client);
-  let busy = false;
+  const race = {
+    /** @type {import('../src/collaboration/storage/worker-protocol').MutationArgs | undefined} */
+    mutation: undefined,
+    committed: 0
+  };
   client.open = async (...args) => {
     const result = await open(...args);
     if (!result.ok) return result;
     const query = result.data.query;
     result.data.query = async (...params) => {
-      if (busy && params[0] === 'getStateRevision') return { ok: false, code: 'STORAGE_BUSY', message: 'busy' };
-      return query(...params);
+      const snapshot = await query(...params);
+      if (params[0] === operation && snapshot.ok && race.mutation) {
+        const other = await writer.open(args[0], args[1]);
+        assert.ok(other.ok);
+        const updated = await other.data.mutate(...race.mutation);
+        assert.ok(updated.ok, JSON.stringify(updated));
+        race.committed = updated.stateRevision;
+        assert.equal(race.committed, snapshot.stateRevision + 1);
+        race.mutation = undefined;
+      }
+      return snapshot;
     };
     return result;
   };
-  const { host, run, preview, groupId, membershipId } = await handoffPair(t, client);
+  return { ...await handoffPair(t, client), race };
+}
+
+for (const phase of ['handoffPreview', 'reviewHandoff', 'executeHandoff', 'copy', 'copyRestore']) {
+  const manual = phase === 'copy' || phase === 'copyRestore';
+  const membershipChange = manual ? 'setSubscriptions' : 'switchGroup';
+  for (const change of /** @type {const} */ (['withdrawRevision', 'deleteRevisionContent', membershipChange])) {
+    test(`F03 ${phase} rejects ${change} committed by a second Worker after the bundle read`, async t => {
+      const operation = phase === 'copy' ? 'getDeliverableRevisions' : 'getRestoreBundle';
+      const { host, run, preview, previewFor, groupId, membershipId, sourceSessionId, targetSessionId, race } =
+        await concurrentPair(t, operation);
+      if (phase !== 'reviewHandoff') await run('confirmReceipt', { groupId, membershipId, seqs: [1] });
+      const other = change === 'switchGroup' ? await run('createGroup', { name: 'Other' }) : undefined;
+      const pv = await previewFor(phase);
+      if (phase !== 'reviewHandoff') assert.match(pv.text, /BODY_0/);
+      const payload = phase === 'handoffPreview'
+        ? { sourceSessionId, targetMode: 'existing', targetSessionId, targetAgent: 'Codex' }
+        : { previewId: pv.previewId, ...(phase === 'reviewHandoff' ? { seqs: [1] } : {}) };
+      if (change === 'switchGroup') {
+        race.mutation = [change, { groupId, membershipId, targetGroupId: other.groupId, newMembershipId: 'other-member',
+          topics: ['api'], leftAtMs: 'now', joinedAtMs: 'now' }, 'concurrent-write'];
+      } else if (change === 'setSubscriptions') {
+        race.mutation = [change, { groupId, membershipId, topics: [] }, 'concurrent-write'];
+      } else {
+        race.mutation = [change, { groupId, seq: 1 }, 'concurrent-write'];
+      }
+      const result = await host.send('collab.' + phase, payload, pv.stateRevision);
+      assert.equal(race.committed, pv.stateRevision + 1);
+      assert.equal(host.clipboardWrites.length, 0);
+      assert.ok(result && !result.ok && result.error.code === 'PREVIEW_STALE');
+      assert.equal(result.error.clipboardWritten, undefined);
+      assert.equal(result.stateRevision, race.committed);
+      assert.doesNotMatch(JSON.stringify(result), /TITLE_0|BODY_0/);
+      if (manual) {
+        const session = await run('getSession', { sessionId: targetSessionId });
+        assert.equal(session.contextState.latestRestore, undefined);
+      } else {
+        const fresh = await preview();
+        assert.equal(fresh.stateRevision, race.committed);
+        assert.doesNotMatch(JSON.stringify(fresh), /TITLE_0|BODY_0/);
+      }
+    });
+  }
+}
+
+test('manual delivery blocks stale and new previews while paused and allows a fresh preview after resume', async t => {
+  const { host, run, groupId, membershipId, targetSessionId, race } = await concurrentPair(t, 'getDeliverableRevisions');
   await run('confirmReceipt', { groupId, membershipId, seqs: [1] });
-  const pv = await preview();
-  assert.match(pv.text, /BODY_0/);
-  busy = true;
-  const failed = await host.send('collab.executeHandoff', { previewId: pv.previewId });
-  assert.ok(failed && !failed.ok && failed.error.code === 'STORAGE_BUSY');
-  assert.equal(host.clipboard, '');
-  busy = false;
-  await run('executeHandoff', { previewId: pv.previewId });
-  assert.equal(host.clipboard, pv.text);
+  const selection = { groupId, membershipId, seqs: [2] };
+  const before = await run('preview', selection);
+  race.mutation = ['saveProfile', { id: targetSessionId, mode: 'paused' }, 'pause'];
+  const pending = await host.send('collab.preview', selection);
+  assert.ok(pending && !pending.ok && pending.error.code === 'PREVIEW_STALE');
+  assert.equal(pending.stateRevision, before.stateRevision + 1);
+  const paused = await host.send('collab.preview', selection);
+  assert.ok(paused && !paused.ok && paused.error.code === 'INVALID_STATE');
+  const copy = await host.send('collab.copy', { previewId: before.previewId });
+  assert.ok(copy && !copy.ok && copy.error.code === 'PREVIEW_STALE');
+  for (const result of [paused, copy]) {
+    assert.match(result.error.message, /暂停接收.*重新加载/);
+    assert.doesNotMatch(JSON.stringify(result), /TITLE_1|BODY_1/);
+  }
+  assert.equal(host.clipboardWrites.length, 0);
+  assert.equal((await run('getSession', { sessionId: targetSessionId })).inbox.counts.received, 1);
+  assert.equal((await run('getRevision', { groupId, seq: 2 })).revision.body, 'BODY_1');
+  await run('saveProfile', { sessionId: targetSessionId, mode: 'auto' });
+  const fresh = await run('preview', selection);
+  assert.match(fresh.text, /BODY_1/);
+  await run('copy', { previewId: fresh.previewId });
+  assert.deepEqual(host.clipboardWrites, [fresh.text]);
 });
+
+test('manual delivery warns when a revision is withdrawn during the clipboard write', async t => {
+  const { host, run, groupId, membershipId } = await handoffPair(t);
+  const pv = await run('preview', { groupId, membershipId, seqs: [1] });
+  host.onCopy = async () => { await run('withdraw', { groupId, seq: 1 }); };
+  const result = await host.send('collab.copy', { previewId: pv.previewId });
+  assert.ok(result && !result.ok && result.error.clipboardWritten);
+  assert.match(result.error.message, /已写入剪贴板.*请勿粘贴/);
+  assert.deepEqual(host.clipboardWrites, [pv.text]);
+});
+
+for (const action of ['executeHandoff', 'copy', 'copyRestore']) {
+  test(`F03 ${action} checks expiry and connection after the last read and can retry a busy read`, async t => {
+    const client = new CollaborationWorkerClient(WORKER_PATH);
+    const open = client.open.bind(client);
+    let interrupt = '';
+    client.open = async (...args) => {
+      const result = await open(...args);
+      if (!result.ok) return result;
+      const query = result.data.query;
+      result.data.query = async (...params) => {
+        if (!interrupt || params[0] !== 'getStateRevision') return query(...params);
+        if (interrupt === 'busy') return { ok: false, code: 'STORAGE_BUSY', message: 'busy' };
+        const snapshot = await query(...params);
+        if (interrupt === 'expire') host.expirePreviews();
+        if (interrupt === 'disconnect') await client.close();
+        return snapshot;
+      };
+      return result;
+    };
+    const { host, run, previewFor, groupId, membershipId } = await handoffPair(t, client);
+    await run('confirmReceipt', { groupId, membershipId, seqs: [1] });
+    for (const fault of ['expire', 'disconnect', 'busy']) {
+      const pv = await previewFor(action);
+      assert.match(pv.text, /BODY_0/);
+      interrupt = fault;
+      const failed = await host.send('collab.' + action, { previewId: pv.previewId });
+      assert.ok(failed && !failed.ok);
+      assert.equal(failed.error.code, fault === 'busy' ? 'STORAGE_BUSY' : 'PREVIEW_STALE');
+      assert.equal(host.clipboardWrites.length, 0);
+      interrupt = '';
+      if (fault === 'busy') {
+        await run(action, { previewId: pv.previewId });
+        assert.deepEqual(host.clipboardWrites, [pv.text]);
+      }
+    }
+  });
+}
 
 test('restore and copy distinguish a missing normal replacement from withdrawal across subscription changes', async t => {
   const host = restoreHost();

@@ -5,6 +5,7 @@ import type { CollabRequest, CollabResponseMessage } from './types';
 
 const PREVIEW_TTL_MS = 5 * 60 * 1000;
 const MAX_PREVIEWS = 16;
+const PAUSED_MESSAGE = '目标会话已暂停接收，请恢复接收后重新加载清单。';
 
 interface StoredPreview {
   bindingId?: string;
@@ -50,7 +51,19 @@ export class PreviewStore {
     if (!result.ok) return mapFailure(request, result);
 
     const { binding, revisions, mode } = result.data;
+    if (mode === 'paused') {
+      return failureResponse(request.requestId, request.viewId, result.stateRevision, {
+        code: 'INVALID_STATE', message: PAUSED_MESSAGE
+      });
+    }
     const formatted = formatHandoffPayload(result.data, result.stateRevision);
+    const latest = await ctx.connection.query('getStateRevision');
+    if (!latest.ok) return mapFailure(request, latest);
+    if (!ctx.connection.isActive() || latest.stateRevision !== result.stateRevision) {
+      return failureResponse(request.requestId, request.viewId, latest.stateRevision, {
+        code: 'PREVIEW_STALE', message: '接收状态已变化，请重新加载清单后生成预览。'
+      });
+    }
     const previewId = `prv-${this.newId()}`;
     const expiresAtMs = this.now() + PREVIEW_TTL_MS;
 
@@ -73,7 +86,7 @@ export class PreviewStore {
       previewId,
       groupId: result.data.groupId,
       membershipId: result.data.membershipId,
-      ...(binding && mode !== 'paused' ? { approval: {
+      ...(binding ? { approval: {
         bindingSuffix: binding.suffix,
         criticalSeqs: revisions.filter(item => item.risk === 'critical').map(item => item.seq)
       } } : {}),
@@ -138,24 +151,26 @@ export class PreviewStore {
       membershipId: preview.membershipId,
       seqs: preview.seqs
     });
-    if (!verify.ok) {
-      if (isWorkerTransportFailure(verify.code)) return mapFailure(request, verify);
+    if (!verify.ok && isWorkerTransportFailure(verify.code)) return mapFailure(request, verify);
+    if (!verify.ok || verify.data.mode === 'paused') {
       this.entries.delete(preview.previewId);
-      return failureResponse(request.requestId, request.viewId, 0, {
+      return failureResponse(request.requestId, request.viewId, verify.ok ? verify.stateRevision : 0, {
         code: 'PREVIEW_STALE',
-        message: 'Target eligibility changed. Generate a new preview.'
+        message: verify.ok ? PAUSED_MESSAGE : '接收资格已变化，请重新加载清单后生成预览。'
       });
     }
 
     const currentFormatted = formatHandoffPayload(verify.data, verify.stateRevision);
-    // clear() can run while the worker verifies eligibility. Check the exact entry
-    // immediately before the side effect, including expiry during the await.
-    if (this.entries.get(preview.previewId) !== preview || this.now() >= preview.expiresAtMs ||
+    // The batch snapshot can become stale while it is in transit from the Worker.
+    const latest = await ctx.connection.query('getStateRevision');
+    if (!latest.ok) return mapFailure(request, latest);
+    if (!ctx.connection.isActive() || this.entries.get(preview.previewId) !== preview ||
+        this.now() >= preview.expiresAtMs || latest.stateRevision !== preview.stateRevision ||
         verify.stateRevision !== preview.stateRevision || currentFormatted.digest !== preview.digest) {
       this.entries.delete(preview.previewId);
-      return failureResponse(request.requestId, request.viewId, verify.stateRevision, {
+      return failureResponse(request.requestId, request.viewId, latest.stateRevision, {
         code: 'PREVIEW_STALE',
-        message: 'Collaboration state changed since preview. Rebuild preview to review updates.'
+        message: '交接预览已失效，请重新加载清单后生成预览。'
       });
     }
 
@@ -168,6 +183,15 @@ export class PreviewStore {
       });
     }
 
+    // A completed clipboard write cannot be rolled back or safely retried.
+    const after = await ctx.connection.query('getStateRevision');
+    if (!after.ok || !ctx.connection.isActive() || after.stateRevision !== preview.stateRevision) {
+      this.entries.delete(preview.previewId);
+      return failureResponse(request.requestId, request.viewId, after.ok ? after.stateRevision : 0, {
+        code: 'PREVIEW_STALE', clipboardWritten: true,
+        message: '已写入剪贴板，但无法确认交接内容仍然有效。请勿粘贴，重新加载清单后再试。'
+      });
+    }
     return successResponse(request.requestId, request.viewId, verify.stateRevision, {
       copied: true,
       previewId: preview.previewId,

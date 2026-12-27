@@ -162,6 +162,7 @@ function buildHandoffPlanInput(
   const sessionId = target?.id ?? 'new-session-pending';
   const agent = target?.agent ?? options.targetAgent;
   const role = target?.role ?? options.targetRole;
+  const sourceRole = options.includeRole ? sourceSession.role.trim() : '';
 
   return {
     purpose: 'handoff',
@@ -171,12 +172,10 @@ function buildHandoffPlanInput(
         membershipId: membership.membershipId } : {}),
       sessionId,
       sessionName: target?.name ?? options.targetName,
-      role: options.includeRole ? role : role + '（未附带源职责说明）',
+      role,
       agent,
-      // M05-07.1: Never leak other sessions' private rules as shared handoff rules.
-      rules: options.includeRole && sourceSession.rules.trim()
-        ? `源会话（${sourceSession.name}）移交职责说明：${sourceSession.role}`
-        : '',
+      // Handoffs carry only the selected source role, never either session's private rules.
+      rules: sourceRole ? `源会话（${sourceSession.name}）移交职责说明：${sourceRole}` : '',
       workNote: sourceSession.workNote,
       mode: target?.mode ?? 'confirm',
       trusted: true,
@@ -340,15 +339,17 @@ export class RestorePreviewStore {
       ...(preview.taskRequiredSeqs ? { taskRequiredSeqs: preview.taskRequiredSeqs } : {}),
     }));
 
+    const latest = await ctx.connection.query('getStateRevision');
+    if (!latest.ok) return mapFailure(request, latest);
     const currentMemberId = verify.data.detail.membership?.membershipId;
-    if (this.restoreEntries.get(preview.previewId) !== preview || this.now() >= preview.expiresAtMs ||
-      verify.stateRevision !== preview.stateRevision ||
-      verify.data.contextState.epoch !== preview.epoch ||
+    if (!ctx.connection.isActive() || this.restoreEntries.get(preview.previewId) !== preview ||
+      this.now() >= preview.expiresAtMs || latest.stateRevision !== preview.stateRevision ||
+      verify.stateRevision !== preview.stateRevision || verify.data.contextState.epoch !== preview.epoch ||
       currentMemberId !== preview.membershipId ||
       rebuilt.status !== 'ready' ||
       rebuilt.digest !== preview.digest) {
       this.restoreEntries.delete(preview.previewId);
-      return failureResponse(request.requestId, request.viewId, verify.stateRevision, {
+      return failureResponse(request.requestId, request.viewId, latest.stateRevision, {
         code: 'PREVIEW_STALE',
         message: '预览生成后会话代次、权限或约定已变化，已拒绝旧计划，请重新预览。'
       });
