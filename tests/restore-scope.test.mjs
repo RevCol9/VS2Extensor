@@ -65,6 +65,10 @@ test('R11 large restores page metadata and recheck only the selected dependency 
   const page = await h.send('restorePreview', { ...target, beforeSeq: 9971 }, first.stateRevision);
   assert.ok(page.ok && page.data && 'scopePage' in page.data);
   assert.equal(page.data.scopePage.items[0].seq, 9970);
+  const overLimit = await h.send('restorePreview', {
+    ...target, taskRequiredSeqs: Array.from({ length: 100 }, (_, index) => 9900 + index)
+  }, first.stateRevision);
+  assert.ok(!overLimit.ok && overLimit.error.code === 'INVALID_INPUT');
   const focus = { ...target, taskRequiredSeqs: [9999, 9996] };
   const preview = await h.send('restorePreview', focus, first.stateRevision);
   assert.ok(preview.ok && preview.data && 'includedRestoreSeqs' in preview.data);
@@ -116,7 +120,8 @@ test('R11 scope picker preserves checks across pages and sends an explicit selec
         controls.set(this.id || label, { node: this, handler });
       } };
   }
-  const picker = new Script(COLLAB_CONTEXT_PAGES_SCRIPT + '\nrenderScopePicker').runInNewContext({
+  const { picker, retryScope } = new Script(COLLAB_CONTEXT_PAGES_SCRIPT + '\n({ picker: renderScopePicker, retryScope })').runInNewContext({
+    renderWorkspace() {}, setNotice() {},
     element, section: element, collabMain: element(), topicLabel: String, revisionStatusLabel: String
   });
   const page = { preview: { scopePage: { items: [{ seq: 101 }], nextCursor: 101 } } };
@@ -132,4 +137,12 @@ test('R11 scope picker preserves checks across pages and sends an explicit selec
   controls.get('scope-seq-4').handler();
   controls.get('btn-scope-preview').handler();
   assert.deepEqual(JSON.parse(JSON.stringify(requests)), [{ beforeSeq: 101 }, { taskRequiredSeqs: [4, 101] }]);
+  const scope = page.preview.scopePage;
+  assert.ok(!retryScope(page, scope, { code: 'PREVIEW_STALE' }));
+  assert.ok(retryScope(page, scope, { code: 'INVALID_INPUT' }));
+  render();
+  assert.ok(controls.get('scope-seq-4').node.checked);
+  controls.get('清空勾选').handler();
+  render();
+  assert.ok(!controls.get('scope-seq-4').node.checked && controls.get('btn-scope-preview').node.disabled);
 });

@@ -187,6 +187,10 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       const buttons = element('div', 'btn-row');
       if (nextCursor) buttons.append(scopeButton('更早的修订', () => request({ beforeSeq: nextCursor })));
       buttons.append(scopeButton('回到最新', () => request({ beforeSeq: Number.MAX_SAFE_INTEGER })));
+      buttons.append(scopeButton('清空勾选', () => {
+        selected.clear();
+        renderWorkspace();
+      }));
       update();
       action.addEventListener('click', () => {
         if (!selected.size || action.disabled) return;
@@ -205,11 +209,21 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       return button;
     }
 
+    // An otherwise valid selection can exceed the batch limit after adding prerequisites.
+    function retryScope(page, scopePage, error) {
+      if (!scopePage || error?.code !== 'INVALID_INPUT') return false;
+      page.preview = { scopePage };
+      setNotice('warn', '请缩小核对范围', '所选修订及其前置合计最多 100 项，请减少勾选后重试。');
+      renderWorkspace();
+      return true;
+    }
+
     async function loadRestorePreview(page, scope = {}) {
       if (page.loading || page.saving) return;
       page.loading = true;
       page.copyRevision = undefined;
       page.requiresRefresh = false;
+      const previousScope = scope.taskRequiredSeqs && page.preview?.scopePage;
       page.preview = null;
       renderWorkspace();
       const budgetTokens = page.budgetMode === '800'
@@ -224,6 +238,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       page.loading = false;
       if (state.stack.at(-1)?.page !== page) return;
       if (!res.ok) {
+        if (retryScope(page, previousScope, res.error)) return;
         page.requiresRefresh = true;
         setNotice('error', '生成恢复预览失败', res.error?.message || '');
         renderWorkspace();
@@ -594,6 +609,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       async function requestPreview(type, payload, options) {
         const request = {};
         page.loadingRequest = request;
+        const previousScope = payload.taskRequiredSeqs && page.preview?.scopePage;
         page.preview = null;
         collabMain.querySelector('#handoff-preview')?.remove();
         genBtn.disabled = true;
@@ -602,6 +618,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         page.loadingRequest = null;
         genBtn.disabled = false;
         if (!res.ok) {
+          if (retryScope(page, previousScope, res.error)) return;
           setNotice('error', '生成接续预览失败', res.error?.message || '');
           return;
         }
