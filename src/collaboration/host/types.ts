@@ -359,7 +359,8 @@ export type CollabResponseData =
   | { members: MemberSummary[] }
   | null;
 
-export type CollabResponseMessage =
+// A root selection replies to the old view and hands it the new project-scoped ID.
+export type CollabResponseMessage = { nextViewId?: string } & (
   | {
     protocol: 1;
     type: 'collab.response';
@@ -377,7 +378,7 @@ export type CollabResponseMessage =
     stateRevision: number;
     ok: false;
     error: CollabError;
-  };
+  });
 
 export interface CollabInitMessage {
   protocol: 1;

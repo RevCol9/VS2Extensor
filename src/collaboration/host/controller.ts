@@ -53,6 +53,7 @@ export interface CollaborationHostDependencies {
   newId?(): string;
   getPersistedRootId?(): string | undefined;
   setPersistedRootId?(rootId: string | undefined): PromiseLike<void> | void;
+  onProjectChanged?(): void;
 }
 
 type ResolvedTarget =
@@ -90,7 +91,9 @@ export class CollaborationHostController {
   private selectedRootId: string | undefined;
   private activeProject: ActiveProjectBinding | undefined;
   private openingProject?: ReturnType<CollaborationWorkerClient['open']>;
-  private lastBoundProject: { rootId: string; dataRoot: string; projectId: string } | undefined;
+  private lastBoundProjectId?: string;
+  private projectKey?: string;
+  private workspaceVersion = 0;
   private bindingVersion = 0;
 
   constructor(private readonly deps: CollaborationHostDependencies) {
@@ -134,10 +137,15 @@ export class CollaborationHostController {
     this.clipboard.clear();
   }
 
-  bindView(viewId: string): CollabProjectContext {
+  get viewId(): string | undefined {
+    return this.activeViewId;
+  }
+
+  bindView(viewId = 'view-' + randomUUID()): CollabProjectContext {
+    const context = this.invalidateEnvironment();
     this.activeViewId = viewId;
     this.clearViewRequests('rotate');
-    return this.describeContextSync();
+    return context;
   }
 
   unbindView(viewId: string): void {
@@ -149,37 +157,51 @@ export class CollaborationHostController {
   private detachProject() {
     this.openingProject = undefined;
     this.activeProject = undefined;
-    this.lastBoundProject = undefined;
+    this.lastBoundProjectId = undefined;
     this.clearViewRequests();
     return this.deps.workerClient.close();
   }
 
-  invalidateEnvironment(): CollabProjectContext {
-    this.bindingVersion += 1;
-    this.clearViewRequests();
+  private readWorkspace() {
     const state = this.deps.getWorkspaceState();
-    const validRoots = localRoots(state.roots);
-    if (this.selectedRootId && validRoots.filter(root => root.id === this.selectedRootId).length !== 1) {
+    const roots = localRoots(state.roots);
+    const chosen = this.pickRoot(roots);
+    const platform = state.platform ?? (process.platform === 'win32' ? 'win32' : 'posix');
+    const dataRoot = this.deps.getDataRoot();
+    // Pin the target before the first async open. Labels and the order of other roots are presentation only.
+    const key = JSON.stringify([state.trusted, state.environmentId, platform, dataRoot,
+      chosen ? { id: chosen.id, path: chosen.fsPath } : roots.map(root => root.id).sort()]);
+    return { ...state, roots, chosen, platform, dataRoot, key };
+  }
+
+  private changeProject(key: string) {
+    this.projectKey = key;
+    this.bindingVersion++;
+    // Revoke messages still in transit as well as work already awaiting a result.
+    if (this.activeViewId) this.activeViewId = 'view-' + randomUUID();
+    return this.detachProject();
+  }
+
+  // A workspace change can precede its event, and a symlink can change without one.
+  private checkProject(key: string, projectId?: string): boolean {
+    if (key === this.projectKey &&
+        (!projectId || !this.lastBoundProjectId || this.lastBoundProjectId === projectId)) return true;
+    void this.changeProject(key);
+    this.deps.onProjectChanged?.();
+    return false;
+  }
+
+  invalidateEnvironment(): CollabProjectContext {
+    this.workspaceVersion++;
+    const workspace = this.readWorkspace();
+    const { roots, key } = workspace;
+    if (this.selectedRootId && roots.filter(root => root.id === this.selectedRootId).length !== 1) {
       this.selectedRootId = undefined;
       void this.deps.setPersistedRootId?.(undefined);
     }
-    const chosen = state.trusted ? this.pickRoot(validRoots) : undefined;
-    const dataRoot = this.deps.getDataRoot();
-    const boundRootId = this.activeProject?.rootId ?? this.lastBoundProject?.rootId;
-    const boundDataRoot = this.activeProject?.dataRoot ?? this.lastBoundProject?.dataRoot;
-    const boundFsPath = this.activeProject?.rootFsPath;
-    const bindingStillValid = Boolean(
-      state.trusted &&
-      chosen &&
-      boundRootId === chosen.id &&
-      boundDataRoot === dataRoot &&
-      (boundFsPath === undefined || boundFsPath === chosen.fsPath)
-    );
-    // A first open already owns a Worker generation before there is an active binding.
-    if (this.openingProject || (!bindingStillValid && (this.activeProject || this.lastBoundProject))) {
-      void this.detachProject();
-    }
-    return this.describeContextSync();
+    if (this.projectKey === undefined) this.projectKey = key;
+    else if (key !== this.projectKey) void this.changeProject(key);
+    return this.describeContextSync(workspace);
   }
 
   async dispose(): Promise<void> {
@@ -187,16 +209,15 @@ export class CollaborationHostController {
     this.activeViewId = undefined;
     this.openingProject = undefined;
     this.activeProject = undefined;
-    this.lastBoundProject = undefined;
+    this.lastBoundProjectId = undefined;
     this.clearViewRequests();
     await this.deps.workerClient.dispose();
   }
 
-  describeContextSync(): CollabProjectContext {
-    const state = this.deps.getWorkspaceState();
-    const roots = localRoots(state.roots);
+  describeContextSync(workspace = this.readWorkspace()): CollabProjectContext {
+    const { trusted, roots, chosen } = workspace;
     const options = roots.map(root => ({ id: root.id, label: root.label }));
-    if (!state.trusted) {
+    if (!trusted) {
       return {
         status: 'untrusted',
         roots: options,
@@ -210,7 +231,6 @@ export class CollaborationHostController {
         error: { code: 'NO_PROJECT', message: 'Open a local workspace folder to use collaboration.' }
       };
     }
-    const chosen = this.pickRoot(roots);
     if (!chosen) {
       return {
         status: 'select_root',
@@ -223,9 +243,12 @@ export class CollaborationHostController {
 
   async handleRawMessage(raw: unknown): Promise<CollabResponseMessage | undefined> {
     const started = Date.now();
-    const decoded = decodeCollabRequest(raw);
+    const decoded = decodeCollabRequest(raw, this.activeViewId);
     if (!decoded.ok) {
-      safeRecord(this.deps.diagnostics, { stage: 'collab.protocol', operation: 'decode', code: decoded.error.code });
+      safeRecord(this.deps.diagnostics, {
+        stage: decoded.error.code === 'INVALID_VIEW' ? 'collab.view' : 'collab.protocol',
+        operation: 'decode', code: decoded.error.code
+      });
       if (!decoded.requestId || !decoded.viewId) return undefined;
       return failureResponse(decoded.requestId, decoded.viewId, 0, decoded.error);
     }
@@ -247,7 +270,7 @@ export class CollaborationHostController {
 
     const versionAtStart = this.bindingVersion;
     if (request.type === 'collab.selectRoot') {
-      return this.handleSelectRoot(request, versionAtStart);
+      return this.handleSelectRoot(request);
     }
     if (request.type === 'collab.stopPull') {
       // Stop is local. Do not let a delayed project lookup cancel a later start.
@@ -407,17 +430,19 @@ export class CollaborationHostController {
   }
 
   private async handleSelectRoot(
-    request: Extract<CollabRequest, { type: 'collab.selectRoot' }>,
-    versionAtStart: number
+    request: Extract<CollabRequest, { type: 'collab.selectRoot' }>
   ): Promise<CollabResponseMessage> {
-    const state = this.deps.getWorkspaceState();
-    if (!state.trusted) {
+    const { trusted, roots, key } = this.readWorkspace();
+    const changed = () => failureResponse(request.requestId, request.viewId, 0, {
+      code: 'INVALID_VIEW', message: 'Workspace changed during root selection.'
+    });
+    if (!this.checkProject(key)) return changed();
+    if (!trusted) {
       return failureResponse(request.requestId, request.viewId, 0, {
         code: 'UNTRUSTED',
         message: 'Workspace is not trusted.'
       });
     }
-    const roots = localRoots(state.roots);
     const matches = roots.filter(root => root.id === request.payload.rootId);
     const chosen = matches.length === 1 ? matches[0] : undefined;
     if (!chosen) {
@@ -426,29 +451,24 @@ export class CollaborationHostController {
         message: 'Selected workspace root is not available.'
       });
     }
-    let nextVersion = versionAtStart;
+    const workspaceAtStart = this.workspaceVersion;
+    let viewId = request.viewId;
     if (this.selectedRootId !== chosen.id) {
-      this.bindingVersion += 1;
-      nextVersion = this.bindingVersion;
       this.selectedRootId = chosen.id;
-      // Revoke the old connection before persistence yields to a newer selection.
-      await Promise.all([this.detachProject(), this.deps.setPersistedRootId?.(chosen.id)]);
-      if (!this.isStillCurrent(request.viewId, nextVersion)) {
-        return failureResponse(request.requestId, request.viewId, 0, {
-          code: 'INVALID_VIEW',
-          message: 'Workspace changed during root selection.'
-        });
-      }
+      const next = this.readWorkspace();
+      const closing = next.key === key ? undefined : this.changeProject(next.key);
+      viewId = this.activeViewId!;
+      await Promise.all([closing, this.deps.setPersistedRootId?.(chosen.id)]);
+      if (this.activeViewId !== viewId || workspaceAtStart !== this.workspaceVersion) return changed();
     }
-    const resolved = await this.ensureProject(nextVersion);
-    if (!this.isStillCurrent(request.viewId, nextVersion)) {
-      return failureResponse(request.requestId, request.viewId, 0, {
-        code: 'INVALID_VIEW',
-        message: 'Workspace changed during root selection.'
-      });
-    }
-    if (!resolved.ok) return unresolvedResponse(request, resolved);
-    return buildSnapshot(request.requestId, request.viewId, resolved.active, resolved.roots, {});
+    const version = this.bindingVersion;
+    const resolved = await this.ensureProject(version);
+    if (!this.isStillCurrent(viewId, version)) return changed();
+    const response = resolved.ok
+      ? await buildSnapshot(request.requestId, request.viewId, resolved.active, resolved.roots, {})
+      : unresolvedResponse(request, resolved);
+    if (!this.isStillCurrent(viewId, version)) return changed();
+    return viewId === request.viewId ? response : { ...response, nextViewId: viewId };
   }
 
   private async ensureProject(versionAtStart: number): Promise<ResolvedTarget> {
@@ -457,39 +477,18 @@ export class CollaborationHostController {
       return { ok: false, context: { status: 'unavailable', roots: [], error }, error };
     };
     if (versionAtStart !== this.bindingVersion) return changed();
-    const state = this.deps.getWorkspaceState();
-    const roots = localRoots(state.roots);
-    const options = roots.map(root => ({ id: root.id, label: root.label }));
-    if (!state.trusted) {
-      if (this.openingProject || this.activeProject || this.lastBoundProject) void this.detachProject();
-      const error: CollabError = { code: 'UNTRUSTED', message: 'Workspace is not trusted. Collaboration is paused.' };
-      return { ok: false, context: { status: 'untrusted', roots: options, error }, error };
+    const workspace = this.readWorkspace();
+    const { environmentId, platform, chosen, dataRoot, key } = workspace;
+    if (!this.checkProject(key)) return changed();
+    if (!workspace.trusted || !chosen) {
+      const context = this.describeContextSync(workspace);
+      return { ok: false, context, error: context.error! };
     }
-    if (roots.length === 0) {
-      if (this.openingProject || this.activeProject || this.lastBoundProject) void this.detachProject();
-      const error: CollabError = { code: 'NO_PROJECT', message: 'Open a local workspace folder to use collaboration.' };
-      return { ok: false, context: { status: 'no_project', roots: [], error }, error };
-    }
-    const chosen = this.pickRoot(roots);
-    if (!chosen) {
-      if (this.openingProject || this.activeProject || this.lastBoundProject) void this.detachProject();
-      const error: CollabError = { code: 'ROOT_SELECTION_REQUIRED', message: 'Select a workspace root for collaboration.' };
-      return { ok: false, context: { status: 'select_root', roots: options, error }, error };
-    }
+    const options = workspace.roots.map(root => ({ id: root.id, label: root.label }));
 
     // Snapshot values, not references to workspace objects that may change during realpath.
     const { id: rootId, fsPath: rootFsPath } = chosen;
-    const defaultPlatform = process.platform === 'win32' ? 'win32' : 'posix';
-    const { environmentId, platform = defaultPlatform } = state;
-    const dataRoot = this.deps.getDataRoot();
-    const current = () => {
-      if (versionAtStart !== this.bindingVersion) return false;
-      const latest = this.deps.getWorkspaceState();
-      const root = this.pickRoot(localRoots(latest.roots));
-      return latest.trusted && latest.environmentId === environmentId &&
-        (latest.platform ?? defaultPlatform) === platform &&
-        root?.id === rootId && root.fsPath === rootFsPath && this.deps.getDataRoot() === dataRoot;
-    };
+    const current = () => versionAtStart === this.bindingVersion && this.checkProject(this.readWorkspace().key);
     let realRootPath: string;
     try {
       realRootPath = await this.resolveRealPath(rootFsPath);
@@ -533,9 +532,7 @@ export class CollaborationHostController {
       return { ok: true, active: this.activeProject, roots: options };
     }
 
-    const sameProject = this.lastBoundProject?.rootId === rootId &&
-      this.lastBoundProject.dataRoot === dataRoot &&
-      this.lastBoundProject.projectId === identity.projectId;
+    if (!this.checkProject(key, identity.projectId)) return changed();
 
     const opening = this.deps.workerClient.open(dataRoot, identity.projectId);
     this.openingProject = opening;
@@ -551,7 +548,7 @@ export class CollaborationHostController {
     if (!opened.ok) {
       safeRecord(this.deps.diagnostics, { stage: 'collab.project.open', operation: 'open', code: opened.code });
       if (ownsOpen) {
-        if (sameProject) this.activeProject = undefined;
+        if (this.lastBoundProjectId) this.activeProject = undefined;
         else void this.detachProject();
       }
       const error = sanitizeStorageError(opened);
@@ -567,8 +564,7 @@ export class CollaborationHostController {
     if (this.activeProject?.connection === opened.data) {
       return { ok: true, active: this.activeProject, roots: options };
     }
-    if (!sameProject && this.lastBoundProject) this.clearViewRequests();
-    this.lastBoundProject = { rootId, dataRoot, projectId: identity.projectId };
+    this.lastBoundProjectId = identity.projectId;
     this.activeProject = {
       rootId,
       rootLabel: chosen.label,

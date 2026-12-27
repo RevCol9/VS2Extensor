@@ -155,6 +155,15 @@ async function setupHost(t, options = {}) {
     rootA,
     rootB,
     clipboardWrites,
+    reorderRoots: () => {
+      roots.reverse();
+      return controller.invalidateEnvironment();
+    },
+    selectRoot: async (/** @type {string} */ viewId, /** @type {string} */ rootId) => {
+      const result = await send(viewId, 'collab.selectRoot', { rootId });
+      assert.ok(result.ok && result.nextViewId);
+      return result.nextViewId;
+    },
     setTrusted: (/** @type {boolean} */ value) => {
       trusted = value;
       controller.invalidateEnvironment();
@@ -255,9 +264,8 @@ test('M06-03 switching roots ten times and disposing the host cancel pending app
     return { environmentId: 'local:test', adapterId: 'codex', installationId: 'ignored',
       nativeSessionId: 'late', nativeAgentId: null };
   } });
-  const view = 'switching';
-  env.controller.bindView(view);
-  assert.ok((await env.send(view, 'collab.selectRoot', { rootId: 'root-0' })).ok);
+  env.controller.bindView('switching');
+  let view = await env.selectRoot('switching', 'root-0');
   for (let step = 0; step <= 10; step++) {
     const created = await env.send(view, 'collab.createSession', { agent: 'Codex', name: 'A', role: 'Dev' });
     assert.ok(created.ok && created.data && 'sessionId' in created.data);
@@ -266,7 +274,7 @@ test('M06-03 switching roots ten times and disposing the host cancel pending app
     const pending = env.send(view, 'collab.pairSession', { sessionId: created.data.sessionId }, created.stateRevision);
     await started;
     if (step === 10) await env.controller.dispose();
-    else assert.ok((await env.send(view, 'collab.selectRoot', { rootId: 'root-' + ((step + 1) % 2) })).ok);
+    else view = await env.selectRoot(view, 'root-' + ((step + 1) % 2));
     assert.equal((await pending).ok, false);
     assert.equal(cancelled, step + 1);
   }
@@ -811,10 +819,9 @@ async function delayedPull(t, phase) {
     };
     return result;
   };
-  const view = 'race';
-  env.controller.bindView(view);
-  const select = (/** @type {string} */ rootId) => env.send(view, 'collab.selectRoot', { rootId });
-  assert.ok((await select('root-0')).ok);
+  env.controller.bindView('race');
+  let view = await env.selectRoot('race', 'root-0');
+  const select = async (/** @type {string} */ rootId) => { view = await env.selectRoot(view, rootId); };
   const created = await env.send(view, 'collab.createSession', { agent: 'Codex', name: 'A', role: 'dev' });
   assert.ok(created.ok && created.data && 'sessionId' in created.data);
   const payload = { sessionId: created.data.sessionId };
@@ -866,8 +873,8 @@ test('F08 restarting immediately after stop ignores the old launch result', { ti
 
 test('F08 switching roots and back cancels an outstanding binding lookup', { timeout: 10000 }, async t => {
   const race = await delayedPull(t, 'binding');
-  assert.ok((await race.select('root-1')).ok);
-  assert.ok((await race.select('root-0')).ok);
+  await race.select('root-1');
+  await race.select('root-0');
   assert.ok((await race.start()).ok);
   race.release();
   assert.equal((await race.pending).ok, false);
@@ -971,10 +978,8 @@ test('M06-07 view teardown and root switches release only the current terminal c
       return true;
     }
   });
-  const view = 'dual';
-  env.controller.bindView(view);
-  const select = (/** @type {string} */ rootId) => env.send(view, 'collab.selectRoot', { rootId });
-  assert.ok((await select('root-0')).ok);
+  env.controller.bindView('dual');
+  let view = await env.selectRoot('dual', 'root-0');
   const created = await env.send(view, 'collab.createSession', { agent: 'Codex', name: 'A', role: 'dev' });
   assert.ok(created.ok && created.data && 'sessionId' in created.data);
   const payload = { sessionId: created.data.sessionId };
@@ -988,6 +993,9 @@ test('M06-07 view teardown and root switches release only the current terminal c
   channels[0].closed();
   assert.ok(channels[0].signal.aborted);
   assert.equal(channels[1].signal.aborted, false);
+  assert.equal(env.reorderRoots().selectedRootId, 'root-0');
+  assert.equal(env.controller.viewId, view);
+  assert.equal(channels[1].signal.aborted, false);
   for (let i = 0; i < 30; i++) {
     env.controller.unbindView(view);
     assert.ok(channels.at(-1)?.signal.aborted);
@@ -995,10 +1003,14 @@ test('M06-07 view teardown and root switches release only the current terminal c
     await open();
   }
   for (let i = 0; i < 10; i++) {
-    assert.ok((await select('root-1')).ok);
+    const old = view;
+    view = await env.selectRoot(view, 'root-1');
     assert.ok(channels.at(-1)?.signal.aborted);
-    assert.ok((await select('root-0')).ok);
+    view = await env.selectRoot(view, 'root-0');
     await open();
+    const lateStop = await env.send(old, 'collab.stopPull', payload, pair.stateRevision);
+    assert.ok(!lateStop.ok && lateStop.error.code === 'INVALID_VIEW');
+    assert.equal(channels.at(-1)?.signal.aborted, false);
   }
   env.setTrusted(false);
   assert.ok(channels.every(c => c.signal.aborted));
@@ -1113,10 +1125,11 @@ test('M04-01 blocks untrusted workspaces, enforces multi-root selection, and iso
   const selectedA = await multi.send('view-m', 'collab.selectRoot', { rootId: 'root-0' });
   assert.equal(selectedA.ok, true);
   assert.equal(/** @type {any} */ (selectedA.data).context.status, 'ready');
-  const grpA = await multi.send('view-m', 'collab.createGroup', { name: 'RepoA Group' });
+  assert.ok(selectedA.nextViewId);
+  const grpA = await multi.send(selectedA.nextViewId, 'collab.createGroup', { name: 'RepoA Group' });
   assert.equal(grpA.ok, true);
 
-  const selectedB = await multi.send('view-m', 'collab.selectRoot', { rootId: 'root-1' });
+  const selectedB = await multi.send(selectedA.nextViewId, 'collab.selectRoot', { rootId: 'root-1' });
   assert.equal(selectedB.ok, true);
   assert.deepEqual(/** @type {any} */ (selectedB.data).groups, []);
 });
@@ -1311,13 +1324,13 @@ for (const stage of /** @type {const} */ (['before_commit', 'after_commit'])) {
     env.controller.bindView(viewId);
 
     const selectedA = await env.send(viewId, 'collab.selectRoot', { rootId: 'root-0' });
-    assert.equal(selectedA.ok, true);
+    assert.ok(selectedA.ok && selectedA.nextViewId);
 
     const createMessage = {
       protocol: 1,
       type: 'collab.createGroup',
       requestId: reqId,
-      viewId,
+      viewId: selectedA.nextViewId,
       expectedStateRevision: 0,
       payload: { name: 'Durable Group' }
     };
@@ -1328,20 +1341,22 @@ for (const stage of /** @type {const} */ (['before_commit', 'after_commit'])) {
     assert.equal(unknownRes.error.requestId, reqId);
 
     // Switching to another root immediately must never receive the timed-out write.
-    const selectedB = await env.send(viewId, 'collab.selectRoot', { rootId: 'root-1' });
-    assert.ok(selectedB.ok && selectedB.data && 'groups' in selectedB.data);
+    const selectedB = await env.send(selectedA.nextViewId, 'collab.selectRoot', { rootId: 'root-1' });
+    assert.ok(selectedB.ok && selectedB.nextViewId && selectedB.data && 'groups' in selectedB.data);
     assert.equal(selectedB.data.groups.length, 0);
 
-    // Switch back to root-0, verify actual state, and safely replay the exact same request.
-    const backToA = await env.send(viewId, 'collab.selectRoot', { rootId: 'root-0' });
-    assert.ok(backToA.ok && backToA.data && 'groups' in backToA.data);
+    // A deliberate retry keeps the command ID, but must come from the newly selected view.
+    const backToA = await env.send(selectedB.nextViewId, 'collab.selectRoot', { rootId: 'root-0' });
+    assert.ok(backToA.ok && backToA.nextViewId && backToA.data && 'groups' in backToA.data);
     assert.equal(backToA.data.groups.length, stage === 'after_commit' ? 1 : 0);
 
-    const retried = await env.controller.handleRawMessage(createMessage);
+    const late = await env.controller.handleRawMessage(createMessage);
+    assert.ok(late && !late.ok && late.error.code === 'INVALID_VIEW');
+    const retried = await env.controller.handleRawMessage({ ...createMessage, viewId: backToA.nextViewId });
     assert.ok(retried?.ok && retried.data && 'groupId' in retried.data);
     assert.equal(retried.stateRevision, 1);
 
-    const snap = await env.send(viewId, 'collab.snapshot');
+    const snap = await env.send(backToA.nextViewId, 'collab.snapshot');
     assert.ok(snap.ok && snap.data && 'groups' in snap.data);
     assert.equal(snap.data.groups.length, 1);
     assert.equal(snap.data.groups[0].id, retried.data.groupId);

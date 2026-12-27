@@ -1191,6 +1191,41 @@ test('M04-R2 manual refresh cannot supersede a pending group selection', async (
   assert.equal(ui.state.switching, false);
 });
 
+test('01 reordering roots keeps the editor and pending requests, a project switch adopts the new view', async () => {
+  const ui = scopeUi();
+  const page = { kind: 'publish', draft: 'unsaved' };
+  ui.state.stack = [{ page }];
+  ui.state.draftDirty = true;
+  const pending = ui.refreshCollaboration();
+  const roots = [{ id: 'other', label: 'B' }, { id: 'root', label: 'A' }];
+  const context = { ...ui.snapshot('A').context, roots };
+  ui.initCollaboration({ viewId: 'view', context });
+  assert.equal(ui.state.context.roots, roots);
+  assert.equal(ui.state.stack[0].page, page);
+  assert.equal(ui.state.draftDirty, true);
+  assert.equal(ui.renders.count, 0);
+  ui.takeRequest().resolve({ ok: true, stateRevision: 0, data: ui.snapshot('A') });
+  await pending;
+  assert.equal(ui.state.context.roots, roots);
+  assert.equal(ui.state.stack[0].page, page);
+  ui.state.draftDirty = false;
+  const switching = ui.refreshCollaboration({ rootId: 'other' });
+  ui.initCollaboration({ viewId: 'view', context: { ...context, roots: [...roots].reverse() } });
+  const selection = ui.takeRequest();
+  assert.equal(selection.message.viewId, 'view');
+  selection.resolve({ ok: true, nextViewId: 'fresh', stateRevision: 0,
+    data: { ...ui.snapshot('B'), context: { ...context, selectedRootId: 'other' } } });
+  await switching;
+  assert.equal(ui.state.stack.length, 0);
+  assert.equal(ui.state.context.roots[0].id, 'root');
+  assert.equal(ui.state.context.selectedRootId, 'other');
+  const refresh = ui.refreshCollaboration();
+  const next = ui.takeRequest();
+  assert.equal(next.message.viewId, 'fresh');
+  next.resolve({ ok: false });
+  await refresh;
+});
+
 test('M04-R2 a new view or untrusted context cannot reuse a draft even with an identical root ID', () => {
   const ui = scopeUi();
   for (const status of ['ready', 'untrusted']) {

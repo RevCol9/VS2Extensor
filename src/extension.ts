@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { codexAvailable, startCodexTerminal } from './collaboration/host/codex-terminal';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { basename, isAbsolute, join } from 'node:path';
 import {
   resolveCliDataDirectory,
@@ -40,7 +40,6 @@ class UsageViewProvider implements vscode.Disposable {
     (queued, incoming) => ({ revision: incoming.revision, force: queued.force || incoming.force })
   );
   private view: vscode.WebviewView | undefined;
-  private activeViewId: string | undefined;
   private webviewReady = false;
   private revision = 0;
   private lastUsage?: UsageSnapshotSuccess;
@@ -72,6 +71,7 @@ class UsageViewProvider implements vscode.Disposable {
       openPull: (active, binding, signal, current, closed) => startCodexTerminal(
         vscode.Uri.joinPath(context.extensionUri, 'dist', 'context-mcp.cjs').fsPath, active, binding, signal, current, closed),
       getWorkspaceState: () => this.readWorkspaceState(),
+      onProjectChanged: () => this.postCollabInit(),
       getDataRoot: () => {
         const configured = this.config().get<string>('antigravityDataDir', '').trim();
         if (configured && !isAbsolute(configured)) return configured;
@@ -96,10 +96,7 @@ class UsageViewProvider implements vscode.Disposable {
   dispose(): void {
     this.disposed = true;
     this.invalidate();
-    if (this.activeViewId) {
-      this.collab.unbindView(this.activeViewId);
-      this.activeViewId = undefined;
-    }
+    if (this.collab.viewId) this.collab.unbindView(this.collab.viewId);
     if (this.timer) clearInterval(this.timer);
     for (const watcher of this.watchers) watcher.dispose();
     for (const disposable of this.viewDisposables) disposable.dispose();
@@ -111,20 +108,18 @@ class UsageViewProvider implements vscode.Disposable {
   resolveWebviewView(view: vscode.WebviewView): void {
     for (const disposable of this.viewDisposables) disposable.dispose();
     this.invalidate();
-    if (this.activeViewId) this.collab.unbindView(this.activeViewId);
+    if (this.collab.viewId) this.collab.unbindView(this.collab.viewId);
     this.view = view;
-    this.activeViewId = `view-${randomUUID()}`;
     this.webviewReady = false;
-    const viewId = this.activeViewId;
-    this.collab.bindView(viewId);
+    this.collab.bindView();
 
     this.viewDisposables = [
       view.webview.onDidReceiveMessage((message: WebviewMessage) => {
-        const currentViewId = this.activeViewId;
+        const currentViewId = this.collab.viewId;
         if (!currentViewId || this.view !== view) return;
         if (message?.type === 'ready') {
           this.webviewReady = true;
-          this.postCollabInit(view, currentViewId);
+          this.postCollabInit();
           this.refreshIfReady();
         } else if (message?.type === 'refresh') {
           void this.refresh(true);
@@ -146,22 +141,17 @@ class UsageViewProvider implements vscode.Disposable {
           // VS Code discards the hidden document. Rotate viewId so stale responses cannot land on reveal.
           this.webviewReady = false;
           this.invalidate();
-          if (this.view === view) {
-            const nextViewId = `view-${randomUUID()}`;
-            this.activeViewId = nextViewId;
-            this.collab.bindView(nextViewId);
-          }
+          if (this.view === view) this.collab.bindView();
         }
       }),
       view.onDidDispose(() => {
         if (this.view === view) {
           this.invalidate();
-          if (this.activeViewId) this.collab.unbindView(this.activeViewId);
+          if (this.collab.viewId) this.collab.unbindView(this.collab.viewId);
           const toDispose = this.viewDisposables;
           this.viewDisposables = [];
           for (const disposable of toDispose) disposable.dispose();
           this.view = undefined;
-          this.activeViewId = undefined;
           this.webviewReady = false;
         }
       })
@@ -201,17 +191,16 @@ class UsageViewProvider implements vscode.Disposable {
     };
   }
 
-  private postCollabInit(view: vscode.WebviewView, viewId: string): void {
-    if (this.disposed || this.view !== view || this.activeViewId !== viewId || !this.webviewReady) {
-      return;
-    }
+  private postCollabInit(context = this.collab.describeContextSync()): void {
+    const viewId = this.collab.viewId;
+    if (this.disposed || !this.view || !viewId || !this.webviewReady) return;
     const init: CollabInitMessage = {
       protocol: 1,
       type: 'collab.init',
       viewId,
-      context: this.collab.describeContextSync()
+      context
     };
-    void view.webview.postMessage(init);
+    void this.view.webview.postMessage(init);
   }
 
   private async handleCollabMessage(
@@ -221,9 +210,8 @@ class UsageViewProvider implements vscode.Disposable {
   ): Promise<void> {
     const response = await this.collab.handleRawMessage(message);
     if (!response) return;
-    if (this.disposed || this.view !== view || this.activeViewId !== viewId || !this.webviewReady) {
-      return;
-    }
+    if (this.disposed || this.view !== view || !this.webviewReady) return;
+    if (this.collab.viewId !== (response.nextViewId ?? viewId)) return;
     void view.webview.postMessage(response);
   }
 
@@ -247,10 +235,7 @@ class UsageViewProvider implements vscode.Disposable {
 
   workspaceChanged(): void {
     this.resetUsage();
-    this.collab.invalidateEnvironment();
-    if (this.view && this.activeViewId && this.webviewReady) {
-      this.postCollabInit(this.view, this.activeViewId);
-    }
+    this.postCollabInit(this.collab.invalidateEnvironment());
     this.refreshIfReady();
   }
 
@@ -425,11 +410,6 @@ class UsageViewProvider implements vscode.Disposable {
       this.configureWatchers();
     }
     if (affectsCollabDataRoot) {
-      // A different data directory can have the same workspace folder and group IDs.
-      if (this.activeViewId) {
-        this.activeViewId = 'view-' + randomUUID();
-        this.collab.bindView(this.activeViewId);
-      }
       this.workspaceChanged();
       return;
     }

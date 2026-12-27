@@ -81,10 +81,13 @@ export function isCollabMessage(raw: unknown): boolean {
   return isRecord(raw) && typeof raw.type === 'string' && raw.type.startsWith('collab.');
 }
 
-export function decodeCollabRequest(raw: unknown): DecodeCollabResult {
+export function decodeCollabRequest(raw: unknown, activeViewId?: string): DecodeCollabResult {
   if (!isRecord(raw)) return invalid('', '', 'Collaboration message must be an object.');
   const requestId = isOpaqueId(raw.requestId) ? raw.requestId : '';
   const viewId = isOpaqueId(raw.viewId) ? raw.viewId : '';
+  if (activeViewId && viewId && requestId && viewId !== activeViewId) {
+    return { ok: false, requestId, viewId, error: { code: 'INVALID_VIEW', message: 'Sidebar view is no longer active.' } };
+  }
 
   let serializedBytes = 0;
   try {

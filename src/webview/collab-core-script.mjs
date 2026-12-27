@@ -332,23 +332,21 @@ export const COLLAB_CORE_SCRIPT = `
 
     function initCollaboration(message) {
       const context = message.context;
-      const changed = currentViewId !== message.viewId || context.status !== 'ready' ||
-        context.selectedRootId !== state.context.selectedRootId;
-      currentViewId = message.viewId;
-      if (changed) {
-        resetCollaboration(context);
-        if (context.status === 'ready') state.activeGroupId = state.activeGroupByRoot[context.selectedRootId];
-        if (context.status !== 'ready') renderWorkspace();
-        else {
-          renderContextBar();
-          renderNotice();
-          renderCollabStats();
-        }
-      } else {
+      // A reorder can arrive while editing or before the host receives a root selection.
+      if (currentViewId === message.viewId && context.status === state.context.status &&
+          (state.switching || (context.status === 'ready' && context.selectedRootId === state.context.selectedRootId))) {
         state.context = context;
-        if (!hasDraft()) state.stack = [];
+        renderContextBar();
+        return;
       }
-      if (context.status === 'ready') void refreshCollaboration();
+      currentViewId = message.viewId;
+      resetCollaboration(context);
+      if (context.status !== 'ready') return renderWorkspace();
+      state.activeGroupId = state.activeGroupByRoot[context.selectedRootId];
+      renderContextBar();
+      renderNotice();
+      renderCollabStats();
+      void refreshCollaboration();
     }
 
     function mergePage(previous, incoming, key) {
@@ -432,7 +430,7 @@ export const COLLAB_CORE_SCRIPT = `
       const rootId = options?.rootId;
       const groupId = options?.groupId;
       const switching = rootId || (groupId && groupId !== state.activeGroupId);
-      if (state.switching && !switching) return;
+      if (state.switching) return;
       if (switching) {
         resetCollaboration({ ...state.context, selectedRootId: rootId || state.context.selectedRootId });
         state.switching = true;
@@ -442,6 +440,7 @@ export const COLLAB_CORE_SCRIPT = `
         collabMain.append(element('div', 'loading', '正在切换协作范围…'));
       }
       const serial = ++snapshotSerial;
+      const initialContext = state.context;
       const baseline = isOverviewPaging(options) ? state.overviewRevision : undefined;
       let res = rootId ? await sendCollab('collab.selectRoot', { rootId }) : await sendCollab('collab.snapshot', {
         ...(options?.groupId !== undefined ? { groupId: options.groupId } : state.activeGroupId ? { groupId: state.activeGroupId } : {}),
@@ -450,12 +449,18 @@ export const COLLAB_CORE_SCRIPT = `
         ...(options?.independentAfter ? { independentAfter: options.independentAfter } : {})
       }, { expectedStateRevision: baseline });
       if (serial !== snapshotSerial) return;
+      if (rootId && res.nextViewId) currentViewId = res.nextViewId;
       if (options?.keepReceiver) {
         res = await restoreReceiverPage(res, options.keepReceiver, serial);
         if (serial !== snapshotSerial) return;
       }
       state.switching = false;
       const context = res.data?.context;
+      if (context && initialContext !== state.context) {
+        // A newer init already supplied the current root order and labels.
+        context.roots = state.context.roots;
+        context.projectLabel = context.roots.find(root => root.id === context.selectedRootId)?.label;
+      }
       if (!res.ok || (hasDraft() && context?.status === 'unavailable' &&
           context.selectedRootId === state.context.selectedRootId)) {
         setNotice('error', '协作状态读取失败', res.error?.message || context?.error?.message || '请重试。');
@@ -588,6 +593,7 @@ export const COLLAB_CORE_SCRIPT = `
 
       if (ctx.roots && ctx.roots.length > 1) {
         const rootSelect = element('select', 'select-input');
+        rootSelect.disabled = state.switching;
         rootSelect.setAttribute('aria-label', '选择项目工作区');
         if (!ctx.selectedRootId) {
           const placeholder = element('option', undefined, '选择项目工作区...');

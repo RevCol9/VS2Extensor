@@ -53,18 +53,15 @@ function setupController(initial) {
   });
 
   /**
-   * @param {string} viewId
    * @param {string} type
    * @param {Record<string, unknown>} [payload]
    */
-  const send = async (viewId, type, payload = {}) => {
-    const res = await controller.handleRawMessage({
-      protocol: 1,
-      type,
-      requestId: `req-${++seq}`,
-      viewId,
-      payload
-    });
+  const message = (type, payload = {}) => ({
+    protocol: 1, type, requestId: `req-${++seq}`, viewId: controller.viewId, payload
+  });
+  /** @param {string} type @param {Record<string, unknown>} [payload] */
+  const send = async (type, payload) => {
+    const res = await controller.handleRawMessage(message(type, payload));
     assert.ok(res, `Expected response for ${type}`);
     return res;
   };
@@ -72,6 +69,7 @@ function setupController(initial) {
   return {
     controller,
     workerClient,
+    message,
     send,
     getCloseCalls: () => closeCalls,
     getPersistedRootId: () => persistedRootId,
@@ -111,11 +109,12 @@ async function bindingRace(t, delayPath = false) {
   await Promise.all([dataA, dataB, repoA, repoB].map(path => mkdir(path)));
   const gate = pauseOnce();
   const root = { id: 'root-a', label: 'A', fsPath: repoA, scheme: 'file' };
+  let target = '';
   const host = setupController({
     dataRoot: dataA, roots: [root],
     async resolveRealPath(path) {
       if (delayPath) await gate.pause();
-      return realpath(path);
+      return realpath(target || path);
     }
   });
   host.controller.bindView('view');
@@ -124,9 +123,89 @@ async function bindingRace(t, delayPath = false) {
     await host.controller.dispose();
     await rm(base, { recursive: true, force: true });
   });
-  const snapshot = () => host.send('view', 'collab.snapshot');
-  return { ...host, dataA, dataB, repoB, root, gate, snapshot };
+  const snapshot = () => host.send('collab.snapshot');
+  return { ...host, dataA, dataB, repoB, root, gate, snapshot, retarget: () => { target = repoB; } };
 }
+
+test('01 removing B or switching A-B-A rejects delayed requests before opening either project', async t => {
+  const host = await bindingRace(t);
+  const rootB = { ...host.root, id: 'root-b', label: 'B', fsPath: host.repoB };
+  const roots = [host.root, rootB];
+  host.setRoots(roots);
+  const select = (/** @type {string} */ rootId) => host.send('collab.selectRoot', { rootId });
+  const first = await select('root-a');
+  assert.ok(first.ok && first.nextViewId);
+  const fromA = { ...host.message('collab.createGroup', { name: 'late A' }), expectedStateRevision: first.stateRevision };
+  const oldSelection = host.message('collab.selectRoot', { rootId: 'root-b' });
+  const second = await select('root-b');
+  assert.ok(second.ok && second.nextViewId);
+  assert.equal(second.stateRevision, first.stateRevision);
+  const fromB = host.message('collab.createGroup', { name: 'late B' });
+  const back = await select('root-a');
+  assert.ok(back.ok && back.nextViewId);
+  assert.equal(new Set([first.nextViewId, second.nextViewId, back.nextViewId]).size, 3);
+
+  let opens = 0;
+  const open = host.workerClient.open.bind(host.workerClient);
+  host.workerClient.open = (...args) => { opens++; return open(...args); };
+  for (const request of [fromA, fromB, oldSelection]) {
+    const stale = await host.controller.handleRawMessage(request);
+    assert.ok(stale && !stale.ok && stale.error.code === 'INVALID_VIEW');
+  }
+  const malformed = await host.controller.handleRawMessage({ ...fromA, payload: null });
+  assert.ok(malformed && !malformed.ok && malformed.error.code === 'INVALID_VIEW');
+  assert.equal(opens, 0);
+  assert.equal(host.getPersistedRootId(), 'root-a');
+  const selectedB = await select('root-b');
+  assert.ok(selectedB.ok && selectedB.data && 'groups' in selectedB.data);
+  assert.deepEqual(selectedB.data.groups, []);
+  const delayed = host.message('collab.createGroup', { name: 'for removed B' });
+  const context = host.setRoots([host.root]);
+  assert.equal(context.selectedRootId, 'root-a');
+  assert.equal(host.getPersistedRootId(), undefined);
+  opens = 0;
+  const stale = await host.controller.handleRawMessage(delayed);
+  assert.ok(stale && !stale.ok && stale.error.code === 'INVALID_VIEW');
+  assert.equal(opens, 0);
+  const current = await host.snapshot();
+  assert.ok(current.ok && current.data && 'groups' in current.data);
+  assert.deepEqual(current.data.groups, []);
+  host.setRoots(roots);
+  const checkB = await select('root-b');
+  assert.ok(checkB.ok && checkB.data && 'groups' in checkB.data);
+  assert.deepEqual(checkB.data.groups, []);
+  assert.ok((await host.send('collab.createGroup', { name: 'current B' })).ok);
+});
+
+test('01 the view is pinned before the first open, including data root and trust round trips', async t => {
+  const host = await bindingRace(t);
+  for (const change of [
+    () => { host.setDataRoot(host.dataB); host.setDataRoot(host.dataA); },
+    () => { host.setTrusted(false); host.setTrusted(true); },
+    () => { host.root.fsPath = host.repoB; }
+  ]) {
+    const request = host.message('collab.createGroup', { name: 'delayed' });
+    change();
+    const stale = await host.controller.handleRawMessage(request);
+    assert.ok(stale && !stale.ok && stale.error.code === 'INVALID_VIEW');
+    assert.notEqual(host.controller.viewId, request.viewId);
+  }
+  assert.deepEqual(await readdir(host.dataA), []);
+  assert.deepEqual(await readdir(host.dataB), []);
+});
+
+test('01 a changed real path cannot redirect a write even without a folder event', async t => {
+  const host = await bindingRace(t);
+  assert.ok((await host.snapshot()).ok);
+  const write = host.message('collab.createGroup', { name: 'old' });
+  host.retarget();
+  const stale = await host.controller.handleRawMessage(write);
+  assert.ok(stale && !stale.ok && stale.error.code === 'INVALID_VIEW');
+  assert.notEqual(host.controller.viewId, write.viewId);
+  const fresh = await host.snapshot();
+  assert.ok(fresh.ok && fresh.data && 'groups' in fresh.data);
+  assert.deepEqual(fresh.data.groups, []);
+});
 
 test('F09 a delayed path resolution cannot create storage after the environment changes', async t => {
   for (const change of ['data root', 'trust', 'trust before event', 'data root before event',
@@ -135,7 +214,7 @@ test('F09 a delayed path resolution cannot create storage after the environment 
     let opens = 0;
     const open = host.workerClient.open.bind(host.workerClient);
     host.workerClient.open = (...args) => { opens++; return open(...args); };
-    const pending = host.send('view', 'collab.createGroup', { name: 'Stale' });
+    const pending = host.send('collab.createGroup', { name: 'Stale' });
     await host.gate.waiting;
     switch (change) {
       case 'data root': host.setDataRoot(host.dataB); break;
@@ -196,7 +275,7 @@ test('F09 concurrent initial reads share one live project connection', async t =
     assert.ok(result.ok && result.data && 'context' in result.data && result.data.context.status === 'ready');
   }
   assert.equal(new Set(attempts).size, 1);
-  assert.ok((await host.send('view', 'collab.createGroup', { name: 'Shared' })).ok);
+  assert.ok((await host.send('collab.createGroup', { name: 'Shared' })).ok);
   assert.equal(new Set(attempts).size, 1);
 });
 
@@ -204,9 +283,12 @@ test('F09 an old selection finishing persistence cannot detach the next selected
   const host = await bindingRace(t);
   host.setRoots([host.root, { ...host.root, id: 'root-b', fsPath: host.repoB }]);
   host.setOnPersist(host.gate.pause);
-  const pending = host.send('view', 'collab.selectRoot', { rootId: 'root-a' });
+  const delayed = host.message('collab.createGroup', { name: 'before selection' });
+  const pending = host.send('collab.selectRoot', { rootId: 'root-a' });
   await host.gate.waiting;
-  const selected = await host.send('view', 'collab.selectRoot', { rootId: 'root-b' });
+  const rejected = await host.controller.handleRawMessage(delayed);
+  assert.ok(rejected && !rejected.ok && rejected.error.code === 'INVALID_VIEW');
+  const selected = await host.send('collab.selectRoot', { rootId: 'root-b' });
   assert.ok(selected.ok && selected.data && 'context' in selected.data);
   assert.equal(selected.data.context.selectedRootId, 'root-b');
   const closes = host.getCloseCalls();
@@ -214,7 +296,7 @@ test('F09 an old selection finishing persistence cannot detach the next selected
   const stale = await pending;
   assert.ok(!stale.ok && stale.error.code === 'INVALID_VIEW');
   assert.equal(host.getCloseCalls(), closes);
-  assert.ok((await host.send('view', 'collab.createGroup', { name: 'B' })).ok);
+  assert.ok((await host.send('collab.createGroup', { name: 'B' })).ok);
 });
 
 for (const late of ['success', 'failure']) {
@@ -235,7 +317,7 @@ for (const late of ['success', 'failure']) {
     const pending = host.snapshot();
     await host.gate.waiting;
     host.setDataRoot(host.dataB);
-    assert.ok((await host.send('view', 'collab.createGroup', { name: 'Current' })).ok);
+    assert.ok((await host.send('collab.createGroup', { name: 'Current' })).ok);
     host.gate.release();
     const stale = await pending;
     assert.ok(!stale.ok && stale.error.code === 'INVALID_VIEW');
@@ -324,10 +406,10 @@ test('07 controller rejects ambiguous roots, closes on root/dataRoot/trust chang
       ]
     });
     dup.controller.bindView('v-dup');
-    const dupSnap = await dup.send('v-dup', 'collab.snapshot');
+    const dupSnap = await dup.send('collab.snapshot');
     assert.ok(dupSnap.ok && dupSnap.data && 'context' in dupSnap.data);
     assert.equal(dupSnap.data.context.status, 'select_root');
-    const dupSel = await dup.send('v-dup', 'collab.selectRoot', { rootId: 'dup-id' });
+    const dupSel = await dup.send('collab.selectRoot', { rootId: 'dup-id' });
     assert.equal(dupSel.ok, false);
     assert.equal(dupSel.ok ? '' : dupSel.error.code, 'INVALID_INPUT');
 
@@ -337,11 +419,11 @@ test('07 controller rejects ambiguous roots, closes on root/dataRoot/trust chang
       roots: [{ id: 'id-a', label: 'A', fsPath: repoA, scheme: 'file' }]
     });
     host.controller.bindView('v1');
-    const createdA = await host.send('v1', 'collab.createGroup', { name: 'GroupA' });
+    const createdA = await host.send('collab.createGroup', { name: 'GroupA' });
     assert.equal(createdA.ok, true);
-    const sesA = await host.send('v1', 'collab.createSession', { agent: 'Codex', name: 'S', role: 'Dev' });
+    const sesA = await host.send('collab.createSession', { agent: 'Codex', name: 'S', role: 'Dev' });
     assert.ok(sesA.ok && sesA.data && 'sessionId' in sesA.data);
-    const oldPreview = await host.send('v1', 'collab.restorePreview', { sessionId: sesA.data.sessionId });
+    const oldPreview = await host.send('collab.restorePreview', { sessionId: sesA.data.sessionId });
     assert.ok(oldPreview.ok && oldPreview.data && 'previewId' in oldPreview.data);
 
     const closesBeforeMulti = host.getCloseCalls();
@@ -351,13 +433,13 @@ test('07 controller rejects ambiguous roots, closes on root/dataRoot/trust chang
     ]);
     assert.equal(multiCtx.status, 'select_root');
     assert.ok(host.getCloseCalls() > closesBeforeMulti);
-    const multiSnap = await host.send('v1', 'collab.snapshot');
+    const multiSnap = await host.send('collab.snapshot');
     assert.ok(multiSnap.ok && multiSnap.data && 'context' in multiSnap.data);
     assert.equal(multiSnap.data.context.status, 'select_root');
 
-    const selA = await host.send('v1', 'collab.selectRoot', { rootId: 'id-a' });
+    const selA = await host.send('collab.selectRoot', { rootId: 'id-a' });
     assert.equal(selA.ok, true);
-    const staleCopy = await host.send('v1', 'collab.copyRestore', { previewId: oldPreview.data.previewId });
+    const staleCopy = await host.send('collab.copyRestore', { previewId: oldPreview.data.previewId });
     assert.equal(staleCopy.ok, false);
     assert.equal(staleCopy.ok ? '' : staleCopy.error.code, 'PREVIEW_STALE');
 
@@ -365,15 +447,15 @@ test('07 controller rejects ambiguous roots, closes on root/dataRoot/trust chang
     const closesBeforeDataChange = host.getCloseCalls();
     host.setDataRoot(dataRoot2);
     assert.ok(host.getCloseCalls() > closesBeforeDataChange, 'changing dataRoot must close existing worker');
-    const snapRoot2 = await host.send('v1', 'collab.snapshot');
+    const snapRoot2 = await host.send('collab.snapshot');
     assert.ok(snapRoot2.ok && snapRoot2.data && 'groups' in snapRoot2.data);
     assert.deepEqual(snapRoot2.data.groups, []);
 
     host.setDataRoot('relative/invalid-root');
-    const snapInvalid = await host.send('v1', 'collab.snapshot');
+    const snapInvalid = await host.send('collab.snapshot');
     assert.ok(snapInvalid.ok && snapInvalid.data && 'context' in snapInvalid.data);
     assert.equal(snapInvalid.data.context.status, 'unavailable');
-    const createInvalid = await host.send('v1', 'collab.createGroup', { name: 'ShouldFail' });
+    const createInvalid = await host.send('collab.createGroup', { name: 'ShouldFail' });
     assert.equal(createInvalid.ok, false);
 
     // Restore valid dataRoot1, verify race protection during handleSelectRoot
@@ -383,19 +465,19 @@ test('07 controller rejects ambiguous roots, closes on root/dataRoot/trust chang
       currentHost.setOnPersist(undefined);
       currentHost.setRoots([{ id: 'id-b', label: 'B', fsPath: repoB, scheme: 'file' }]);
     });
-    const racedSelect = await host.send('v1', 'collab.selectRoot', { rootId: 'id-b' });
+    const racedSelect = await host.send('collab.selectRoot', { rootId: 'id-b' });
     assert.equal(racedSelect.ok, false);
     assert.equal(racedSelect.ok ? '' : racedSelect.error.code, 'INVALID_VIEW');
 
     // 4. Revoking trust closes active worker and blocks disk writes on fresh dataRoot3
     host.setDataRoot(dataRoot1);
-    const activeBeforeUntrust = await host.send('v1', 'collab.snapshot');
+    const activeBeforeUntrust = await host.send('collab.snapshot');
     assert.equal(activeBeforeUntrust.ok, true);
     const closesBeforeUntrust = host.getCloseCalls();
     host.setDataRoot(dataRoot3);
     host.setTrusted(false);
     assert.ok(host.getCloseCalls() > closesBeforeUntrust);
-    const untrustedCreate = await host.send('v1', 'collab.createGroup', { name: 'NoDisk' });
+    const untrustedCreate = await host.send('collab.createGroup', { name: 'NoDisk' });
     assert.equal(untrustedCreate.ok, false);
     assert.equal(untrustedCreate.ok ? '' : untrustedCreate.error.code, 'UNTRUSTED');
     assert.deepEqual(await readdir(dataRoot3), []);
@@ -580,13 +662,15 @@ test('07 extension binding survives root reordering, drops removed root, isolate
     const selectedA = await sendCollab(afterTrustInit.viewId, 'collab.selectRoot', { rootId: rootAOption.id });
     assert.equal(selectedA.ok, true);
     assert.equal(selectedA.data.context.projectLabel, 'repo-a');
-    const grpA = await sendCollab(afterTrustInit.viewId, 'collab.createGroup', { name: 'RepoAGroup' });
+    const viewA = selectedA.nextViewId;
+    assert.ok(isOpaqueId(viewA) && viewA !== afterTrustInit.viewId);
+    const grpA = await sendCollab(viewA, 'collab.createGroup', { name: 'RepoAGroup' });
     assert.equal(grpA.ok, true);
-    const sesA = await sendCollab(afterTrustInit.viewId, 'collab.createSession', {
+    const sesA = await sendCollab(viewA, 'collab.createSession', {
       agent: 'Codex', name: 'A-Session', role: 'Dev'
     });
     assert.ok(sesA.ok);
-    const preReorderPreview = await sendCollab(afterTrustInit.viewId, 'collab.restorePreview', {
+    const preReorderPreview = await sendCollab(viewA, 'collab.restorePreview', {
       sessionId: sesA.data.sessionId
     });
     assert.ok(preReorderPreview.ok);
@@ -597,11 +681,15 @@ test('07 extension binding survives root reordering, drops removed root, isolate
       { name: 'repo-a', uri: { fsPath: repoA, scheme: 'file' } }
     ];
     callbacks.folders();
+    const reordered = [...posted].reverse().find(m => m.type === 'collab.init');
+    assert.equal(reordered.viewId, viewA);
+    assert.equal(reordered.context.roots[0].label, 'repo-b');
     view.visible = false;
     callbacks.visible();
     view.visible = true;
     callbacks.visible();
     const reorderedInit = await openPanel();
+    assert.notEqual(reorderedInit.viewId, viewA);
     assert.equal(reorderedInit.context.status, 'ready');
     assert.equal(reorderedInit.context.projectLabel, 'repo-a');
     const reorderedSnap = await sendCollab(reorderedInit.viewId, 'collab.snapshot');
@@ -614,11 +702,18 @@ test('07 extension binding survives root reordering, drops removed root, isolate
     assert.equal(oldPreviewCopy.ok, false);
     assert.equal(oldPreviewCopy.error.code, 'PREVIEW_STALE');
 
-    // 4. Remove repoA ([repoB, repoA, repoC] -> [repoB, repoC]): must clear persisted choice and require re-selection
-    workspaceFolders = [
-      { name: 'repo-b', uri: { fsPath: repoB, scheme: 'file' } },
-      { name: 'repo-c', uri: { fsPath: repoC, scheme: 'file' } }
-    ];
+    // 4. Remove the selected root. The same document now targets the sole remaining folder.
+    workspaceFolders = [workspaceFolders[0]];
+    callbacks.folders();
+    const removed = [...posted].reverse().find(m => m.type === 'collab.init');
+    assert.notEqual(removed.viewId, reorderedInit.viewId);
+    assert.equal(removed.context.projectLabel, 'repo-b');
+    const late = await sendCollab(reorderedInit.viewId, 'collab.createGroup', { name: 'obsolete' });
+    assert.ok(!late.ok && late.error.code === 'INVALID_VIEW');
+    const onlyB = await sendCollab(removed.viewId, 'collab.snapshot');
+    assert.ok(onlyB.ok);
+    assert.deepEqual(onlyB.data.groups, []);
+    workspaceFolders = [...workspaceFolders, { name: 'repo-c', uri: { fsPath: repoC, scheme: 'file' } }];
     callbacks.folders();
     const removedInit = await openPanel();
     assert.equal(removedInit.context.status, 'select_root');
@@ -638,6 +733,7 @@ test('07 extension binding survives root reordering, drops removed root, isolate
     configuredDataDir = dataRoot2;
     callbacks.config({ affectsConfiguration: (/** @type {string} */ key) => key === 'extensor' || key === 'extensor.antigravityDataDir' });
     const data2Init = await openPanel();
+    assert.notEqual(data2Init.viewId, reselectA.nextViewId);
     assert.equal(data2Init.context.status, 'ready');
     const data2Snap = await sendCollab(data2Init.viewId, 'collab.snapshot');
     assert.equal(data2Snap.ok, true);
