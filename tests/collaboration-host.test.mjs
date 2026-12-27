@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveProjectIdentity } from '../src/collaboration/domain/identity';
 import { CollaborationHostController } from '../src/collaboration/host/controller';
 import { decodeCollabRequest } from '../src/collaboration/host/protocol';
 import { formatHandoffPayload, redactCredentials } from '../src/collaboration/host/sanitize';
@@ -66,9 +67,13 @@ function createFaultWorkerEntry(base, rules) {
   };
 }
 
+/** @typedef {import('../src/collaboration/host/controller').CollaborationHostDependencies} HostDependencies */
+
 /**
  * @param {import('node:test').TestContext} t
- * @param {{ approvePairing?: import('../src/collaboration/host/pairing').ApprovePairing, environmentId?: string, trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean, clipboardFails?: boolean, onCopy?: () => Promise<void>, workerClient?: CollaborationWorkerClient, openPull?: import('../src/collaboration/host/controller').CollaborationHostDependencies['openPull'], resolveRealPath?: (path: string) => Promise<string> }} [options]
+ * @param {{ environmentId?: string, trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean,
+ *   clipboardFails?: boolean, onCopy?: () => Promise<void>, workerClient?: CollaborationWorkerClient } &
+ *   Pick<HostDependencies, 'approvePairing' | 'openPull' | 'onPullStatus' | 'resolveRealPath'>} [options]
  */
 async function setupHost(t, options = {}) {
   const base = await mkdtemp(join(tmpdir(), 'extensor-m04-'));
@@ -103,6 +108,7 @@ async function setupHost(t, options = {}) {
     resolveRealPath: options.resolveRealPath,
     approvePairing: options.approvePairing,
     openPull: options.openPull,
+    onPullStatus: options.onPullStatus,
     codexAvailable: async () => !!options.openPull,
     getWorkspaceState: () => ({
       trusted,
@@ -1014,6 +1020,200 @@ test('M06-07 view teardown and root switches release only the current terminal c
   }
   env.setTrusted(false);
   assert.ok(channels.every(c => c.signal.aborted));
+});
+
+/** @param {import('node:test').TestContext} t */
+async function setupPullStatus(t) {
+  const other = new CollaborationWorkerClient(WORKER_PATH);
+  t.after(() => other.dispose());
+  /** @type {import('../src/collaboration/host/types').CollabPullStatusMessage[]} */
+  const messages = [];
+  /** @type {{ owner: string, bindingId: string, signal: AbortSignal, close: () => void, onClose: () => void,
+   *   connection: import('../src/collaboration/storage/worker-client').ProjectConnection }[]} */
+  const channels = [];
+  const environmentId = 'local:win32';
+  const env = await setupHost(t, {
+    multiRoot: true, environmentId, resolveRealPath: async path => path,
+    onPullStatus(message) { messages.push(message); },
+    async openPull({ connection }, binding, signal, _current, onClose, owner) {
+      const key = { owner, bindingId: binding.id };
+      const result = await connection.mutate('pull', { action: 'connect', ...key });
+      if (!result.ok || result.data !== true) return false;
+      // The terminal queues disconnect before notifying the Host, including on abort.
+      const close = () => {
+        signal.removeEventListener('abort', close);
+        if (connection.isActive()) void connection.mutate('pull', { action: 'disconnect', ...key });
+        onClose();
+      };
+      signal.addEventListener('abort', close, { once: true });
+      channels.push({ ...key, signal, close, onClose, connection });
+      return true;
+    }
+  });
+  const project = resolveProjectIdentity({ environmentId, rootPath: env.rootA,
+    platform: process.platform === 'win32' ? 'win32' : 'posix' });
+  assert.ok(project.ok);
+  const opened = await other.open(env.dataRoot, project.projectId);
+  assert.ok(opened.ok);
+  const peer = opened.data;
+  const sessionId = 'pull-session';
+  assert.ok((await peer.mutate('createGroup', { id: 'g', name: 'Team' })).ok);
+  assert.ok((await peer.mutate('createSession', { id: sessionId, agent: 'Codex', name: 'A', role: 'Dev' })).ok);
+  const joined = await peer.mutate('joinGroup', {
+    sessionId, groupId: 'g', membershipId: 'm', topics: ['api'], joinedAtMs: 1
+  });
+  assert.ok(joined.ok);
+  let revision = joined.stateRevision;
+  async function bind(/** @type {string} */ nativeSessionId) {
+    // The Host simulates the Windows terminal entry point. The Worker checks its own platform.
+    const source = { environmentId: 'local:' + process.platform, adapterId: 'codex',
+      installationId: 'private-install', nativeSessionId, nativeAgentId: null };
+    const bound = await peer.mutate('bindSession', { sessionId, source, expectedStateRevision: revision });
+    assert.ok(bound.ok);
+    revision = bound.stateRevision;
+    return revision;
+  }
+  await bind('private-thread-A-12345678');
+  env.controller.bindView('initial');
+  const view = await env.selectRoot('initial', 'root-0');
+
+  /** @param {string} type @param {Record<string, unknown>} [extra] */
+  async function send(type, extra = {}) {
+    const viewId = env.controller.viewId;
+    assert.ok(viewId);
+    const response = await env.send(viewId, type, { sessionId, ...extra },
+      type === 'collab.getSession' ? undefined : revision);
+    if (!response.ok) assert.fail(type + ': ' + response.error.code);
+    const wire = JSON.stringify([response, messages]);
+    assert.doesNotMatch(wire, /pullBinding|bindingId|owner|private-thread|private-install|other-window/i);
+    for (const { owner, bindingId } of channels) {
+      assert.ok(!wire.includes(owner) && !wire.includes(bindingId));
+    }
+    return response.data;
+  }
+  async function start() {
+    await send('collab.openPull');
+    const channel = channels.at(-1);
+    assert.ok(channel?.owner);
+    return channel;
+  }
+  async function status(/** @type {import('../src/collaboration/host/types').PullStatus} */ expected) {
+    const data = await send('collab.getSession');
+    assert.ok(data && 'detail' in data);
+    assert.equal(data.bindingSuffix, '12345678');
+    assert.equal(data.pullStatus, expected);
+    assert.ok(typeof data.pullVersion === 'number' && Number.isSafeInteger(data.pullVersion));
+    return data.pullVersion;
+  }
+  return { env, view, sessionId, peer, bind, send, start, status, messages };
+}
+
+test('M08-02 natural close notifies the current view, while explicit stop returns to bound', async t => {
+  const { env, sessionId, status, start, send, messages } = await setupPullStatus(t);
+  const bound = await status('bound');
+  const first = await start();
+  const live = await status('connected');
+  assert.ok(live > bound);
+  await send('collab.getSession', { pendingOnly: true });
+  await send('collab.getSession', { beforeSeq: 2 });
+  env.controller.bindView('reopened');
+  first.close();
+  const notice = messages.at(-1);
+  assert.ok(notice && notice.pullVersion > live);
+  const interrupted = await status('interrupted');
+  assert.deepEqual(notice, {
+    protocol: 1, type: 'collab.pullStatus', viewId: 'reopened', sessionId,
+    pullStatus: 'interrupted', pullVersion: interrupted
+  });
+  const next = await start();
+  assert.notEqual(next.owner, first.owner);
+  const reconnected = await status('connected');
+  assert.ok(reconnected > interrupted);
+  await send('collab.stopPull');
+  assert.ok(await status('bound') > reconnected);
+  assert.deepEqual(messages.map(m => m.pullStatus), ['connected', 'interrupted', 'connected', 'bound']);
+});
+
+test('M08-02 switching projects discards authentication even if the old owner persists', async t => {
+  const { env, view, peer, start, status, messages } = await setupPullStatus(t);
+  const first = await start();
+  const away = await env.selectRoot(view, 'root-1');
+  // Model a lost disconnect without depending on whether Worker shutdown won the race.
+  const stale = await peer.mutate('pull', { action: 'connect', owner: first.owner, bindingId: first.bindingId });
+  assert.ok(stale.ok && stale.data === true);
+  await env.selectRoot(away, 'root-0');
+  await status('unknown');
+  await start();
+  const count = messages.length;
+  first.onClose();
+  await status('connected');
+  assert.equal(messages.length, count);
+});
+
+for (const changed of ['owner', 'binding']) {
+  test('M08-02 reopening detail detects another window changing only the pull ' + changed, async t => {
+    const { peer, start, status, messages, bind, sessionId } = await setupPullStatus(t);
+    const local = await start();
+    const live = await status('connected');
+    let { bindingId, owner } = local;
+    if (changed === 'owner') {
+      owner = 'other-window';
+    } else {
+      // Keep both the visible suffix and the owner identical to isolate the binding generation.
+      await bind('private-thread-B-12345678');
+      const current = await peer.query('getBinding', { sessionId });
+      assert.ok(current.ok && current.data && current.data.id !== bindingId);
+      bindingId = current.data.id;
+    }
+    const takeover = await peer.mutate('pull', { action: 'connect', owner, bindingId });
+    assert.ok(takeover.ok && takeover.data === true);
+    assert.ok(await status('unknown') > live);
+    assert.ok(local.signal.aborted);
+    assert.equal(messages.at(-1)?.pullStatus, 'unknown');
+    await status('unknown');
+  });
+}
+
+test('M08-02 same-suffix rebind clears interruption and remote revoke suppresses late close', async t => {
+  const { peer, sessionId, start, status, bind, send, messages } = await setupPullStatus(t);
+  const first = await start();
+  first.close();
+  await status('interrupted');
+  const expectedStateRevision = await bind('private-thread-B-12345678');
+  await status('bound');
+  const replacement = await start();
+  assert.notEqual(replacement.bindingId, first.bindingId);
+  const revoked = await peer.mutate('revokeBinding', {
+    sessionId, bindingId: replacement.bindingId, expectedStateRevision
+  });
+  assert.ok(revoked.ok);
+  const page = await send('collab.getSession');
+  assert.ok(page && 'detail' in page && !('bindingSuffix' in page) && !('pullStatus' in page));
+  assert.ok(replacement.signal.aborted);
+  const count = messages.length;
+  replacement.onClose();
+  assert.equal(messages.length, count);
+});
+
+test('M08-02 a detail reply from before reconnect cannot invalidate the new channel', async t => {
+  const { start, send, status, messages } = await setupPullStatus(t);
+  const first = await start();
+  const { connection } = first;
+  const query = connection.query;
+  connection.query = async (...args) => {
+    const result = await query(...args);
+    if (args[0] === 'getSessionPage') {
+      connection.query = query;
+      first.close();
+      await start();
+    }
+    return result;
+  };
+  const late = await send('collab.getSession');
+  assert.ok(late && 'detail' in late && typeof late.pullVersion === 'number');
+  const latest = messages.at(-1);
+  assert.ok(latest?.pullStatus === 'connected' && late.pullVersion < latest.pullVersion);
+  await status('connected');
 });
 
 test('M06-04 preview approval and single-item revocation are distinct from manual delivery', async t => {
