@@ -757,6 +757,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           ' · 版本 r' + preview.stateRevision + ' · ' + preview.byteLength + ' B'),
         element('pre', 'pre-box', preview.text)
       );
+      if (typeof renderContextBudget === 'function') renderContextBudget(pBody, preview);
       const btnRow = element('div', 'btn-row');
       const copyBtn = element('button', 'primary-button', '复制交接内容（' + preview.seqs.length + ' 项）');
       copyBtn.id = 'btn-copy-handoff';
