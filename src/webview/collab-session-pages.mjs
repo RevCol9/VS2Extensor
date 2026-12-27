@@ -539,7 +539,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         const tool = session.agent === 'Antigravity' ? 'Antigravity 桌面端' : session.agent;
         idBanner.append(
           element('div', 'banner-title', tool + ' · 仅手工交接'),
-          element('div', 'field-hint', '会话身份、授权与撤权尚未核验。'),
+          element('div', 'field-hint', '目标会话身份尚未核验，不会自动发送共享内容。'),
           element('div', undefined, manualHandoffHint(page))
         );
         return idBanner;

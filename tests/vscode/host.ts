@@ -51,6 +51,9 @@ async function seedSidebarProject(worker: string, root: string, source: NativeSo
         source: id === 'model' ? source : { ...source, nativeSessionId: 'synthetic-foreign-thread' }
       }));
     }
+    for (const [id, agent] of [['desktop', 'Antigravity'], ['cli', 'agy CLI']]) {
+      success(await db.mutate('createSession', { id, name: '同名会话', agent, role: '只读核对' }));
+    }
     const revision = {
       groupId, sourceMemberId: 'model', subject: 'model.output', topic: 'api',
       risk: 'normal', status: 'active'

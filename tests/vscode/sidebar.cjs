@@ -162,6 +162,18 @@ exports.exercise = async (puppeteer, root, child) => {
       assert.doesNotMatch(text, /已连接|synthetic-previous-window|synthetic-foreign-thread|019bf87c-c342/);
       await frame.click('[aria-label="返回上一页"]');
     }
+    for (const [id, label] of [['desktop', 'Antigravity 桌面端'], ['cli', 'agy CLI']]) {
+      const row = '#ind-session-' + id;
+      await frame.waitForSelector(row, { visible: true });
+      await frame.click(row);
+      await wait('manual ' + id, () => frame.evaluate(tool =>
+        document.querySelector('#session-binding')?.innerText.includes(tool + ' · 仅手工交接'), label));
+      assert.match(await frame.$eval('#session-binding', el => el.innerText), /未入组/);
+      assert.equal(await frame.$('#btn-pair-session, #btn-open-pull, #btn-compact-codex'), null);
+      assert.ok(await frame.$eval('#collab-main', el => el.scrollWidth <= el.clientWidth + 1));
+      await frame.click('#btn-page-back');
+    }
+    console.log('Separate Antigravity and agy CLI manual profiles passed');
     await checkPendingItems();
     await frame.click('#tab-memory');
     const filter = 'select[aria-label="按状态筛选"]';

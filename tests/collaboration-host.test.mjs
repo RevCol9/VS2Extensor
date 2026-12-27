@@ -313,6 +313,54 @@ test('M08-06 the Host pins Claude pairing and pull to the stored adapter, includ
   assert.ok(!(await page()).bindingSuffix);
 });
 
+test('M08-07 same-named desktop and CLI profiles keep independent manual receipts and reject native commands', async t => {
+  const launch = t.mock.fn(async () => false);
+  const prompt = t.mock.fn(async () => undefined);
+  const env = await setupHost(t, { environmentId: 'local:win32', approvePairing: prompt,
+    openPull: launch, openClaudePull: launch, claudeAvailable: async () => true,
+    compactAvailable: () => true, compactCodex: prompt });
+  const view = 'manual';
+  env.controller.bindView(view);
+  /** @param {string} op @param {Record<string, unknown>} payload */
+  async function run(op, payload) {
+    const reply = await env.send(view, 'collab.' + op, payload);
+    if (!reply.ok) assert.fail(op + ' ' + reply.error.code);
+    return /** @type {any} */ (reply.data);
+  }
+  const { groupId } = await run('createGroup', { name: 'test' });
+  const profiles = [];
+  for (const agent of ['Antigravity', 'agy CLI']) {
+    const { sessionId } = await run('createSession', { agent, name: 'Shared', role: 'Reviewer', mode: 'auto' });
+    await run('saveProfile', { sessionId, rules: 'PRIVATE_RULES', workNote: 'PRIVATE_NOTE' });
+    const { membershipId } = await run('join', { sessionId, groupId, topics: ['api'] });
+    profiles.push({ agent, sessionId, membershipId });
+  }
+  await run('publish', { groupId, topic: 'api', subject: 'v', title: 'Spec', body: 'PUBLIC', risk: 'normal' });
+  for (const { agent, sessionId, membershipId } of profiles) {
+    const page = await env.send(view, 'collab.getSession', { sessionId });
+    assert.ok(page.ok && page.data && 'detail' in page.data);
+    assert.equal(page.data.detail.session.agent, agent);
+    assert.equal(page.data.inbox?.counts.received, 0);
+    assert.ok(!page.data.bindingSuffix && !page.data.pullAvailable && !page.data.compactAvailable);
+    for (const action of ['pairSession', 'openPull', 'compactCodex']) {
+      assert.ok(!(await env.send(view, 'collab.' + action, { sessionId }, page.stateRevision)).ok);
+    }
+    const item = { groupId, membershipId, seqs: [1] };
+    const { previewId, approval, text, targetAgent } = await run('preview', item);
+    assert.equal(targetAgent, agent);
+    assert.equal(approval, undefined);
+    assert.ok(!(await env.send(view, 'collab.approveContext', { previewId, criticalSeqs: [] })).ok);
+    await run('copy', { previewId });
+    assert.equal(env.clipboardWrites.at(-1), text);
+    assert.match(text, /PUBLIC/);
+    assert.doesNotMatch(text, /PRIVATE/);
+    assert.equal((await run('getSession', { sessionId })).inbox.counts.received, 0);
+    await run('confirmReceipt', item);
+    assert.equal((await run('getSession', { sessionId })).inbox.counts.received, 1);
+  }
+  assert.equal(launch.mock.callCount() + prompt.mock.callCount(), 0);
+});
+
 test('M06-03 switching roots ten times and disposing the host cancel pending approvals', { timeout: 15000 }, async t => {
   /** @type {() => void} */
   let ready = () => {};
