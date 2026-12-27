@@ -66,6 +66,7 @@ Pulls require a [verified local Windows x64 setup](src/collaboration/adapters/RE
 
 ## During development
 
+- **When an API changes**, [search decisions, compare versions and trace dependencies](guides/en.md#find-and-verify-decisions) to see which tests and sessions need a second look.
 - **After compaction**, [preview a restore](guides/en.md#restore-after-compaction) with saved responsibilities, current decisions, and open questions. Unrecorded chat history cannot be recovered.
 - **When switching tools**, [prepare context for the new session](guides/en.md#switch-tools). Private working notes stay out by default. Give a new target its own role.
 - **For usage alone**, open [Statistics](media/readme/statistics.png) (`统计`) without creating a group. Compare requests, tokens, cache reuse, and errors across the workspace or all projects. [Local logs](guides/en.md#usage) cannot reliably attribute usage to an individual collaboration profile.
