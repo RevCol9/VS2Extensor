@@ -41,7 +41,7 @@ function sessionUi() {
   const ui = script.runInNewContext({
     state, element, section: element, pageHeader: element, collabMain: element('main'),
     document: { getElementById() {} },
-    TOPICS: [], mergePage: new Script(COLLAB_CORE_SCRIPT + '\nmergePage').runInNewContext(),
+    TOPICS: [], ...new Script(COLLAB_CORE_SCRIPT + '\n({ mergePage, isAntigravity })').runInNewContext(),
     shortId: String, topicLabel: String, modeLabel: String, inboxStateLabel: String, nextRequestId: () => 'req',
     revisionStatusLabel: String, formatTime: String,
     setNotice(/** @type {string} */ _kind, /** @type {string} */ title) { notices.push(title); },
@@ -751,7 +751,7 @@ function scopeUi() {
     renderWorkspace = () => {
       renders.count++;
       const page = state.stack.at(-1)?.page;
-      if (!page || ['manageGroup', 'sessionDetail', 'restorePreview', 'publish', 'revisionDetail',
+      if (!page || ['manageGroup', 'createSession', 'sessionDetail', 'handoffTool', 'restorePreview', 'publish', 'revisionDetail',
           'revisionTimeline', 'pending', 'syncChecklist'].includes(page.kind)) {
         events.clear();
         elements.clear();
@@ -1438,6 +1438,7 @@ test('M08-06 Claude Code selects a local root file and sends only the profile re
 test('M08-06 unsupported Claude Code keeps manual handoff, stop and unpair without offering a new binding', async () => {
   for (const claudeAvailable of [undefined, false]) {
     const ui = pullUi();
+    ui.applySnapshotData(ui.snapshot('G'));
     await ui.open(claudeDetail({ claudeAvailable, bindingSuffix: undefined }));
     assert.match(visibleText(ui.collabMain), /Claude Code 版本.*手工交接.*核实与交接/);
     assert.equal(ui.elements.has('btn-pair-session'), false);
@@ -1459,7 +1460,7 @@ test('M08-06 unsupported Claude Code keeps manual handoff, stop and unpair witho
 });
 
 test('M08-06 only an eligible Claude Code member can launch and other agents stay manual despite stray flags', async () => {
-  for (const reason of ['paused', 'independent', 'unavailable', 'Antigravity', 'Gemini CLI', '其他']) {
+  for (const reason of ['paused', 'independent', 'unavailable', 'Antigravity', 'agy CLI', 'Gemini CLI', '其他']) {
     const ui = pullUi();
     const detail = claudeDetail({ pullStatus: 'connected' });
     if (reason === 'paused') detail.data.detail.session.mode = 'paused';
@@ -1545,6 +1546,178 @@ test('M08-06 handoff identifies the bound Claude Code root and keeps manual copy
     requests[0].resolve({ ok: true });
     await copy;
     assert.equal(requests.length, 1);
+  }
+});
+
+test('M08-07 creation and cross-tool handoff keep distinct desktop and CLI profile names', async () => {
+  const ui = pullUi();
+  await ui.open();
+  ui.events.get('btn-open-handoff')();
+  const targets = ui.elements.get('select-handoff-agent').childNodes;
+  ui.popPage();
+  ui.popPage();
+  ui.pushPage({ kind: 'createSession' });
+  const tools = ui.events.get('select-session-agent');
+  const mode = ui.elements.get('select-session-mode');
+  for (const options of [tools.node.childNodes, targets]) {
+    for (const agent of ['Antigravity', 'agy CLI', 'Codex', 'Claude Code']) {
+      assert.equal(options.filter((/** @type {{value: string, textContent: string}} */ option) =>
+        option.value === agent && option.textContent === agent).length, 1);
+    }
+  }
+  assert.equal(mode.value, 'confirm');
+  assert.doesNotMatch(visibleText(mode), /自动/);
+  mode.value = 'auto';
+  for (const agent of ['Codex', 'Antigravity', 'Claude Code', 'agy CLI']) {
+    tools.node.value = agent;
+    tools.change();
+    assert.equal(visibleText(mode).includes('下轮自动'), ['Codex', 'Claude Code'].includes(agent));
+    assert.equal(mode.value, 'auto');
+  }
+  const [, name, role] = ui.collabMain.childNodes.at(-1).firstChild.childNodes;
+  name.childNodes[1].value = '接口';
+  role.childNodes[1].value = '测试';
+  const submit = ui.events.get('submit')({ preventDefault() {} });
+  const created = ui.takeRequest();
+  assert.equal(created.message.type, 'collab.createSession');
+  assert.deepEqual(created.message.payload, { agent: 'agy CLI', name: '接口', role: '测试', mode: 'auto' });
+  created.resolve({ ok: true, stateRevision: 8, data: { sessionId: 'cli' } });
+  await setImmediate();
+  ui.takeRequest().resolve({ ok: true, stateRevision: 8, data: ui.snapshot('A') });
+  await submit;
+  assert.equal(ui.pendingRequests.size, 0);
+});
+
+test('M08-07 saved desktop and CLI sessions guide manual copy and explicit receipt despite legacy grants', async () => {
+  for (const agent of ['Antigravity', 'agy CLI']) {
+    const { sessionId, membershipId } = pendingMember;
+    const ui = await pendingUi([pendingPeer, { ...pendingMember, agent }]);
+    const response = pendingSession({ approval: 0, verify: 1, blocked: 0 });
+    const { detail, inbox } = response.data;
+    Object.assign(detail.session, { agent, mode: 'auto' });
+    Object.assign(inbox.items[0], { state: 'ready', approvalExpiresAtMs: Date.now() + 60_000 });
+    Object.assign(inbox.counts, { approval: 0, ready: 1 });
+    Object.assign(response.data, { bindingSuffix: '12345678', pullStatus: 'connected', pullVersion: 1,
+      pullAvailable: true, claudeAvailable: true, compactAvailable: true });
+    ui.click('btn-open-pending');
+    await ui.page({ counts: inbox.pendingCounts, items: [{ ...approval, agent, kind: 'verify', reason: 'authorized' }] });
+    assert.match(ui.text(), /旧许可记录/);
+    assert.doesNotMatch(ui.text(), /已授权/);
+    ui.popPage();
+    ui.click('member-row-' + membershipId);
+    ui.request('getSession', { sessionId })(response);
+    await setImmediate();
+    ui.receive({ type: 'collab.pullStatus', protocol: 1, viewId: 'view', sessionId, pullStatus: 'connected', pullVersion: 2 });
+    const banner = visibleText(ui.elements.get('session-binding'));
+    assert.match(banner, agent === 'Antigravity' ? /Antigravity 桌面端/ : /agy CLI/);
+    assert.equal(banner.match(/手工交接/g)?.length, 1);
+    assert.match(banner, /身份.*尚未核验.*接收记录.*核实与交接.*复制预览.*粘贴.*收到后再确认/);
+    assert.match(ui.text(), /普通项手工领取.*旧许可记录/);
+    assert.doesNotMatch(ui.text(), /下轮自动|未绑定|绑定尾号|12345678|本窗口拉取|已连接|已授权|读取许可至/);
+    assert.equal(ui.elements.get('select-session-mode').value, 'auto');
+    for (const id of ['btn-pair-session', 'btn-unpair-session', 'btn-open-pull', 'btn-stop-pull',
+      'btn-compact-codex', 'session-pull-status', 'revoke-approval-3']) assert.equal(ui.elements.has(id), false, id);
+    ui.click('btn-session-handoff');
+    ui.request('getSession', { sessionId, pendingOnly: true })({
+      ...response, data: { detail, inbox: { ...inbox, items: [inbox.items[0]] } }
+    });
+    await setImmediate();
+    assert.equal(ui.elements.get('btn-gen-preview').disabled, true);
+    assert.doesNotMatch(ui.text(), /已授权|读取许可至/);
+    ui.click('btn-select-normal');
+    const target = { groupId: 'A', membershipId, seqs: [3] };
+    const preview = { ...target, targetAgent: agent, previewId: 'p1', stateRevision: 7,
+      approval: { bindingSuffix: '12345678', criticalSeqs: [3] } };
+    const wrong = ui.click('btn-gen-preview');
+    ui.request('preview', target)({ ok: true, data: { ...preview, targetAgent: 'Codex' } });
+    await wrong;
+    assert.equal(ui.elements.has('btn-copy-handoff'), false);
+    const generate = ui.click('btn-gen-preview');
+    ui.request('preview', target)({ ok: true, data: preview });
+    await generate;
+    assert.equal(ui.elements.has('btn-approve-context'), false);
+    assert.doesNotMatch(ui.text(), /允许该目标读取|按需拉取|12345678/);
+    const copy = ui.click('btn-copy-handoff');
+    ui.request('copy', { previewId: 'p1' })({ ok: true });
+    await copy;
+    assert.equal(ui.pendingRequests.size, 0);
+    assert.match(ui.text(), /等待用户独立核实接收/);
+    const confirm = ui.click('btn-confirm-receipt');
+    ui.request('confirmReceipt', target)({ ok: true, stateRevision: 8 });
+    await setImmediate();
+    const done = { ...inbox, counts: { ...inbox.counts, received: 2, ready: 0 },
+      pendingCounts: { approval: 0, verify: 0, blocked: 0 },
+      items: inbox.items.map(item => ({ ...item, state: 'received', evidence: 'manual' })) };
+    const latest = { ok: true, stateRevision: 8, data: { detail, inbox: done } };
+    for (const pendingOnly of [true, false]) {
+      const read = ui.takeRequest('collab.getSession');
+      assert.equal(Boolean(read.message.payload.pendingOnly), pendingOnly);
+      read.resolve(pendingOnly ? { ...latest, data: { detail, inbox: { ...done, items: [] } } } : latest);
+    }
+    ui.takeRequest().resolve({ ok: true, stateRevision: 8, data: { ...ui.snapshot('A'), activeGroup: ui.state.activeGroup } });
+    await confirm;
+    ui.popPage();
+    ui.request('getSession', { sessionId })(latest);
+    await setImmediate();
+    assert.match(ui.text(), /暂无待收修订.*已接收 · 手工核实/);
+    assert.doesNotMatch(ui.text(), /核实与交接/);
+    assert.equal(ui.pendingRequests.size, 0);
+  }
+});
+
+test('M08-07 a paused inbox refresh updates the manual guide without replacing the profile draft', async () => {
+  const member = { ...pendingMember, agent: 'agy CLI' };
+  const ui = await pendingUi([pendingPeer, member]);
+  const session = pendingSession();
+  session.data.detail.session.agent = member.agent;
+  ui.click('member-row-' + member.membershipId);
+  ui.request('getSession', { sessionId: member.sessionId })(session);
+  await setImmediate();
+  assert.match(visibleText(ui.elements.get('session-binding')), /核实与交接/);
+  const mode = ui.elements.get('select-session-mode');
+  assert.equal(mode.value, 'confirm');
+  mode.value = 'auto';
+  ui.events.get('select-session-mode').change();
+  const refresh = ui.refreshCollaboration({ preserveEditing: true });
+  ui.takeRequest().resolve({ ok: true, stateRevision: 8, data: { ...ui.snapshot('A'), activeGroup: ui.state.activeGroup } });
+  await refresh;
+  const paused = pendingSession({ approval: 0, verify: 0, blocked: 0 });
+  Object.assign(paused.data.detail.session, { agent: member.agent, mode: 'paused' });
+  Object.assign(paused.data.inbox.counts, { approval: 0, paused: 1 });
+  paused.data.inbox.items[0].state = 'paused';
+  ui.request('getSession', { sessionId: member.sessionId })({ ...paused, stateRevision: 8 });
+  await setImmediate();
+  assert.match(visibleText(ui.elements.get('session-binding')), /已暂停接收.*保留草稿/);
+  assert.doesNotMatch(visibleText(ui.elements.get('session-inbox')), /核实与交接/);
+  assert.equal(ui.elements.get('select-session-mode'), mode);
+  assert.equal(mode.value, 'auto');
+  assert.equal(ui.state.stack.at(-1).page.revision, 7);
+  assert.equal(ui.pendingRequests.size, 0);
+});
+
+test('M08-07 manual hints only point to available actions for the saved member', async () => {
+  for (const agent of ['Antigravity', 'agy CLI']) {
+    for (const scenario of ['no groups', 'independent', 'paused', 'other group', 'stale inbox']) {
+      const ui = pullUi();
+      const result = pullDetail();
+      const { session, membership } = result.data.detail;
+      session.agent = agent;
+      membership.groupId = 'A';
+      if (scenario === 'no groups') ui.applySnapshotData({ context: ui.snapshot('A').context, groups: [], independentSessions: [] });
+      if (scenario === 'independent' || scenario === 'no groups') Reflect.deleteProperty(result.data.detail, 'membership');
+      if (scenario === 'paused') session.mode = 'paused';
+      if (scenario === 'other group') membership.groupId = 'B';
+      if (scenario === 'stale inbox') result.data.inbox.membershipId = 'new';
+      await ui.open(result);
+      const banner = visibleText(ui.elements.get('session-binding'));
+      if (scenario === 'no groups') assert.match(banner, /未入组.*新建协作组/);
+      else if (scenario === 'independent') assert.match(banner, /未入组.*协作组归属/);
+      else if (scenario === 'paused') assert.match(banner, /暂停接收.*接收模式.*保存/);
+      else assert.match(banner, /重新打开会话/);
+      assert.doesNotMatch(visibleText(ui.collabMain), /核实与交接|下轮自动/);
+      assert.equal(ui.elements.has('btn-session-handoff'), false);
+      assert.equal(ui.pendingRequests.size, 0);
+    }
   }
 });
 

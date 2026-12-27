@@ -359,6 +359,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         return loadMemberInboxForChecklist(page, member);
       }
       if (!res.ok || !matchesInbox(res.data, member.sessionId, page.groupId, receiver.membershipId) ||
+          (member.agent && res.data.detail.session.agent !== member.agent) ||
           (targetSeq && (res.data.inbox.items[0]?.seq !== targetSeq || res.stateRevision !== state.stateRevision))) {
         if (!append) receiver.failed = true;
         setNotice('error', '读取接收清单失败', res.error?.message || '成员或修订已变化，请返回更新。');
@@ -404,8 +405,8 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       });
     }
 
-    function approvalLabel(item) {
-      if (!item.approvalExpiresAtMs) return '';
+    function approvalLabel(item, agent) {
+      if (isAntigravity(agent) || !item.approvalExpiresAtMs) return '';
       return item.approvalExpiresAtMs > Date.now()
         ? ' · 读取许可至 ' + formatTime(item.approvalExpiresAtMs) : ' · 读取许可已过期';
     }
@@ -487,6 +488,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         void loadMemberInboxForChecklist(page, preferred);
       }
       const receiver = page.receiver;
+      const agent = members.find(member => member.membershipId === receiver.membershipId)?.agent;
 
       const selCard = element('section', 'card');
       const selBody = element('div', 'card-body');
@@ -509,7 +511,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       label.append(select);
       selBody.append(label);
       if (page.targetSeq && receiver.inbox) selBody.append(element('div', 'field-hint',
-        '已定位 v' + page.targetSeq + '。请逐项勾选并核实，未绑定会话需人工确认。'));
+        '已定位 v' + page.targetSeq + '。请逐项勾选，实际收到后再人工确认。'));
       if (!page.targetMember && state.activeGroup.nextMemberCursor) {
         const totals = state.activeGroup.counts;
         const loaded = members.reduce((n, m) => n + m.counts.approval + m.counts.ready, 0);
@@ -518,7 +520,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         selBody.append(memberPageButton(state.activeGroup));
       }
       if (pausedReceivers.length > 0) {
-        selBody.append(element('div', 'field-hint', '已暂停接收：' + pausedReceivers.map(m => m.name).join('、') + '（暂停期间不生成自动传递）。'));
+        selBody.append(element('div', 'field-hint', '已暂停接收：' + pausedReceivers.map(m => m.name).join('、')));
       }
       selCard.append(selBody);
       collabMain.append(selCard);
@@ -630,7 +632,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           element('span', 'row-title', 'v' + item.seq + ' · ' + item.title),
           element('span', 'tag' + (item.risk === 'critical' ? ' critical' : ''), item.risk === 'critical' ? '关键变更 · 逐条勾选' : '普通更新')
         );
-        info.append(head, element('div', 'row-sub', topicLabel(item.topic) + ' · ' + inboxStateLabel(item) + approvalLabel(item)));
+        info.append(head, element('div', 'row-sub', topicLabel(item.topic) + ' · ' + inboxStateLabel(item, agent) + approvalLabel(item, agent)));
         const check = item.prerequisiteCheck;
         if (blocked(item)) {
           info.append(element('div', 'field-hint', check === 'overflow' ? overflowHint :
@@ -684,7 +686,8 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         });
         if (!currentReceiver(page, receiver)) return;
         genBtn.disabled = false;
-        if (!res.ok || res.data.membershipId !== receiver.membershipId || res.data.groupId !== page.groupId) {
+        if (!res.ok || res.data.membershipId !== receiver.membershipId || res.data.groupId !== page.groupId ||
+            (agent && res.data.targetAgent !== agent)) {
           setNotice('error', '生成预览失败', res.error?.code === 'INVALID_INPUT' ? overflowHint :
             res.error?.code === 'NOT_AUTHORIZED'
               ? '请确认全部前置仍有效且在订阅范围内。除接收会话自己发布的版本外，需勾选所有前置。'

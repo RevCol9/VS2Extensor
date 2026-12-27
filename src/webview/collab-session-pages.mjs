@@ -188,6 +188,29 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       collabMain.append(dangerSec);
     }
 
+    function sessionModeField(agent, mode) {
+      const field = element('label', 'field');
+      const select = element('select', 'select-input');
+      select.id = 'select-session-mode';
+      const confirm = element('option', undefined, mode ? '每次确认' : '每次确认（推荐）');
+      confirm.value = 'confirm';
+      const auto = element('option');
+      auto.value = 'auto';
+      const paused = element('option', undefined, '暂停接收');
+      paused.value = 'paused';
+      // Keep the saved mode and its inbox classification when only manual delivery is available.
+      function updateAgent(value) {
+        auto.textContent = isAntigravity(value) ? '普通项手工领取，关键项确认'
+          : mode ? '下轮自动（手工通道仍需操作）' : '下轮自动（无自动通道时仍手工）';
+      }
+      updateAgent(agent);
+      select.append(confirm, auto, paused);
+      select.value = mode ?? 'confirm';
+      select.addEventListener('change', () => { state.draftDirty = true; });
+      field.append(element('span', 'field-label', '接收模式'), select);
+      return { field, select, updateAgent };
+    }
+
     function renderCreateSessionPage(page, focusHeading) {
       collabMain.append(pageHeader(page.groupId ? '添加会话到当前组' : '添加独立会话', focusHeading));
       const info = element('div', 'banner');
@@ -203,12 +226,17 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const agentField = element('label', 'field');
       agentField.append(element('span', 'field-label', 'Agent 工具'));
       const agentSel = element('select', 'select-input');
+      agentSel.id = 'select-session-agent';
       for (const agent of AGENTS) {
         const opt = element('option', undefined, agent);
         opt.value = agent;
         agentSel.append(opt);
       }
-      agentSel.addEventListener('change', () => { state.draftDirty = true; });
+      const mode = sessionModeField(AGENTS[0]);
+      agentSel.addEventListener('change', () => {
+        mode.updateAgent(agentSel.value);
+        state.draftDirty = true;
+      });
       agentField.append(agentSel);
 
       const nameField = element('label', 'field');
@@ -229,22 +257,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       roleInput.addEventListener('input', () => { state.draftDirty = true; });
       roleField.append(roleInput);
 
-      const modeField = element('label', 'field');
-      modeField.append(element('span', 'field-label', '接收模式'));
-      const modeSel = element('select', 'select-input');
-      for (const opt of [
-        { v: 'confirm', l: '每次确认（推荐）' },
-        { v: 'auto', l: '下轮自动（无自动通道时仍手工）' },
-        { v: 'paused', l: '暂停接收' }
-      ]) {
-        const node = element('option', undefined, opt.l);
-        node.value = opt.v;
-        modeSel.append(node);
-      }
-      modeSel.addEventListener('change', () => { state.draftDirty = true; });
-      modeField.append(modeSel);
-
-      form.append(agentField, nameField, roleField, modeField);
+      form.append(agentField, nameField, roleField, mode.field);
 
       const topicChecks = [];
       if (page.groupId) {
@@ -278,7 +291,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           agent: agentSel.value,
           name: nameInput.value,
           role: roleInput.value,
-          mode: modeSel.value
+          mode: mode.select.value
         }, { requestId: page.createReqId });
         if (!created.ok) {
           submit.disabled = false;
@@ -496,15 +509,46 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       }
     }
 
+    function currentSessionInbox(page) {
+      const { membership } = page.detail;
+      return page.inbox && membership.groupId === state.activeGroup?.group.id && membership.membershipId === page.inbox.membershipId;
+    }
+
+    function sessionPaused(page) {
+      // Inbox counts can refresh while an unsaved profile keeps its previous mode.
+      return page.detail.session.mode === 'paused' || page.inbox?.counts.paused > 0;
+    }
+
+    function manualHandoffHint(page) {
+      if (!page.detail.membership) return state.groups.length
+        ? '未入组。请在「协作组归属」选择并加入协作组。'
+        : '未入组。请先新建协作组。';
+      if (sessionPaused(page)) return page.detail.session.mode === 'paused'
+        ? '已暂停接收。将「接收模式」改为「每次确认」并保存。'
+        : '已暂停接收。请保留草稿，重新打开会话核对。';
+      if (!currentSessionInbox(page)) return '请从所属协作组重新打开会话，核对接收记录。';
+      if (page.inbox.counts.total <= page.inbox.counts.received) return '暂无待收修订，可检查下方的订阅主题。';
+      return '在「接收记录」点「核实与交接」。复制预览并粘贴到目标会话，收到后再确认。';
+    }
+
     function renderSessionBinding(page) {
       const { session, membership } = page.detail;
+      const idBanner = element('div', 'banner');
+      idBanner.id = 'session-binding';
+      if (isAntigravity(session.agent)) {
+        const tool = session.agent === 'Antigravity' ? 'Antigravity 桌面端' : session.agent;
+        idBanner.append(
+          element('div', 'banner-title', tool + ' · 仅手工交接'),
+          element('div', 'field-hint', '会话身份、授权与撤权尚未核验。'),
+          element('div', undefined, manualHandoffHint(page))
+        );
+        return idBanner;
+      }
       const codex = session.agent === 'Codex';
       const claude = session.agent === 'Claude Code';
       const canPair = codex || (claude && page.claudeAvailable === true);
       const canReceive = canPair && page.bindingSuffix && membership && session.mode !== 'paused';
       const canStart = canReceive && page.pullAvailable === true;
-      const idBanner = element('div', 'banner');
-      idBanner.id = 'session-binding';
       if (page.bindingChange) {
         idBanner.append(element('div', 'banner-title', session.agent +
           (page.bindingChange.revoked ? ' · 未绑定' : ' · 本窗口拉取 · 状态未知')),
@@ -693,23 +737,8 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       workInput.addEventListener('input', () => { state.draftDirty = true; });
       workField.append(workInput, element('span', 'field-hint', '不会默认进入发布表单，也不共享给其他会话。'));
 
-      const modeField = element('label', 'field');
-      modeField.append(element('span', 'field-label', '接收模式'));
-      const modeSel = element('select', 'select-input');
-      for (const opt of [
-        { v: 'confirm', l: '每次确认' },
-        { v: 'auto', l: '下轮自动（手工通道仍需操作）' },
-        { v: 'paused', l: '暂停接收' }
-      ]) {
-        const node = element('option', undefined, opt.l);
-        node.value = opt.v;
-        if (session.mode === opt.v) node.selected = true;
-        modeSel.append(node);
-      }
-      modeSel.addEventListener('change', () => { state.draftDirty = true; });
-      modeField.append(modeSel);
-
-      form.append(nameField, roleField, fileField, rulesField, workField, modeField);
+      const mode = sessionModeField(session.agent, session.mode);
+      form.append(nameField, roleField, fileField, rulesField, workField, mode.field);
 
       const topicBoxes = [];
       if (membership) {
@@ -746,7 +775,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           rules: rulesInput.value,
           workNote: workInput.value,
           fileLabel: trimmedFile ? trimmedFile : null,
-          mode: modeSel.value,
+          mode: mode.select.value,
           ...(membership ? {
             groupId: membership.groupId,
             membershipId: membership.membershipId,
@@ -947,6 +976,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           ? { ...fresh, items: mergePage(inbox.items, fresh.items, 'seq'), nextCursor: inbox.nextCursor } : fresh;
       }
       document.getElementById('session-inbox')?.replaceWith(renderSessionInboxCard(page));
+      if (isAntigravity(session.agent)) document.getElementById('session-binding')?.replaceWith(renderSessionBinding(page));
     }
 
     async function refreshReceiptParent(parent, member) {
@@ -972,7 +1002,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const inbox = page.inbox;
       const inboxSec = section('接收记录', inbox.counts.received + '/' + inbox.counts.total + ' 已接收');
       inboxSec.id = 'session-inbox';
-      if (membership.groupId === state.activeGroup?.group.id && membership.membershipId === inbox.membershipId) {
+      if (currentSessionInbox(page)) {
         const label = inbox.pendingCounts ? '待办 ' + pendingTotal(inbox.pendingCounts) + ' 项' : '查看待办';
         inboxSec.firstChild.append(revisionButton('btn-session-pending', label, button => pushPage({
           kind: 'pending', groupId: membership.groupId, membershipId: membership.membershipId,
@@ -983,14 +1013,12 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           inboxSec.append(element('div', 'card-body field-hint',
             '待批准 ' + approval + ' · 待核实 ' + verify + ' · 前置失效 ' + blocked));
         }
-      }
-      if (inbox.counts.total > inbox.counts.received && session.mode !== 'paused') {
-        const previewBtn = element('button', 'link-button', '核实与交接');
-        previewBtn.type = 'button';
-        previewBtn.addEventListener('click', () => openMemberChecklist(membership.groupId, {
-          membershipId: membership.membershipId, sessionId: session.id, name: session.name, agent: session.agent
-        }, previewBtn));
-        inboxSec.firstChild.append(previewBtn);
+        if (inbox.counts.total > inbox.counts.received && !sessionPaused(page)) {
+          inboxSec.firstChild.append(revisionButton('btn-session-handoff', '核实与交接',
+            button => openMemberChecklist(membership.groupId, {
+              membershipId: membership.membershipId, sessionId: session.id, name: session.name, agent: session.agent
+            }, button), 'link-button'));
+        }
       }
       const list = element('div', 'row-list');
       if (inbox.items.length === 0) {
@@ -1006,11 +1034,11 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           const head = element('div', 'row-head');
           head.append(
             element('span', 'row-title', 'v' + item.seq + ' · ' + item.title),
-            element('span', 'tag' + (item.state === 'received' ? ' ok' : item.risk === 'critical' ? ' critical' : ''), inboxStateLabel(item))
+            element('span', 'tag' + (item.state === 'received' ? ' ok' : item.risk === 'critical' ? ' critical' : ''), inboxStateLabel(item, session.agent))
           );
-          row.append(head, element('div', 'row-sub', topicLabel(item.topic) + approvalLabel(item)));
+          row.append(head, element('div', 'row-sub', topicLabel(item.topic) + approvalLabel(item, session.agent)));
           list.append(row);
-          if (item.approvalExpiresAtMs > Date.now()) {
+          if (!isAntigravity(session.agent) && item.approvalExpiresAtMs > Date.now()) {
             const revoke = element('button', 'link-button', '撤销 v' + item.seq + ' 读取许可');
             revoke.id = 'revoke-approval-' + item.seq;
             revoke.type = 'button';

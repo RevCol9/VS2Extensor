@@ -6,7 +6,11 @@ export const COLLAB_CORE_SCRIPT = `
       { id: 'test', label: '测试验证' },
       { id: 'data', label: '数据实验' }
     ];
-    const AGENTS = ['Antigravity', 'Codex', 'Claude Code', 'Gemini CLI', '其他'];
+    const AGENTS = ['Antigravity', 'Codex', 'Claude Code', 'agy CLI', 'Gemini CLI', '其他'];
+
+    function isAntigravity(agent) {
+      return agent === 'Antigravity' || agent === 'agy CLI';
+    }
 
     let lastPayload = null;
 
@@ -202,13 +206,17 @@ export const COLLAB_CORE_SCRIPT = `
       return source === 'agent' ? 'Agent 回执' : '手工核实';
     }
 
-    function inboxStateLabel(item) {
+    function approvalStateLabel(agent) {
+      return isAntigravity(agent) ? '旧许可记录 · 待核实' : '已授权 · 未发送';
+    }
+
+    function inboxStateLabel(item, agent = item.agent) {
       if (item.state === 'received') return '已接收 · ' + receiptSourceLabel(item.evidence);
       if (item.state === 'paused') return '暂停接收';
       if (item.evidence === 'failed') return '发送失败';
       if (item.evidence === 'handedOff') return '已交给通道 · 待核实';
       if (item.evidence === 'unknown') return '结果未知 · 待核实';
-      if (item.approvalExpiresAtMs > Date.now()) return '已授权 · 未发送';
+      if (item.approvalExpiresAtMs > Date.now()) return approvalStateLabel(agent);
       return item.state === 'approval' ? '待确认' : '可手工领取';
     }
 

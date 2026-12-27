@@ -180,7 +180,7 @@ export const COLLAB_HOME_SCRIPT = `
     const pendingKinds = { all: '全部', approval: '待批准', verify: '待核实', blocked: '前置失效' };
     const pendingReasons = {
       unavailable: '前置不可用', overflow: '前置超限', handedOff: '已交给通道',
-      unknown: '发送结果未知', failed: '发送失败', authorized: '已授权 · 未发送'
+      unknown: '发送结果未知', failed: '发送失败'
     };
 
     function invalidatePending(page, conflict) {
@@ -276,8 +276,10 @@ export const COLLAB_HOME_SCRIPT = `
             button => openMemberChecklist(page.groupId, item, button, seq)));
         }
         row.append(head);
-        if (item.reason) row.append(element('div', 'row-sub',
-          pendingReasons[item.reason] + (item.received ? ' · 已接收 · 回执保留' : '')));
+        if (item.reason) {
+          const reason = item.reason === 'authorized' ? approvalStateLabel(item.agent) : pendingReasons[item.reason];
+          row.append(element('div', 'row-sub', reason + (item.received ? ' · 已接收 · 回执保留' : '')));
+        }
         row.append(actions);
         list.append(row);
       }
