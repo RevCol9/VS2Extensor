@@ -18,6 +18,7 @@ import {
   storeFailure,
   text,
   unchanged,
+  visibleAuthorJoin,
   type CommandInput,
   type StoreContext
 } from './store-helpers';
@@ -773,8 +774,7 @@ export function readDeliverableBatch(
       AND t.member_id = ? AND t.topic = r.topic
     LEFT JOIN receipts rc ON rc.group_id = r.group_id
       AND rc.member_id = ? AND rc.seq = r.seq
-    LEFT JOIN memberships am ON am.group_id = r.group_id AND am.id = r.author_member
-    LEFT JOIN sessions author_s ON author_s.id = am.session_id
+    ${visibleAuthorJoin}
     WHERE r.group_id = ? AND r.seq IN (${slots})
       AND r.status = 'active'
       AND (r.author_member IS NULL OR r.author_member <> ?)

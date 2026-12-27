@@ -60,6 +60,14 @@ export function sessionRecord(row: Record<string, unknown>): SessionRecord {
   };
 }
 
+// Match the timeline's source visibility. Rejoining creates a different membership.
+export const visibleAuthorJoin = `
+  LEFT JOIN subscriptions author_sub ON author_sub.group_id = r.group_id
+    AND author_sub.member_id = r.author_member AND author_sub.topic = r.topic
+  LEFT JOIN memberships am ON am.group_id = author_sub.group_id
+    AND am.id = author_sub.member_id AND am.left_ms IS NULL
+  LEFT JOIN sessions author_s ON author_s.id = am.session_id`;
+
 // Use the revision's own group and sequence inside the caller's read transaction.
 export const prerequisiteColumn = `(
   SELECT json_group_array(d.required_seq) FROM revision_dependencies d

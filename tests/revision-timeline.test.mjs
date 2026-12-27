@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { formatHandoffPayload } from '../src/collaboration/host/sanitize';
 import { CollaborationStore } from '../src/collaboration/storage/store';
 import { projectId, seed, traceStatements } from './fixtures/collaboration-scale.mjs';
 
@@ -121,6 +122,46 @@ test('M08-03 applies current topic and membership to both source and receipts, r
   const history = success(store.getRevisionTimeline('main', 1, current)).data.items;
   assert.ok(history.every(r => !r.source && r.receiptCount === 0));
   assert.deepEqual(success(store.getRevisionReceipts('main', 1, current)).data, { items: [] });
+});
+
+test('handoff text follows timeline source visibility through topic, group and profile changes', t => {
+  const { db, store } = setup(t);
+  const author = { groupId: 'main', membershipId: 'm0' };
+  success(store.publishRevision({ ...revision, sourceMemberId: 'm0' }));
+  success(store.publishRevision({ ...revision, subject: 'item.2', requestId: 'second', sourceMemberId: 'm2' }));
+
+  /** @param {string} [name] */
+  function checkSource(name) {
+    const batch = success(store.getDeliverableRevisions('main', 'm1', [1, 2]));
+    const timeline = success(store.getRevisionTimeline('main', 1, batch.stateRevision));
+    assert.equal(timeline.data.items[0].source?.name, name);
+    assert.equal('authorName' in batch.data.revisions[0], name !== undefined);
+    assert.deepEqual(batch.data.revisions.map(r => r.authorName), [name, 'Session 2']);
+    const { text } = formatHandoffPayload(batch.data, batch.stateRevision);
+    assert.match(text, /来源: Session 2/);
+    assert.ok(text.includes(revision.body));
+    if (name) assert.ok(text.includes('来源: ' + name));
+    else assert.doesNotMatch(text, /Session 0|TeamB-name/);
+  }
+
+  checkSource('Session 0');
+  success(store.setSubscriptions({ ...author, requestId: 'hide', topics: ['model'] }));
+  checkSource();
+  success(store.setSubscriptions({ ...author, requestId: 'restore', topics: ['api'] }));
+  checkSource('Session 0');
+  success(store.switchGroup({ ...author, requestId: 'switch', targetGroupId: 'other',
+    newMembershipId: 'away', topics: ['api'], leftAtMs: 30, joinedAtMs: 30 }));
+  success(store.saveProfile({ requestId: 'rename', id: 's0', name: 'TeamB-name' }));
+  checkSource();
+  // Even a stale subscription must not re-enable the old membership.
+  db.exec("INSERT INTO subscriptions VALUES ('main','m0','api')");
+  success(store.leaveGroup({ groupId: 'other', membershipId: 'away', requestId: 'leave', leftAtMs: 40 }));
+  success(store.joinGroup({ groupId: 'main', membershipId: 'back', sessionId: 's0',
+    requestId: 'rejoin', topics: ['api'], joinedAtMs: 50 }));
+  checkSource();
+  success(store.leaveGroup({ groupId: 'main', membershipId: 'back', requestId: 'exit', leftAtMs: 60 }));
+  success(store.deleteSession({ requestId: 'delete', sessionId: 's0' }));
+  checkSource();
 });
 
 test('M08-03 erased anchors, receipts and bases stay hidden even when a real subject matches the tombstone', t => {
