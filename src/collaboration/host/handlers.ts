@@ -1,5 +1,4 @@
-import { sameStrings } from '../storage/store-helpers';
-import type { RevisionLabels } from '../storage/store-labels';
+import { matchesSavedLabels } from '../storage/store-labels';
 import type { OverviewQuery, RevisionSummary } from '../storage/types';
 import { MAX_PAGE_SIZE } from '../storage/validation';
 import type { ProjectConnection } from '../storage/worker-client';
@@ -35,9 +34,14 @@ export interface ActiveProjectBinding {
   readonly connection: ProjectConnection;
 }
 
+export interface MemoryScope {
+  sameProject(): Promise<boolean>;
+  isCurrent(): boolean;
+}
+
 export interface CommandRuntime {
   readonly active: ActiveProjectBinding;
-  readonly memoryScope?: { sameProject(): Promise<boolean>; isCurrent(): boolean };
+  readonly memoryScope: MemoryScope;
   readonly roots: WorkspaceRootOption[];
   readonly previews: PreviewStore;
   readonly restorePreviews: RestorePreviewStore;
@@ -99,10 +103,10 @@ async function checkedMemoryPage<T>(
   const stale = () => failureResponse(request.requestId, request.viewId, 0, {
     code: 'INVALID_VIEW', message: '项目已切换。'
   });
-  if (!connection.isActive() || (memoryScope && !await memoryScope.sameProject())) return stale();
+  if (!connection.isActive() || !await memoryScope.sameProject()) return stale();
   const latest = await connection.query('getStateRevision');
   if (!latest.ok) return mapFailure(request, latest);
-  if (!connection.isActive() || (memoryScope && !memoryScope.isCurrent())) return stale();
+  if (!connection.isActive() || !memoryScope.isCurrent()) return stale();
   if ((request.expectedStateRevision !== undefined && result.stateRevision !== request.expectedStateRevision) ||
       latest.stateRevision !== result.stateRevision) {
     return failureResponse(request.requestId, request.viewId, latest.stateRevision, {
@@ -110,18 +114,6 @@ async function checkedMemoryPage<T>(
     });
   }
   return successResponse(request.requestId, request.viewId, result.stateRevision, wrap(result.data));
-}
-
-// Match the store's NFC trimming and first spelling for SQLite NOCASE duplicates.
-function matchesLabels(input: RevisionLabels, current: RevisionLabels): boolean {
-  if (input.favorite !== current.favorite || input.category.normalize('NFC').trim() !== current.category) return false;
-  const tags = new Map<string, string>();
-  for (const raw of input.tags) {
-    const tag = raw.normalize('NFC').trim();
-    const key = tag.replace(/[A-Z]/g, letter => letter.toLowerCase());
-    if (!tags.has(key)) tags.set(key, tag);
-  }
-  return sameStrings([...tags.values()], current.tags);
 }
 
 export async function dispatchCollabCommand(
@@ -182,9 +174,8 @@ export async function dispatchCollabCommand(
       }), labels => ({ labels }));
 
     case 'collab.saveRevisionLabels': {
-      const result = await connection.mutate('saveRevisionLabels', {
-        ...request.payload, expectedStateRevision: request.expectedStateRevision
-      }, request.requestId);
+      const input = { ...request.payload, expectedStateRevision: request.expectedStateRevision };
+      const result = await connection.mutate('saveRevisionLabels', input, request.requestId);
       if (!result.ok) return mapFailure(request, result);
       const { groupId, seq } = request.payload;
       if (result.replayed) {
@@ -192,7 +183,7 @@ export async function dispatchCollabCommand(
         const expectedStateRevision = result.stateRevision;
         const current = await connection.query('getRevisionLabels', { groupId, seq, expectedStateRevision });
         if (!current.ok) return mapFailure(request, current);
-        if (!matchesLabels(request.payload, current.data)) {
+        if (!matchesSavedLabels({ ...input, requestId: request.requestId }, current.data)) {
           return failureResponse(request.requestId, request.viewId, current.stateRevision, {
             code: 'CONFLICT', message: '分类与标签已变化，请刷新后重新核对。'
           });

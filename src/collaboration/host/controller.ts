@@ -308,10 +308,14 @@ export class CollaborationHostController {
     }
     if (!resolved.ok) return unresolvedResponse(request, resolved);
 
+    const memoryScope = (active: ActiveProjectBinding) => ({
+      sameProject: async () => this.isStillCurrent(request.viewId, versionAtStart) &&
+        await this.sameProject(active, versionAtStart),
+      isCurrent: () => this.isStillCurrent(request.viewId, versionAtStart) &&
+        this.activeProject === active && this.checkProject(this.readWorkspace().key)
+    });
     if (request.type === 'collab.previewMemoryTransfer' || request.type === 'collab.confirmMemoryTransfer') {
-      const response = await this.transfers.handle(request, resolved.active, async () =>
-        this.isStillCurrent(request.viewId, versionAtStart) && await this.sameProject(resolved.active, versionAtStart) &&
-        this.isStillCurrent(request.viewId, versionAtStart));
+      const response = await this.transfers.handle(request, resolved.active, memoryScope(resolved.active));
       if (!this.isStillCurrent(request.viewId, versionAtStart)) {
         return failureResponse(request.requestId, request.viewId, 0, { code: 'INVALID_VIEW', message: '项目已切换。' });
       }
@@ -374,12 +378,7 @@ export class CollaborationHostController {
     const dispatch = async (target: Extract<ResolvedTarget, { ok: true }>) => {
       const response = await dispatchCollabCommand(request, {
         active: target.active,
-        memoryScope: {
-          sameProject: async () => this.isStillCurrent(request.viewId, versionAtStart) &&
-            await this.sameProject(target.active, versionAtStart),
-          isCurrent: () => this.isStillCurrent(request.viewId, versionAtStart) &&
-            this.activeProject === target.active && this.checkProject(this.readWorkspace().key)
-        },
+        memoryScope: memoryScope(target.active),
         roots: target.roots,
         pulls: this.pulls,
         previews: this.previews,

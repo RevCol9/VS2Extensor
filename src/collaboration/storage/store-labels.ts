@@ -113,6 +113,15 @@ function normalizedLabels(value: unknown): RevisionLabels | undefined {
   return { category, tags, favorite: value.favorite };
 }
 
+function sameLabels(left: RevisionLabels, right: RevisionLabels): boolean {
+  return left.category === right.category && left.favorite === right.favorite && sameStrings(left.tags, right.tags);
+}
+
+export function matchesSavedLabels(input: SaveRevisionLabelsInput, current: RevisionLabels): boolean {
+  const labels = normalizedLabels(input);
+  return !!labels && sameLabels(labels, current);
+}
+
 export function isSaveRevisionLabelsInput(value: unknown): value is SaveRevisionLabelsInput {
   return normalizedLabels(value) !== undefined;
 }
@@ -150,9 +159,7 @@ export function saveRevisionLabels(ctx: StoreContext, input: SaveRevisionLabelsI
   return ctx.executeCommand(input, 'saveRevisionLabels', { groupId, seq, ...labels }, () => {
     const current = readLabels(ctx, input);
     const ref = resultRef([groupId, seq]);
-    if (current.category === category && current.favorite === favorite && sameStrings(current.tags, tags)) {
-      return unchanged(ref);
-    }
+    if (sameLabels(current, labels)) return unchanged(ref);
     ctx.database.prepare('DELETE FROM revision_labels WHERE group_id = ? AND seq = ?').run(groupId, seq);
     if (category || favorite || tags.length) {
       ctx.database.prepare('INSERT INTO revision_labels (group_id, seq, category, favorite) VALUES (?, ?, ?, ?)')

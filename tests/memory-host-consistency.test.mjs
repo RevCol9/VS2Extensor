@@ -34,6 +34,7 @@ async function setup(t) {
   };
   const host = new CollaborationHostController({
     workerClient: client, getWorkspaceState: () => workspace, getDataRoot: () => root,
+    async pickMemoryFile() { return join(root, 'memory.json'); },
     async resolveRealPath(path) { await hooks.onResolve?.(); return path; },
     async writeClipboard() { assert.fail('Unexpected copy'); }
   });
@@ -53,6 +54,7 @@ async function setup(t) {
   const created = await send('createGroup', { name: 'source' });
   assert.ok(created.ok && created.data && 'groupId' in created.data);
   const { groupId } = created.data;
+  assert.ok(groupId);
   const published = await send('publish', { groupId, topic: 'api', subject: 'api', risk: 'normal',
     title: 'test', body: 'synthetic-needle' });
   assert.ok(published.ok);
@@ -104,6 +106,15 @@ test('M09 rejects a changed trust boundary without waiting for a workspace event
     if (op === 'searchRevisions') workspace.trusted = false;
   };
   rejected(await send('searchRevisions', { groupId: target.groupId, query: 'needle', status: 'active' }, version),
+    'INVALID_VIEW');
+});
+
+test('M09 discards an export preview when trust changes during the final version read', async t => {
+  const { send, target, version, hooks, workspace } = await setup(t);
+  hooks.afterQuery = op => {
+    if (op === 'getStateRevision') workspace.trusted = false;
+  };
+  rejected(await send('previewMemoryTransfer', { groupId: target.groupId, direction: 'export' }, version),
     'INVALID_VIEW');
 });
 

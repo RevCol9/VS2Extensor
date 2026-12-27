@@ -3,7 +3,7 @@ import { link, lstat, open, unlink } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join } from 'node:path';
 import { isMemoryTransfer, maxTransferBytes, type MemoryTransfer } from '../storage/store-transfer';
 import { failureResponse, mapFailure, successResponse } from './errors';
-import type { ActiveProjectBinding } from './handlers';
+import type { ActiveProjectBinding, MemoryScope } from './handlers';
 import type { CollabErrorCode, CollabResponseMessage, TransferRequest, TransferTarget } from './types';
 
 export type PickMemoryFile = (direction: TransferTarget['direction']) => Promise<string | undefined>;
@@ -65,7 +65,7 @@ export class MemoryTransfers {
   }
 
   async handle(
-    request: TransferRequest, active: ActiveProjectBinding, current: () => Promise<boolean>
+    request: TransferRequest, active: ActiveProjectBinding, scope: MemoryScope
   ): Promise<CollabResponseMessage> {
     const { requestId, viewId, expectedStateRevision: revision } = request;
     const { direction, groupId } = request.payload;
@@ -81,11 +81,11 @@ export class MemoryTransfers {
     if (!generation || generation.viewId !== viewId) return stale();
     const { ticket } = generation;
     const live = () => generation === this.generation && active.connection === connection &&
-      active.projectId === projectId && connection.projectId === projectId && connection.isActive() &&
+      active.projectId === projectId && connection.projectId === projectId && connection.isActive() && scope.isCurrent() &&
       (!ticket || (ticket.binding === active && ticket.expires > this.now()));
     // Resolve the workspace before the last database read. Recheck live() synchronously at each commit.
     const recheck = async () => {
-      if (!live() || !await current() || !live()) return stale();
+      if (!live() || !await scope.sameProject() || !live()) return stale();
       const latest = await connection.query('getStateRevision');
       if (!latest.ok) return mapFailure(request, latest);
       if (latest.stateRevision !== revision) return stale();
@@ -97,12 +97,12 @@ export class MemoryTransfers {
           if (!live()) return stale();
           const path = await this.pick('import');
           if (!path) return cancelled();
-          if (!live() || !await current() || !live()) return stale();
+          if (!live() || !await scope.sameProject() || !live()) return stale();
           const value = await readDocument(path);
           if (!isMemoryTransfer(value)) return fail('INVALID_INPUT', '请选择有效的本地 Extensor 记忆 JSON 文件（最大 512 KiB）。');
           document = value;
         }
-        if (!live() || !await current() || !live()) return stale();
+        if (!live() || !await scope.sameProject() || !live()) return stale();
         const preview = await connection.query('previewMemoryTransfer', { groupId, expectedStateRevision: revision,
           ...(document && { document }) });
         if (!preview.ok) return mapFailure(request, preview);

@@ -54,7 +54,9 @@ async function setup(t) {
     const target = { direction, groupId: direction === 'import' ? 'other' : 'main' };
     return transfers.handle(previewId
       ? { ...scope, type: 'collab.confirmMemoryTransfer', payload: { ...target, previewId } }
-      : { ...scope, type: 'collab.previewMemoryTransfer', payload: target }, binding, () => hooks.current());
+      : { ...scope, type: 'collab.previewMemoryTransfer', payload: target }, binding, {
+        sameProject: () => hooks.current(), isCurrent: () => true
+      });
   }
   /** @param {'import'|'export'} direction @param {string} requestId */
   async function approve(direction, requestId) {
