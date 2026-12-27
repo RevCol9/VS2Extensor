@@ -30,6 +30,7 @@
     "tests/**/*.mjs",
     "tests/types/**/*.ts",
     "tests/vscode/**/*.ts",
-    "scripts/**/*.mjs"
+    "scripts/**/*.mjs",
+    "scripts/**/*.mts"
   ]
 }

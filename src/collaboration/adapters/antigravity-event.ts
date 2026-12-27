@@ -61,7 +61,10 @@ function matchesPaths(target: AntigravityTarget, id: string, hook?: Record<strin
   if (base && /\/antigravity(?:-cli|-ide)?$/.test(base) && !base.endsWith('/' + app)) return false;
   const suffix = '/brain/' + id;
   let expected = base && base.replace(/\/$/, '') + suffix;
-  const log = '/.system_generated/logs/transcript.jsonl';
+  // agy 1.6.4 reports transcript_full.jsonl on both --print and ACP.
+  const log = surface === 'agy' && typeof hook?.transcriptPath === 'string' &&
+    hook.transcriptPath.endsWith('transcript_full.jsonl')
+    ? '/.system_generated/logs/transcript_full.jsonl' : '/.system_generated/logs/transcript.jsonl';
   for (const [value, tail] of [[hook?.artifactDirectoryPath, ''], [hook?.transcriptPath, log], [mcpDir, '']] as const) {
     if (value === undefined) continue;
     const path = directory(value, platform);
@@ -138,7 +141,7 @@ export function probeAntigravityMcp(
   const id = meta[current];
   const sessionId = meta[root];
   if (!isConversationId(id) || !isConversationId(sessionId) ||
-      (parent in meta && (id === sessionId || meta[parent] !== sessionId)) ||
+      (id === sessionId ? parent in meta : meta[parent] !== sessionId) ||
       !matchesPaths(target, id, undefined, meta[artifacts])) return 'unknown';
 
   let expectedRoot: string | undefined;

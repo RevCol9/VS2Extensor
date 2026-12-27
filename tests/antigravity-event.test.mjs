@@ -73,6 +73,12 @@ for (const target of [app, agy]) {
       { artifactDirectoryPath: dir + '/brain/' + a,
         transcriptPath: '/other' + dir + '/brain/' + a + '/.system_generated/logs/transcript.jsonl' }
     ]) assert.deepEqual(probeAntigravityEvent(target, { ...start, ...extra }), unknown);
+    const full = dir + '/brain/' + a + '/.system_generated/logs/transcript_full.jsonl';
+    assert.equal(probeAntigravityEvent(target, { ...pre, transcriptPath: full }).status,
+      target === agy ? 'observed' : 'unknown');
+    for (const path of [full + '.bak', full.replace('/logs/', '/'), full.replace(a, b)]) {
+      assert.deepEqual(probeAntigravityEvent(target, { ...pre, transcriptPath: path }), unknown);
+    }
     const other = target === agy ? app : agy;
     assert.deepEqual(probeAntigravityEvent(other, { ...start, artifactDirectoryPath: dir + '/brain/' + a }), unknown);
     assert.deepEqual(probeAntigravityEvent({ ...other, dataDir: dir }, start), unknown);
@@ -119,7 +125,7 @@ test('M08-07 agy checks the active child as well as its root and direct parent',
   const child = { _meta: { [current]: b, [session]: a, [parent]: a } };
   assert.equal(probeAntigravityMcp(agy, child, { hook, init }), 'matched');
   const projected = { _meta: { [current]: b, [session]: a } };
-  assert.equal(probeAntigravityMcp(agy, projected, { hook }), 'matched');
+  assert.equal(probeAntigravityMcp(agy, projected, { hook }), 'unknown');
   assert.equal(probeAntigravityMcp(agy, child, { init }), 'unknown');
   assert.equal(probeAntigravityMcp(agy, child, { hook: pre }), 'mismatch');
   assert.equal(probeAntigravityMcp(agy, params, { hook }), 'mismatch');
