@@ -40,6 +40,7 @@ export const COLLAB_CORE_SCRIPT = `
       revisionsFilter: 'active',
       revisionsTopic: 'all',
       revisionsQuery: '',
+      revisionSearch: undefined,
       switching: false,
       notice: null,
       stack: [],
@@ -86,7 +87,7 @@ export const COLLAB_CORE_SCRIPT = `
         if (saved.revisionsFilter === 'active' || saved.revisionsFilter === 'all') {
           state.revisionsFilter = saved.revisionsFilter;
         }
-        if (typeof saved.revisionsTopic === 'string' && saved.revisionsTopic) {
+        if (TOPICS.some(topic => topic.id === saved.revisionsTopic)) {
           state.revisionsTopic = saved.revisionsTopic;
         }
       } catch {
@@ -250,6 +251,7 @@ export const COLLAB_CORE_SCRIPT = `
 
     function switchTab(nextTab) {
       requestContextChange(() => {
+        if (nextTab !== 'memory') clearRevisionSearch();
         state.tab = nextTab;
         persistUiState();
         for (const button of tabButtons) {
@@ -283,6 +285,7 @@ export const COLLAB_CORE_SCRIPT = `
       state.draftDirty = false;
       state.pendingSwitch = null;
       const parent = state.stack.at(-1)?.page;
+      if (!parent && state.revisionSearch) state.revisionSearch.returnTo = popped?.triggerId;
       if (parent?.kind === 'pending') parent.returnTo = popped.triggerId;
       if (parent?.kind === 'sessionDetail' && (current.kind === 'pending' || parent.inbox?.pendingCounts) && !parent.restoreReload) {
         parent.restoreReload = 'pending';
@@ -332,8 +335,14 @@ export const COLLAB_CORE_SCRIPT = `
       });
     }
 
+    function clearRevisionSearch() {
+      state.revisionsQuery = '';
+      state.revisionSearch = undefined;
+    }
+
     function clearRevisions() {
       revisionSerial++;
+      clearRevisionSearch();
       state.revisions = [];
       state.revisionsCursor = undefined;
     }
@@ -344,6 +353,14 @@ export const COLLAB_CORE_SCRIPT = `
       state.stack.splice(0, last + 1);
       clearRevisions();
       if (state.activeGroup) state.activeGroup.recentRevisions = [];
+    }
+
+    function invalidateRevisionSearch() {
+      discardRevisionHistory();
+      if (state.stack.length) return;
+      setNotice('warn', '搜索结果已失效', '请重新搜索并核对最新修订。');
+      renderWorkspace();
+      void refreshCollaboration();
     }
 
     function resetCollaboration(context) {
@@ -364,7 +381,6 @@ export const COLLAB_CORE_SCRIPT = `
       state.activeGroup = state.activeGroupId = undefined;
       state.overviewRevision = undefined;
       state.switching = false;
-      state.revisionsQuery = '';
       state.notice = null;
       clearTimeout(announcementTimer);
       liveStatus.textContent = '';
@@ -510,15 +526,19 @@ export const COLLAB_CORE_SCRIPT = `
         context.roots = state.context.roots;
         context.projectLabel = context.roots.find(root => root.id === context.selectedRootId)?.label;
       }
-      const expired = state.stack.some(({ page }) => page.kind === 'revisionTimeline' &&
+      const searchExpired = state.revisionSearch && (!res.ok || state.revisionSearch.version !== res.stateRevision);
+      const expired = searchExpired || state.stack.some(({ page }) => page.kind === 'revisionTimeline' &&
         (!res.ok || page.version !== res.stateRevision));
       if (expired) {
-        const current = state.stack.at(-1).page;
+        const current = state.stack.at(-1)?.page;
+        const query = state.revisionsQuery;
         discardRevisionHistory();
-        if (res.ok && current.kind === 'revisionTimeline') {
+        // A new snapshot may repeat the query, never its cursor or an open result.
+        if (searchExpired && res.ok) state.revisionsQuery = query;
+        if (res.ok && current?.kind === 'revisionTimeline' && !searchExpired) {
           // Recheck the anchor. applySnapshotData will discard this page too if the project or group changed.
           state.stack.push({ page: { kind: current.kind, groupId: current.groupId, seq: current.seq, version: res.stateRevision } });
-        } else if (res.ok && current.kind === 'revisionDetail') {
+        } else if (res.ok && current?.kind === 'revisionDetail') {
           setNotice('warn', '修订已更新', '请重新打开修订，核对最新内容。');
         }
       }
@@ -533,7 +553,10 @@ export const COLLAB_CORE_SCRIPT = `
         return;
       }
       const sameGroup = state.activeGroupId === res.data.activeGroup?.group.id;
-      if (sameGroup && context.status === 'ready' && res.stateRevision < state.stateRevision) return;
+      if (sameGroup && context.status === 'ready' && res.stateRevision < state.stateRevision) {
+        if (expired && !hasDraft()) renderWorkspace();
+        return;
+      }
       applySnapshotData(res.data, options, res.stateRevision);
       state.stateRevision = res.stateRevision;
       if (baseline !== undefined && baseline !== res.stateRevision && context.status === 'ready') {
@@ -576,7 +599,7 @@ export const COLLAB_CORE_SCRIPT = `
         return;
       }
       if (state.tab === 'memory' && state.activeGroupId && !options?.skipRevisions) {
-        if (expired) renderWorkspace();
+        if (expired || state.revisionSearch?.failed) renderWorkspace();
         await loadRevisions(false);
         return;
       }
@@ -603,15 +626,20 @@ export const COLLAB_CORE_SCRIPT = `
         ...(append && state.revisionsCursor ? { beforeSeq: state.revisionsCursor } : {})
       });
       if (serial !== revisionSerial || groupId !== state.activeGroupId) return;
+      if (state.revisionSearch && res.ok && res.stateRevision > state.revisionSearch.version) {
+        return invalidateRevisionSearch();
+      }
+      // A normal list reply must not replace an active input, IME composition or search page.
+      const visible = state.tab === 'memory' && !state.stack.length && !state.revisionSearch;
       if (!res.ok) {
         setNotice('error', '读取共享记忆失败', res.error?.message || '');
-        if (state.tab === 'memory' && !state.stack.length) renderWorkspace();
+        if (visible) renderWorkspace();
         return;
       }
       if (res.data.revisions.some(rev => rev.groupId !== groupId)) return;
       state.revisions = append ? state.revisions.concat(res.data.revisions) : res.data.revisions;
       state.revisionsCursor = res.data.nextCursor;
-      if (state.tab === 'memory' && !state.stack.length) renderWorkspace();
+      if (visible) renderWorkspace();
     }
 
     function updateTabCounts() {
@@ -840,12 +868,14 @@ export const COLLAB_CORE_SCRIPT = `
     }
 
     function renderWorkspace(focusHeading) {
+      if (state.revisionSearch && state.revisionSearch.version !== state.stateRevision) discardRevisionHistory();
       if (!hasDraft()) state.pendingSwitch = null;
       renderContextBar();
       renderNotice();
       renderCollabStats();
 
       if (state.tab === 'stats' && state.stack.length === 0) {
+        collabMain.replaceChildren();
         collabMain.classList.add('hidden');
         statsMain.classList.remove('hidden');
         return;

@@ -292,6 +292,54 @@ export const COLLAB_HOME_SCRIPT = `
       }
     }
 
+    function revisionSearchParams() {
+      const { activeGroupId: groupId, revisionsFilter: status, revisionsTopic: topic } = state;
+      return { groupId, query: state.revisionsQuery.trim(), status, ...(topic !== 'all' && { topic }) };
+    }
+
+    function revisionQueryError(query) {
+      if (/[\\x00-\\x1f\\x7f-\\x9f]/.test(state.revisionsQuery)) return '搜索词不能包含控制字符。';
+      if (query.length > 128 || query.split(/\\s+/).length > 8) return '请缩短搜索词，最多 128 个字符、8 个词。';
+    }
+
+    async function searchRevisionPage(params, search) {
+      const after = search.cursors.at(-1);
+      const res = await sendCollab('collab.searchRevisions', {
+        ...params, ...(after && { after })
+      }, { expectedStateRevision: search.version });
+      const data = res.data?.search;
+      const cursor = data?.nextCursor;
+      if (!res.ok || res.stateRevision !== search.version || !Array.isArray(data?.items) ||
+          (cursor && (!Number.isInteger(cursor.rank) || cursor.rank < 0 || cursor.rank > 4 ||
+            !Number.isSafeInteger(cursor.seq) || cursor.seq < 1)) ||
+          data.items.some(item => item?.groupId !== params.groupId || !Number.isSafeInteger(item.seq) || item.seq < 1 ||
+            (params.topic && item.topic !== params.topic) || (params.status === 'active' && item.status !== 'active'))) {
+        return { error: res.error?.code === 'CONFLICT' || res.ok
+          ? '搜索结果已失效，请刷新后重试。' : '搜索失败，请重试或缩小搜索范围。' };
+      }
+      return data;
+    }
+
+    function memoryRevisionRow(rev, search) {
+      const { groupId, seq } = rev;
+      const row = revisionButton('mem-rev-' + seq, undefined, button => {
+        if (search === state.revisionSearch) return openRevisionDetail(groupId, seq, button);
+      }, 'list-row');
+      const head = element('div', 'row-head');
+      head.append(
+        element('span', 'row-title', 'v' + seq + ' · ' + rev.title),
+        element('span', 'tag' + (rev.risk === 'critical' ? ' critical' : ''), revisionStatusLabel(rev.status))
+      );
+      const sub = element('div', 'row-sub');
+      sub.append(
+        element('span', undefined, topicLabel(rev.topic) + ' · ' + rev.subject),
+        element('span', undefined, formatTime(rev.publishedAtMs))
+      );
+      row.append(head, sub);
+      if (search && rev.snippet) row.append(element('div', 'row-sub', rev.snippet));
+      return row;
+    }
+
     function renderMemoryHome() {
       if (!state.activeGroupId) {
         const card = element('section', 'section');
@@ -342,94 +390,139 @@ export const COLLAB_HOME_SCRIPT = `
       const searchInput = element('input', 'text-input');
       searchInput.id = 'memory-search-input';
       searchInput.type = 'search';
-      searchInput.placeholder = '搜索标题、业务键或版本号 (如 v3)...';
+      searchInput.placeholder = '搜正文、标题、业务键、主题或 v3';
+      searchInput.autocomplete = 'off';
+      searchInput.spellcheck = false;
+      searchInput.setAttribute('style', 'flex: 1; min-width: 0');
       searchInput.setAttribute('aria-label', '搜索共享记忆');
+      searchInput.setAttribute('aria-describedby', 'memory-search-hint');
       searchInput.value = state.revisionsQuery || '';
-      const clearSearchBtn = element('button', 'secondary-button', '清空');
-      clearSearchBtn.type = 'button';
+      const clearSearchBtn = revisionButton('btn-clear-memory-search', '清空', clearSearch);
       clearSearchBtn.setAttribute('aria-label', '清空搜索关键词');
-      if (!state.revisionsQuery) clearSearchBtn.classList.add('hidden');
       searchRow.append(searchInput, clearSearchBtn);
-      collabMain.append(searchRow);
+      const hint = element('div', 'field-hint', '空格分词，需全部匹配。回车立即搜索，Esc 清空。');
+      hint.id = 'memory-search-hint';
+      const field = element('div', 'field');
+      field.append(searchRow, hint);
+      collabMain.append(field);
 
       const sec = section('共享记忆', '');
-      const countNote = sec.querySelector('.section-note');
+      const countNote = element('span', 'section-note');
+      countNote.setAttribute('role', 'status');
+      sec.firstChild.append(countNote);
       const list = element('div', 'row-list');
       sec.append(list);
+      collabMain.append(sec);
 
-      function renderFilteredRevisions() {
-        const query = (state.revisionsQuery || '').trim().toLowerCase();
-        const filtered = state.revisions.filter(rev => {
-          if (state.revisionsFilter === 'active' && rev.status !== 'active') return false;
-          if (state.revisionsTopic !== 'all' && rev.topic !== state.revisionsTopic) return false;
-          if (query) {
-            const hay = ('v' + rev.seq + ' ' + rev.title + ' ' + rev.subject + ' ' + topicLabel(rev.topic)).toLowerCase();
-            if (!hay.includes(query)) return false;
-          }
-          return true;
-        });
-        if (countNote) countNote.textContent = filtered.length + ' 条可见';
-        clearSearchBtn.classList.toggle('hidden', !query);
-        list.replaceChildren();
-        if (filtered.length === 0) {
-          const note = element('div', 'card-body');
-          const hint = state.revisionsCursor ? '已加载的修订中没有匹配项，可继续加载更早的修订。'
-            : query ? '没有匹配「' + state.revisionsQuery.trim() + '」的修订。' : '当前筛选条件下没有修订。';
-          note.append(element('div', 'field-hint', hint));
-          list.append(note);
+      let composing = false;
+      let timer;
+      function renderRows(items, search, nextCursor) {
+        countNote.textContent = (search ? '本页 ' : '') + items.length + ' 条可见';
+        if (!items.length) {
+          list.append(element('div', 'card-body field-hint', search ? '没有匹配的修订，请调整搜索词或筛选条件。'
+            : state.revisionsCursor ? '已加载的修订中没有匹配项，可继续加载更早的修订。' : '当前筛选条件下没有修订。'));
+        }
+        for (const rev of items) list.append(memoryRevisionRow(rev, search));
+        const nav = element('div', 'card-body');
+        if (search && (search.cursors.length || nextCursor)) {
+          nav.append(revisionPager('memory-search', search.cursors, nextCursor, next => {
+            if (search === state.revisionSearch) return updateResults(false, next, true);
+          }));
+        } else if (!search && state.revisionsCursor) {
+          nav.append(revisionButton('btn-more-revisions', '加载更早历史', () => loadRevisions(true)));
         } else {
-          for (const rev of filtered) {
-            const row = element('button', 'list-row');
-            row.id = 'mem-rev-' + rev.seq;
-            row.type = 'button';
-            row.addEventListener('click', () => openRevisionDetail(rev.groupId, rev.seq, row));
-            const head = element('div', 'row-head');
-            head.append(
-              element('span', 'row-title', 'v' + rev.seq + ' · ' + rev.title),
-              element('span', 'tag' + (rev.risk === 'critical' ? ' critical' : ''), revisionStatusLabel(rev.status))
-            );
-            const sub = element('div', 'row-sub');
-            sub.append(
-              element('span', undefined, topicLabel(rev.topic) + ' · ' + rev.subject),
-              element('span', undefined, formatTime(rev.publishedAtMs))
-            );
-            row.append(head, sub);
-            list.append(row);
+          return;
+        }
+        list.append(nav);
+      }
+
+      // Only the cursor history survives navigation. Snippets live in the current DOM alone.
+      function updateResults(debounce = false, cursors = [], focus = false) {
+        if (!searchInput.isConnected || state.stack.length || state.tab !== 'memory') return;
+        clearTimeout(timer);
+        if (!composing) state.revisionsQuery = searchInput.value;
+        const params = revisionSearchParams();
+        clearSearchBtn.className = searchInput.value ? 'secondary-button' : 'secondary-button hidden';
+        state.revisionSearch = undefined;
+        list.replaceChildren();
+        countNote.textContent = '';
+        if (!params.query && !composing) {
+          return renderRows(state.revisions.filter(rev => (params.status === 'all' || rev.status === params.status) &&
+            (!params.topic || rev.topic === params.topic)));
+        }
+        const search = state.revisionSearch = { groupId: params.groupId, version: state.stateRevision, cursors };
+        if (composing) return;
+        const error = revisionQueryError(params.query);
+        if (error) return showError(error);
+        countNote.textContent = '正在搜索…';
+        if (debounce) timer = setTimeout(load, 250);
+        else return load();
+
+        function current() {
+          return state.revisionSearch === search && searchInput.isConnected && !state.stack.length &&
+            state.tab === 'memory' && state.context.status === 'ready' && search.groupId === state.activeGroupId;
+        }
+        function showError(message, retry = false) {
+          countNote.textContent = '';
+          const warning = element('div', 'banner error', message);
+          warning.setAttribute('role', 'alert');
+          if (retry) {
+            search.failed = true;
+            warning.append(revisionButton('btn-retry-memory-search', '刷新并重试', () => refreshCollaboration()));
+          }
+          list.append(warning);
+        }
+        async function load() {
+          if (!current()) return;
+          if (state.stateRevision !== search.version) return invalidateRevisionSearch();
+          const page = await searchRevisionPage(params, search);
+          if (!current()) return;
+          if (state.stateRevision !== search.version) return invalidateRevisionSearch();
+          if (page.error) return showError(page.error, true);
+          renderRows(page.items, search, page.nextCursor);
+          if (focus && (!document.activeElement || document.activeElement === document.body)) {
+            const target = typeof focus === 'string' && document.getElementById(focus);
+            (target || (page.items.length ? list.firstChild : searchInput)).focus();
           }
         }
       }
 
+      function clearSearch() {
+        composing = false;
+        searchInput.value = '';
+        updateResults();
+        searchInput.focus();
+      }
       statusSel.addEventListener('change', () => {
         state.revisionsFilter = statusSel.value;
         persistUiState();
-        renderFilteredRevisions();
+        updateResults();
       });
       topicSel.addEventListener('change', () => {
         state.revisionsTopic = topicSel.value;
         persistUiState();
-        renderFilteredRevisions();
+        updateResults();
       });
-      searchInput.addEventListener('input', () => {
-        state.revisionsQuery = searchInput.value;
-        renderFilteredRevisions();
+      searchInput.addEventListener('compositionstart', () => {
+        composing = true;
+        updateResults();
       });
-      clearSearchBtn.addEventListener('click', () => {
-        state.revisionsQuery = '';
-        searchInput.value = '';
-        renderFilteredRevisions();
-        searchInput.focus();
+      searchInput.addEventListener('compositionend', () => {
+        composing = false;
+        updateResults(true);
       });
-
-      renderFilteredRevisions();
-
-      if (state.revisionsCursor) {
-        const moreWrap = element('div', 'card-body');
-        const moreBtn = element('button', 'secondary-button', '加载更早历史');
-        moreBtn.type = 'button';
-        moreBtn.addEventListener('click', () => void loadRevisions(true));
-        moreWrap.append(moreBtn);
-        sec.append(moreWrap);
-      }
-      collabMain.append(sec);
+      searchInput.addEventListener('input', event => {
+        if (event?.isComposing) composing = true;
+        updateResults(true);
+      });
+      searchInput.addEventListener('keydown', event => {
+        if (composing || event.isComposing || event.keyCode === 229) return;
+        if (event.key === 'Enter' || event.key === 'Escape') {
+          event.preventDefault();
+          return event.key === 'Enter' ? updateResults() : clearSearch();
+        }
+      });
+      const previous = state.revisionSearch;
+      updateResults(false, previous?.cursors, previous?.returnTo);
     }
 `;

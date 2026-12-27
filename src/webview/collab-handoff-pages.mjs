@@ -916,14 +916,21 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
     async function openRevisionDetail(groupId, seq, triggerEl) {
       const origin = state.stack.at(-1)?.page;
       if (triggerEl?.disabled) return;
+      const search = state.revisionSearch;
+      if (search && (search.version !== state.stateRevision || search.groupId !== groupId)) return invalidateRevisionSearch();
       const opening = {};
+      if (search) search.opening = opening;
       if (origin?.kind === 'pending') origin.opening = opening;
       if (triggerEl) triggerEl.disabled = true;
       const res = await sendCollab('collab.getRevision', { groupId, seq });
       if (triggerEl) triggerEl.disabled = false;
       if (groupId !== state.activeGroupId || state.stack.at(-1)?.page !== origin || (triggerEl && !triggerEl.isConnected)) return;
+      if (state.revisionSearch !== search || (search && search.opening !== opening)) return;
       const revision = res.data?.revision;
       const valid = res.ok && revision?.groupId === groupId && revision.seq === seq && res.stateRevision >= state.stateRevision;
+      if (search && (!valid || !revision.body || res.stateRevision !== search.version || state.stateRevision !== search.version)) {
+        return invalidateRevisionSearch();
+      }
       if (origin?.kind === 'pending') {
         if (origin.opening !== opening) return;
         if (!valid || revision.status !== 'active' || res.stateRevision !== origin.version) {
@@ -950,6 +957,8 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const res = await sendCollab('collab.getRevision', { groupId, seq, ...(after && { after }) });
       if (page.loadingRequest !== request || !state.stack.some(entry => entry.page === page)) return;
       const next = res.data?.revision;
+      if (state.revisionSearch && (!res.ok || next?.groupId !== groupId || next.seq !== seq || !next.body ||
+          res.stateRevision !== page.version || state.stateRevision !== page.version)) return invalidateRevisionSearch();
       if (!res.ok || next?.groupId !== groupId || next.seq !== seq) {
         setNotice('error', '读取接收明细失败', res.error?.message || '请重新打开修订。');
         return;
@@ -1059,14 +1068,18 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
             seq: rev.seq
           }, { expectedStateRevision: page.version });
           page.saving = okBtn.disabled = false;
-          if (state.stack.at(-1)?.page !== page || page.revision !== rev) return;
+          const current = state.stack.at(-1)?.page === page && page.revision === rev;
+          if (state.revisionSearch && ((res.ok && !current) ||
+              ['CONFLICT', 'NOT_FOUND', 'NOT_AUTHORIZED'].includes(res.error?.code))) return invalidateRevisionSearch();
+          if (!current) return;
           if (!res.ok) {
             setNotice('error', '操作失败', res.error?.message || '');
             return;
           }
           state.stack = [];
-          clearRevisions();
+          discardRevisionHistory();
           setNotice('ok', isDelete ? '已清除正文' : '已撤回修订', 'v' + rev.seq + ' 已停止分发。');
+          renderWorkspace();
           await refreshCollaboration({ groupId: rev.groupId });
         });
         const cancelBtn = element('button', 'secondary-button', '取消');
