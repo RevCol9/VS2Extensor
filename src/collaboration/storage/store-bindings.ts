@@ -3,12 +3,16 @@ import { resultRef } from './command';
 import { changed, invalidInput, invalidState, notAuthorized, text, type StoreContext } from './store-helpers';
 import { isOpaqueId, isPageSize, isTimestamp } from './validation';
 
-const agents = { codex: 'Codex', 'claude-code': 'Claude Code', 'antigravity-app': 'Antigravity', agy: 'Antigravity' };
+const agents = { codex: 'Codex', 'claude-code': 'Claude Code', 'antigravity-app': 'Antigravity', agy: 'agy CLI' };
 
-// A verified root is stored as ''. Keep the existing approval rules for other adapters.
-export const localClaudeRoot = `(b.adapter_id = 'claude-code' AND s.agent = 'Claude Code'
-  AND b.native_agent_id = '' AND b.environment_id = 'local:${process.platform}')`;
-export const approvalBinding = `((b.adapter_id <> 'claude-code' AND s.agent <> 'Claude Code') OR ${localClaudeRoot})`;
+// Recognizing a native identity does not enable its transport. Check both sides
+// even for older generations, including agy bindings saved under Antigravity.
+const codexBinding = "(b.adapter_id = 'codex' AND s.agent = 'Codex')";
+const claudeBinding = "(b.adapter_id = 'claude-code' AND s.agent = 'Claude Code')";
+export const supportedBinding = `(${codexBinding} OR ${claudeBinding})`;
+// Only Claude approvals require a local root (stored as ''). Pull checks both roots.
+export const localClaudeRoot = `(${claudeBinding} AND b.native_agent_id = '' AND b.environment_id = 'local:${process.platform}')`;
+export const approvalBinding = `(${codexBinding} OR ${localClaudeRoot})`;
 
 export interface NativeSource {
   environmentId: string;
@@ -58,7 +62,8 @@ export function getPullOwners(ctx: StoreContext, bindingIds: string[]) {
     return invalidInput('Invalid binding selection.');
   }
   return ctx.read(() => ctx.database.prepare(`
-    SELECT id, pull_owner FROM bindings WHERE id IN (SELECT value FROM json_each(?))
+    SELECT b.id, b.pull_owner FROM bindings b JOIN sessions s ON s.id = b.session_id
+    WHERE b.id IN (SELECT value FROM json_each(?)) AND ${supportedBinding}
   `).all(JSON.stringify(bindingIds)).map(row => ({ id: text(row.id), owner: text(row.pull_owner) })));
 }
 

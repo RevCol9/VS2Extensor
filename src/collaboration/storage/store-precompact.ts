@@ -51,8 +51,7 @@ export function savePreCompact(ctx: StoreContext, input: SavePreCompactInput): S
     const row = ctx.database.prepare(`
       SELECT s.role, meta.state_rev FROM sessions s JOIN bindings b ON b.session_id = s.id
       JOIN meta ON meta.singleton = 1
-      WHERE s.id = ? AND s.mode <> 'paused' AND b.adapter_id IN ('codex', 'claude-code')
-        AND b.environment_id = ?
+      WHERE s.id = ? AND s.mode <> 'paused' AND b.environment_id = ?
     `).get(sessionId, 'local:' + process.platform);
     if (!row) return notAuthorized('Unavailable pre-compact target.');
     if (input.requestId.startsWith('pre:') && ctx.database.prepare(

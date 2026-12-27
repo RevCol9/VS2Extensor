@@ -428,10 +428,13 @@ export class CollaborationStore {
       this.database.exec('BEGIN IMMEDIATE');
       const stateRevision = this.currentStateRevision();
       const actor = bindingActor === undefined ? 'manager' : 'binding:' + bindingActor;
-      // Check before replay too. A revoked connection cannot recover previous results.
-      if (bindingActor !== undefined && (!isOpaqueId(bindingActor) || !this.database.prepare(
-        'SELECT 1 FROM bindings WHERE id = ? AND session_id = ?'
-      ).get(bindingActor, text(businessInput.sessionId)))) {
+      // Recheck native commands before replay too. Even an unsupported generation
+      // can revoke its own exact binding.
+      if (bindingActor !== undefined && (!isOpaqueId(bindingActor) || !this.database.prepare(`
+        SELECT 1 FROM bindings b JOIN sessions s ON s.id = b.session_id
+        WHERE b.id = ? AND b.session_id = ?
+          ${operation === 'revokeBinding' ? '' : `AND ${bindings.supportedBinding}`}
+      `).get(bindingActor, text(businessInput.sessionId)))) {
         this.database.exec('ROLLBACK');
         return failure('NOT_AUTHORIZED', 'Binding is no longer active.');
       }

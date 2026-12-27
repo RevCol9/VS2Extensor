@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { asRecord } from '../../model/usage';
 import { buildContextPlan, type ContextRevisionCandidate } from '../context';
+import { supportedBinding } from './store-bindings';
 import { readContextStateInternal } from './store-context';
 import { integer, mode, prerequisiteColumn, prerequisiteFields, revisionStatus, storeFailure, text, type StoreContext } from './store-helpers';
 import { isOpaqueId, isSequence, isTimestamp, normalizeSequences } from './validation';
@@ -72,6 +73,7 @@ function report({ database: db }: StoreContext, input: Report) {
   const row = db.prepare(`
     SELECT r.status FROM native_restores n
     JOIN bindings b ON b.id = n.binding_id
+    JOIN sessions s ON s.id = b.session_id AND ${supportedBinding}
     JOIN restore_records r ON r.id = n.restore_id AND r.session_id = b.session_id AND r.epoch = n.epoch
     WHERE n.binding_id = ? AND b.session_id = ? AND n.epoch = ? AND n.owner = ? AND n.restore_id = ?
   `).get(bindingId, sessionId, epoch, owner, restoreId);
@@ -104,7 +106,7 @@ export function runNativeRestore(ctx: StoreContext, projectId: string, revision:
     JOIN session_epochs e ON e.session_id = s.id
     JOIN native_restores n ON n.binding_id = b.id AND n.epoch = e.epoch
     LEFT JOIN memberships m ON m.session_id = s.id AND m.left_ms IS NULL
-    WHERE b.id = ? AND s.id = ? AND b.environment_id = ? AND b.adapter_id IN ('codex', 'claude-code')
+    WHERE b.id = ? AND s.id = ? AND b.environment_id = ? AND ${supportedBinding}
       AND s.mode <> 'paused' AND e.needs_restore = 1 AND n.restore_id IS NULL
   `).get(bindingId, sessionId, 'local:' + process.platform);
   if (!row || (key !== undefined && row.correlation_key !== key)) return null;

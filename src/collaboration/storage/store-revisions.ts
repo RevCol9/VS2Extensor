@@ -357,9 +357,13 @@ export const sentOutcome = `(
   SELECT coalesce(c.outcome, 'unknown') FROM context_claims c
   WHERE c.group_id = m.group_id AND c.member_id = m.id AND c.seq = r.seq AND c.lease_until_ms IS NULL
 )`;
+// The manager can still inspect historical grants from other adapters. Never
+// label these manual-only profiles or their old bindings as authorized.
 export const approvalExpiry = `(
   SELECT a.expires_ms FROM approvals a
+  JOIN bindings b ON b.id = a.binding_id AND b.session_id = m.session_id
   WHERE a.group_id = m.group_id AND a.member_id = m.id AND a.seq = r.seq
+    AND b.adapter_id NOT IN ('antigravity-app', 'agy') AND s.agent NOT IN ('Antigravity', 'agy CLI')
 )`;
 
 // The inbox only looks up evidence for the displayed page.

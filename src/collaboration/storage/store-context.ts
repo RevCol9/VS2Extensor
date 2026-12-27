@@ -1,6 +1,6 @@
 import { ageOpenBlockers, MAX_OPEN_BLOCKERS } from '../context';
 import { commandTime, resultRef, type CommandTime } from './command';
-import { localClaudeRoot } from './store-bindings';
+import { approvalBinding } from './store-bindings';
 import {
   changed,
   integer,
@@ -182,7 +182,7 @@ export function getSessionPage(
     const binding = ctx.database.prepare(`
       SELECT b.id, substr(b.native_session_id, -8) AS suffix, b.pull_owner
       FROM bindings b JOIN sessions s ON s.id = b.session_id
-      WHERE b.session_id = ? AND ((s.agent = 'Codex' AND b.adapter_id = 'codex') OR ${localClaudeRoot})
+      WHERE b.session_id = ? AND ${approvalBinding}
     `).get(sessionId);
     const page: SessionPage = {
       detail, ...(inbox ? { inbox } : {}), contextState: readContextStateInternal(ctx, sessionId),
