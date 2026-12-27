@@ -356,6 +356,35 @@ export const MIGRATIONS = Object.freeze<Migration[]>([
       // SQLite probes both child keys for every deleted revision.
       for (const sql of Object.values(revisionReferenceIndexes)) database.exec(sql);
     }
+  },
+  {
+    version: 11,
+    schema: { tables: {
+      revision_labels: 'group_id, seq, category, favorite',
+      revision_tags: 'group_id, seq, position, tag'
+    } },
+    up(database) {
+      database.exec(`
+        CREATE TABLE revision_labels (
+          group_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          category TEXT NOT NULL COLLATE NOCASE CHECK (length(category) <= 32),
+          favorite INTEGER NOT NULL CHECK (favorite IN (0, 1)),
+          PRIMARY KEY (group_id, seq),
+          FOREIGN KEY (group_id, seq) REFERENCES revisions(group_id, seq) ON DELETE CASCADE
+        ) STRICT;
+
+        CREATE TABLE revision_tags (
+          group_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 7),
+          tag TEXT NOT NULL COLLATE NOCASE CHECK (length(tag) BETWEEN 1 AND 24),
+          PRIMARY KEY (group_id, seq, position),
+          UNIQUE (group_id, seq, tag),
+          FOREIGN KEY (group_id, seq) REFERENCES revision_labels(group_id, seq) ON DELETE CASCADE
+        ) STRICT;
+      `);
+    }
   }
 ]);
 

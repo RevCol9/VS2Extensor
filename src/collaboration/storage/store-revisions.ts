@@ -314,6 +314,7 @@ export function deleteRevisionContent(
         WHERE group_id = ? AND seq = ?
       `).run(tombstone, input.groupId, input.seq);
       if (Number(update.changes) !== 1) return notFound('Revision not found.');
+      ctx.database.prepare('DELETE FROM revision_labels WHERE group_id = ? AND seq = ?').run(input.groupId, input.seq);
       revokeRevision(ctx, input.groupId, input.seq);
       return changed(resultRef([input.groupId, input.seq, 'deleted']));
     }
