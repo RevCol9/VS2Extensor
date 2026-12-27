@@ -1,0 +1,83 @@
+<h1 align="center">
+  <img src="media/readme/hero.png" width="100%" alt="Extensor">
+</h1>
+
+<p align="center"><strong>Which AI coding sessions have confirmed the latest change?</strong></p>
+
+<div align="center">
+
+[简体中文](README.md) · **English** | [Quick start](#quick-start) · [Guide](guides/en.md) · [Roadmap](ROADMAP.md)
+
+</div>
+
+**Extensor** is a VS Code sidebar for sharing project decisions across AI coding sessions. Publish a change locally, preview what the next session will see, and track receipts by revision. Each session keeps its own role, rules, and working notes.
+
+For example, you use Codex to change a model’s bounding box format from `xywh` to `xyxy`. The same `[10, 20, 40, 60]` now describes a **30 × 40** box instead of a **40 × 60** box. The Claude Code session writing the decoder needs that update.
+
+![VS Code showing a pending handoff in the Extensor sidebar next to the decoder for the new box format.](media/readme/workspace.png)
+
+The [revision timeline](media/readme/timeline.png) for this sample project shows that the test session received v2. The decoder session has only confirmed v1. A receipt tells you who got the change. Tests tell you whether the code implements it correctly.
+
+## Quick start
+
+Use **VS Code 1.101 or later**. If you already have a VSIX, choose **Extensions → … → Install from VSIX**. Building from source also requires **Node.js 22.13+**, npm, and the `code` command on your path.
+
+```bash
+git clone https://github.com/RevCol9/VS2Extensor.git
+cd VS2Extensor
+npm ci
+npm run package
+code --install-extension extensor-0.1.0.vsix
+```
+
+Open a trusted local folder and click **Extensor** in the Activity Bar. Pick a project first in a multi-root workspace. Manual handoffs work without a model API key or an Antigravity installation.
+
+### Try a handoff
+
+The sidebar currently uses Simplified Chinese. The labels below match the controls in VS Code.
+
+1. **Assign roles.** In Sessions (`会话`), create a group and add a Model session and a Decoder session. They can use the same tool. Give each a role and keep the API contract topic (`接口协议`) selected.
+2. **Publish.** Go to Shared memory → Publish update (`共享记忆 → 发布更新`). Choose Model as the source and `接口协议` as the topic. Enter `model.box` as the key (`业务键`) and “Switch boxes to xyxy” as the title (`标题`). Paste the following into `变更正文与依据` and click `发布到协作组`.
+
+   ```text
+   The model returns [x1, y1, x2, y2].
+   Width = x2 - x1. Height = y2 - y1.
+   [10, 20, 40, 60] should give 30 × 40.
+   ```
+
+3. **Hand off.** Open `会话 → 预览同步清单`, select Decoder, and check the update. Generate the preview, review it, and paste the text into the target conversation.
+4. **Confirm.** Click `核实已收到` only after the target actually receives it. Copying the text leaves the receipt pending.
+
+The first update in a new group is v1. When the contract changes, open the original decision and choose `替代为新版本`. Existing receipts stay with the old version. Decisions that depend on it are [flagged for review](guides/en.md#revisions-and-dependencies).
+
+## Tool support
+
+All four sources support manual handoffs, manual restore after compaction, and local usage tracking. You can create multiple profiles for the same tool.
+
+| Tool | Integration |
+| --- | --- |
+| Codex | [Pair a root thread](guides/en.md#codex) for experimental approved pulls and [explicit compaction](guides/en.md#restore-after-compaction). |
+| Claude Code | [Select a root session file](guides/en.md#claude-code) for experimental approved pulls. |
+| Antigravity desktop and agy CLI | [Use separate profiles and manual handoffs](guides/en.md#antigravity-and-agy-cli). Subscriptions and receipts stay separate. |
+
+Pulls require a [verified local Windows x64 setup](src/collaboration/adapters/README.md#能力矩阵). After you approve a set of revisions, a terminal launched by Extensor has **15 minutes** to request them. Pairing alone grants no access. Use a manual handoff for an existing chat window.
+
+## During development
+
+- **After compaction**, [preview a restore](guides/en.md#restore-after-compaction) with saved responsibilities, current decisions, and open questions. Unrecorded chat history cannot be recovered.
+- **When switching tools**, [prepare context for the new session](guides/en.md#switch-tools). Private working notes stay out by default. Give a new target its own role.
+- **For usage alone**, open [Statistics](media/readme/statistics.png) (`统计`) without creating a group. Compare requests, tokens, cache reuse, and errors across the workspace or all projects. [Local logs](guides/en.md#usage) cannot reliably attribute usage to an individual collaboration profile.
+
+## Data and permissions
+
+Extensor stores one local SQLite database per project. It writes caches only under `plugin_data/extensor/` in each data root. Restricted workspaces can show usage without opening or creating a collaboration database. See [storage and troubleshooting](guides/en.md#storage-and-troubleshooting).
+
+Extensor does not proxy model traffic or inject text into open chat windows. Check the preview before copying or granting access. The receiving tool may send shared text to its model. Revocation stops future reads and cannot recall delivered text. Report sensitive issues privately via the [security policy](SECURITY.md).
+
+## Contributing
+
+The current package version is **0.1.0**. Next on the [roadmap](ROADMAP.md#v050) is full-text search for shared memory. To fix a bug, start with a failing test and synthetic data. For a new adapter, describe how you can verify session identity and enforce access limits.
+
+[Contributing guide](CONTRIBUTING.md) · [Issues](https://github.com/RevCol9/VS2Extensor/issues) · [CI](https://github.com/RevCol9/VS2Extensor/actions/workflows/ci.yml) · [Changelog](CHANGELOG.md)
+
+[MIT license](LICENSE) · The Antigravity parser adapts code from [agy-powertools](https://github.com/WhiteBr1ck/agy-powertools). See [third-party notices](THIRD_PARTY_NOTICES.md).

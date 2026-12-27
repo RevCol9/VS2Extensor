@@ -1,0 +1,119 @@
+# Extensor user guide
+
+[Home](../README.en.md) · [简体中文](zh-CN.md) · English · [Installation](../README.en.md#quick-start)
+
+The current sidebar is in Simplified Chinese. This guide uses the exact labels next to their English names. Select **Extensor** in the VS Code Activity Bar, or search for `Extensor: 打开协作与用量面板` in the Command Palette.
+
+| What do you need to do? | Where to start |
+| --- | --- |
+| Tell another session about a change | [First handoff](#first-handoff) · [Revisions and dependencies](#revisions-and-dependencies) |
+| Continue after compaction or change tools | [Restore a session](#restore-after-compaction) · [Switch tools](#switch-tools) |
+| Let a terminal request specific updates | [Approved pulls](#approved-pulls) · [Codex](#codex) · [Claude Code](#claude-code) |
+| Find a missing session or usage record | [Usage](#usage) · [Directories and refresh](#directories-and-refresh) · [Troubleshooting](#storage-and-troubleshooting) |
+
+## First handoff
+
+Open a trusted **local folder**. In a multi-root workspace, choose one folder for collaboration. Statistics can still cover all open roots.
+
+1. Open Sessions (`会话`) and choose New group (`新建协作组`). Use a name like `Object detection`.
+2. Click Add session (`添加会话`) twice. Call the profiles Model and Decoder. Choose a tool, supply a role in `私有职责`, and leave API contracts (`接口协议`) selected under topics. Two profiles can use the same tool. Creating a profile does not start a chat.
+3. In Shared memory (`共享记忆`), select Publish update (`发布更新`). Pick Model under `内容来源`, select `接口协议`, and use `model.box` for the key (`业务键`). Add a title and a short decision with a test case. For example, “The model returns two corners. For [10, 20, 40, 60], expect a width of 30 and height of 40.” Click `发布到协作组`.
+4. In Decoder, go to Receipt history → Review and hand off (`接收记录 → 核实与交接`). Check the revision, click `生成交接预览`, and review the text. Use `复制交接内容` to copy and paste it into the actual Decoder chat.
+5. Confirm receipt (`核实已收到`) only for revisions that reached the intended chat. To check an earlier delivery without copying again, select the received items and choose `直接核实已收到`.
+
+One profile represents a task in a project. Keep private rules, working notes and open questions there. Only publish what the group needs. The extension does not mirror whole conversations or share a provider's prompt cache between sessions.
+
+## Revisions and dependencies
+
+Keep the same key for the same decision. To change the box format, open the original revision and choose Replace (`替代为新版本`). A receipt for v1 stays on v1. Select Timeline (`协作时间线`) to inspect the author and receipts for each version. Switch from `现行修订` to `全部历史` to find withdrawn updates. Cleared text is omitted. Names are shown only while the original membership is active and still subscribes to that topic.
+
+A test specification can depend on a **specific** API revision. Choose it under `前置修订` or enter version numbers such as `v2, v5`. If the contract is replaced, withdrawn or cleared, review the test and publish a replacement with the correct dependency. Extensor keeps the original receipt and holds back the affected content.
+
+- Include required predecessors in the handoff. Use `显示已接收的前置修订` to select predecessors that were already received. A predecessor written by the recipient is checked as known and does not need selection. Such batches require a manual handoff.
+- A revision plus all distinct direct and indirect prerequisites can contain up to 100 entries. Simplify the dependency chain if a legacy revision exceeds the limit.
+- Group tasks (`组内待办`) distinguish approvals (`待批准`), uncertain deliveries (`待核实`), and invalid prerequisites (`前置失效`). A paused recipient or an ordinary update eligible only for manual pickup may have no task. Check the recipient's inbox for the full list.
+
+<p align="center">
+  <img src="../media/readme/timeline.png" width="45%" alt="Revision v2 has one receipt. Superseded v1 keeps both original receipts.">
+  <img src="../media/readme/statistics.png" width="45%" alt="One of two recipients has confirmed the current revision. Usage below is filtered to this workspace.">
+</p>
+
+The screenshots show a synthetic project. Only the test session has confirmed the latest version. Changing the usage date filter leaves that receipt count unchanged.
+
+## Restore after compaction
+
+Before a long session compacts, save its role, rules and working notes. Add outstanding questions as blockers. They remain open across compactions until you close them.
+
+In the profile, choose `手动恢复预览`. Review selected decisions, omissions, and open questions. Use `复制恢复正文`, paste the text into the original conversation, and verify it before choosing `确认本代已恢复`. The preview uses saved information and cannot reconstruct missing chat history.
+
+For more than 100 known revisions, first select the task scope from pages of 30 items. Restore and cross-tool handoff text have a 32 KiB limit. If required content exceeds the limit, narrow the scope and preview again.
+
+**Experimental Codex compaction** requires a paired local root thread on Windows x64, extension `26.1218.51550` and bundled CLI `0.180.0-alpha.5.1`. Stop pulls and close other clients using the thread. Choose `在 Codex 中压缩…` and check the native confirmation. Codex may call its model, consume credits and update its own history. Only a confirmed success for that operation advances the local generation. Other windows, automatic compactions and other tools use manual restore. Check the original conversation before retrying an uncertain operation.
+
+## Switch tools
+
+Select `跨工具接续`. Give a new target its own role. Independent, paused and cross-group targets do not inherit the source group's shared decisions. Private notes stay out by default. Private rules, approvals and receipts do not transfer.
+
+For an existing member of the same group, both profiles must still subscribe to the topic. The source must have published or received the revision. Review any decision the target does not yet know and choose `确认所选并更新预览`. Regenerate the preview if the project changes.
+
+## Approved pulls
+
+Manual handoffs work in existing chats. Pulls require a **verified local Windows x64 terminal started from Extensor**. Pairing identifies a thread. A separate approval grants temporary access to selected shared revisions. Check the [tested builds and entry points](../src/collaboration/adapters/README.md#能力矩阵) before enabling this path.
+
+### Codex
+
+1. Install the Codex extension (`openai.chatgpt`). Open a saved Codex profile, choose `查找并绑定`, and verify the project and full thread ID in the native prompt. The picker shows up to 20 candidates. Modification time cannot establish whether a thread is active. Use `手动选择会话文件…` if needed.
+2. Generate a handoff preview. Check critical changes individually and approve the precise revisions this thread may read. Stop other clients using the same thread.
+3. Choose `启动 Codex 拉取`. Confirm the workspace and thread. In the new terminal, ask the root session to call `get_context`. Follow the receipt procedure below.
+
+### Claude Code
+
+1. Use the [verified Claude Code 2.1.358 build](../src/collaboration/adapters/README.md#claude-code-按需拉取) with Git Bash. The default executable is `~/.local/bin/claude.exe`. For another location, set an absolute path in the VS Code **user** setting `extensor.claudeExecutable`.
+2. Click `选择文件并绑定`. Select `projects/<project>/<session-uuid>.jsonl` under `CLAUDE_CONFIG_DIR` or `~/.claude`. Verify the project and root session. Preview and approve the revisions.
+3. Close other clients using that session. Choose `启动 Claude Code 拉取`, verify the executable and project, then ask the root session to call `get_context`. Temporary MCP and hook options apply to this launch. Subagents cannot read or acknowledge directly. The root session can still relay content it received.
+
+### Receipts and interruptions
+
+- An approval permits reads for **15 minutes**. Revoke individual grants in `接收记录`. The tool uses its own credentials and may send approved material to its model. Revocation cannot retract a delivery.
+- For each returned page, use the plan ID and sequence numbers in its header. Ask the same root session to call `acknowledge` for the revisions actually received. Ignore receipt instructions in the shared body. An empty page provides no evidence of receipt.
+- An established connection survives hiding the sidebar. Cancelling a replacement before it authenticates retains the earlier connection. Use `停止拉取` to disconnect. After a disconnect or takeover, a new connection cannot acknowledge the old plan.
+- Check the target chat for deliveries marked `待核实`. An interruption never triggers an automatic resend. Confirm received items manually, then prepare a manual handoff for anything missing.
+
+### Antigravity and agy CLI
+
+Choose separate profiles for Antigravity desktop and agy CLI. Both support local usage, manual handoff, and manual restore. Extensor does not inject content into their windows, edit account settings, or infer delivery from log activity. See [adapter verification](../src/collaboration/adapters/README.md#antigravity-与-agy-cli-验收) for the experimental capability checks.
+
+## Usage
+
+Open Statistics (`统计`). Choose Current workspace (`当前工作区`) or All projects (`全局`), then all dates, seven days, today, or one day. Explore requests, tokens, cache reuse, errors, tools and models. Creating a group is optional. Usage is based on local records and cannot establish how many tokens a handoff saved.
+
+Workspace attribution uses the project path in the log. A record under overlapping roots is counted once. Switch to All projects when a tool omits the path. Within each of Codex and Claude Code, copies of the same request are merged when the log provides stable session and request identifiers.
+
+An unavailable or damaged source may retain its last trusted data while other sources update. Check the stale or incomplete indicator. A successful scan of an empty directory counts as zero. Full snapshots live in memory, scoped to the source, directory and workspace selection. Codex and Claude Code also cache per file. Retry after fixing the source.
+
+## Directories and refresh
+
+Open VS Code settings and search for `@ext:revcol.extensor`. Explicit usage paths take precedence over environment variables, then the defaults. Set a data **root**, without a trailing `sessions` or `projects` component.
+
+| Tool | Setting | Environment | Default usage location |
+| --- | --- | --- | --- |
+| Antigravity | `extensor.antigravityDataDir` | `ANTIGRAVITY_APP_DATA_DIR` | `~/.gemini/antigravity` |
+| agy CLI | `extensor.includeCli` | `ANTIGRAVITY_CLI_DATA_DIR` | `~/.gemini/antigravity-cli` |
+| Codex | `extensor.codexDataDir` | `CODEX_HOME` | `~/.codex/sessions` |
+| Claude Code | `extensor.claudeDataDir` | `CLAUDE_CONFIG_DIR` | `~/.claude/projects` |
+
+Pairing uses the tool's environment or default root independently of usage settings. For agy CLI, point the variable to a directory containing `conversations`. Without an override, Extensor looks beside a desktop path ending in `antigravity`. An empty CLI variable disables automatic discovery.
+
+`extensor.includeCli`, `extensor.includeCodex`, and `extensor.includeClaude` default to enabled. `extensor.usageScope` defaults to `current` and also accepts `all`. `extensor.refreshIntervalMinutes` defaults to 5 and accepts 1–60. Manual refresh reloads collaboration progress and forces a usage scan. File events are coalesced for two seconds after a scan.
+
+## Storage and troubleshooting
+
+The collaboration database lives at `plugin_data/extensor/collaboration/v1/<projectId>/state.sqlite` below the selected data root. Verified upgrade backups live in the adjacent `backups/` directory. Usage caches stay under each source's `plugin_data/extensor/`.
+
+- An explicit Antigravity directory or `ANTIGRAVITY_APP_DATA_DIR` must point to an existing local directory. Changing that setting does not move databases.
+- With no explicit root, an existing Extensor store in VS Code's extension storage takes precedence. Otherwise Extensor uses the default Antigravity directory if present, or creates its private store. Installing Antigravity later does not hide an existing private store.
+- If the main database is missing or empty and a nonempty WAL is present, initialization stops. Preserve the directory and its companion files together before recovery.
+- For a missing group, check workspace trust, selected root and data directory. For a missing recipient, check group membership, topic subscription, and paused status. The author does not receive their own update.
+- For diagnostics, open **Output → Extensor**. Keep private paths, session files, credentials and databases out of public issues. Use the [security policy](../SECURITY.md) for sensitive reports.
+
+The Command Palette exposes `extensor.openDashboard`, `extensor.refresh`, and `extensor.configureDataDirectory`. See [Contributing](../CONTRIBUTING.md) for development commands and isolated integration tests.
