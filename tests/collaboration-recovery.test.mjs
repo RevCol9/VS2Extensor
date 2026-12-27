@@ -314,6 +314,70 @@ test('R4 a deferred foreign key error at COMMIT rolls back the command and relea
   }
 });
 
+test('R01 preserves a committed WAL until the missing or empty main database is restored', async t => {
+  const source = await openCollaborationStore({ dataRoot: await temporaryRoot(t), projectId });
+  if (!source.ok) assert.fail(source.message);
+  const { store } = source;
+  const input = { id: 'session', workNote: 'Committed in the WAL', requestId: 'saved' };
+  let main, wal;
+  try {
+    assert.equal(success(store.getStateRevision()).data, 0);
+    main = await readFile(store.databasePath);
+    success(store.createSession({ id: 'session', agent: 'codex', name: 'Reader', role: 'Review', requestId: 'create' }));
+    assert.equal(success(store.saveProfile(input)).stateRevision, 2);
+    wal = await readFile(store.databasePath + '-wal');
+    assert.ok(wal.length > 32);
+  } finally {
+    store.close();
+  }
+
+  for (const empty of [false, true]) {
+    const options = { dataRoot: await temporaryRoot(t), projectId };
+    const path = await ensureCollaborationStorage(options);
+    if (!path.ok) assert.fail(path.message);
+    const { databasePath } = path;
+    if (empty) await writeFile(databasePath, '');
+    await writeFile(databasePath + '-wal', wal);
+    const rejected = await openCollaborationStore(options);
+    if (rejected.ok) {
+      rejected.store.close();
+      assert.fail('Opening an incomplete WAL snapshot must fail');
+    }
+    assert.equal(rejected.code, 'STORAGE_IO');
+    assert.match(rejected.message, /WAL.*restore/i);
+    assert.deepEqual(await readFile(databasePath + '-wal'), wal);
+    assert.equal(existsSync(databasePath + '-shm'), false);
+    if (empty) assert.equal((await stat(databasePath)).size, 0);
+    else assert.equal(existsSync(databasePath), false);
+
+    await writeFile(databasePath, main);
+    const restored = await openCollaborationStore(options);
+    if (!restored.ok) assert.fail(restored.message);
+    try {
+      assert.equal(success(restored.store.getStateRevision()).data, 2);
+      assert.equal(success(restored.store.getSession(input.id)).data.workNote, input.workNote);
+      assert.equal(success(restored.store.hasCommand(input.requestId)).data, true);
+      assert.equal(success(restored.store.saveProfile(input)).replayed, true);
+    } finally {
+      restored.store.close();
+    }
+  }
+});
+
+test('R01 an empty WAL does not prevent first-time initialization', async t => {
+  const options = { dataRoot: await temporaryRoot(t), projectId };
+  const path = await ensureCollaborationStorage(options);
+  if (!path.ok) assert.fail(path.message);
+  await writeFile(path.databasePath + '-wal', '');
+  const opened = await openCollaborationStore(options);
+  if (!opened.ok) assert.fail(opened.message);
+  try {
+    assert.equal(success(opened.store.getStateRevision()).data, 0);
+  } finally {
+    opened.store.close();
+  }
+});
+
 test('R4 refuses damaged input and recovers an independent WAL backup without replacing the source', async t => {
   const project = await seed(t);
   const path = await ensureCollaborationStorage({ dataRoot: project.dataRoot, projectId });

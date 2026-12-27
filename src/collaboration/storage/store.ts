@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import { commandHash, type CommandTime } from './command';
@@ -113,6 +114,13 @@ export async function openCollaborationStore(
 
   let database: DatabaseSync | undefined;
   try {
+    // Opening SQLite can discard a recoverable WAL. Check after the asynchronous loader.
+    const wal = lstatSync(storagePath.databasePath + '-wal', { throwIfNoEntry: false });
+    if (wal && !wal.isFile()) return failure('INVALID_DATA_ROOT', 'WAL path must be a regular file.');
+    if (wal?.size && !lstatSync(storagePath.databasePath, { throwIfNoEntry: false })?.size) {
+      return failure('STORAGE_IO',
+        'Missing or empty state.sqlite with a non-empty WAL. Restore the matching database before reopening.');
+    }
     database = new sqlite.DatabaseSync(storagePath.databasePath, {
       enableForeignKeyConstraints: true
     });
