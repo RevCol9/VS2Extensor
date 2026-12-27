@@ -166,7 +166,7 @@ test('F03 handoff source, target and receipts share a WAL snapshot during withdr
     assert.equal(next.stateRevision, before + 3);
     assert.equal(next.data.handoffTarget?.membership?.membershipId, 'member-new');
     assert.deepEqual(next.data.handoffTarget?.receivedSeqs, []);
-    assert.deepEqual(next.data.revisions.map(r => [r.status, r.body]), [['withdrawn', 'one'], ['withdrawn', '']]);
+    assert.deepEqual(next.data.revisions.map(r => [r.status, r.body]), [['withdrawn', ''], ['withdrawn', '']]);
   } finally {
     reader.close();
     writer.close();

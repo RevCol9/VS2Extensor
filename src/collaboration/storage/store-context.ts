@@ -18,6 +18,7 @@ import type {
   CompactionOutcome,
   RestoreBundle,
   RestoreBundleRevision,
+  RestoreScope,
   RestoreRecordStatus,
   RestoreRecordSummary,
   SessionContextState,
@@ -27,7 +28,7 @@ import type {
 } from './types';
 import { readSessionDetail } from './store-members';
 import { readInbox } from './store-revisions';
-import { isOpaqueId, isTimestamp, normalizeLabel, validPage } from './validation';
+import { isOpaqueId, isSequence, isTimestamp, MAX_PAGE_SIZE, normalizeLabel, normalizeSequences, validPage } from './validation';
 
 export interface RecordCompactionEventInput extends CommandInput {
   sessionId: string;
@@ -389,43 +390,96 @@ export function recordRestoreResult(
   );
 }
 
-/**
- * M05-04.3: Single-snapshot batch read for restore/handoff planning.
- * Reads ONLY revisions relevant to the target session's active membership (known received,
- * authored, subscribed active, and superseded/withdrawn known items) without scanning all history.
- */
+// Resolve only revisions known to the source. A large default set becomes a
+// metadata-only chooser, never a silently truncated or copyable plan.
 export function getRestoreBundle(
   ctx: StoreContext,
   sessionId: string,
-  targetSessionId?: string
+  targetSessionId?: string,
+  scope: RestoreScope & { skipRevisions?: boolean } = {}
 ): StorageResult<RestoreBundle> {
+  const { beforeSeq, taskRequiredSeqs } = scope;
   if (!isOpaqueId(sessionId) || (targetSessionId !== undefined &&
     (!isOpaqueId(targetSessionId) || targetSessionId === sessionId))) return invalidInput('Invalid session id.');
+  if ((beforeSeq !== undefined && (!isSequence(beforeSeq) || taskRequiredSeqs !== undefined)) ||
+      (taskRequiredSeqs !== undefined && !normalizeSequences(taskRequiredSeqs))) {
+    return invalidInput('Invalid restore scope.');
+  }
 
   return ctx.read(() => {
     const detail = readSessionDetail(ctx, sessionId);
     const contextState = readContextStateInternal(ctx, sessionId);
     const membership = detail.membership;
-    // The target identity, subscriptions and receipts must share the source snapshot.
     const bundle: RestoreBundle = { detail, contextState, revisions: [] };
     if (targetSessionId !== undefined) {
       const { session, membership: target } = readSessionDetail(ctx, targetSessionId);
       const { id, name, agent, role, mode } = session;
-      const receivedSeqs = target && target.groupId === membership?.groupId
-        ? ctx.database.prepare('SELECT seq FROM receipts WHERE group_id = ? AND member_id = ?')
-          .all(target.groupId, target.membershipId).map(row => integer(row.seq))
-        : [];
-      bundle.handoffTarget = { id, name, agent, role, mode, membership: target, receivedSeqs };
+      bundle.handoffTarget = { id, name, agent, role, mode, membership: target, receivedSeqs: [] };
     }
-    if (!membership) {
-      return bundle;
+    if (!membership || scope.skipRevisions) return bundle;
+
+    const { groupId, membershipId } = membership;
+    const known = `(r.author_member = :member OR EXISTS (
+      SELECT 1 FROM receipts rc WHERE rc.group_id = r.group_id AND rc.member_id = :member AND rc.seq = r.seq
+    ))`;
+    const bindings = { ':groupId': groupId, ':member': membershipId };
+    const pageSize = 30;
+    let seqs: number[];
+    if (taskRequiredSeqs) {
+      // Traverse only known active parents. Unavailable prerequisites remain
+      // edges in the plan and cause the normal dependency blocker.
+      const selected = ctx.database.prepare(`
+        WITH RECURSIVE needed(seq) AS (
+          SELECT r.seq FROM revisions r WHERE r.group_id = :groupId
+            AND r.seq IN (SELECT value FROM json_each(:requested)) AND ${known}
+          UNION
+          SELECT r.seq FROM needed n
+          JOIN revision_dependencies d ON d.group_id = :groupId AND d.seq = n.seq
+          JOIN revisions parent ON parent.group_id = d.group_id AND parent.seq = d.seq AND parent.status = 'active'
+          JOIN revisions r ON r.group_id = d.group_id AND r.seq = d.required_seq
+          WHERE ${known}
+          LIMIT ${MAX_PAGE_SIZE + 1}
+        )
+        SELECT seq FROM needed
+      `).all({ ...bindings, ':requested': JSON.stringify(taskRequiredSeqs) });
+      seqs = selected.map(row => integer(row.seq));
+      if (seqs.length > MAX_PAGE_SIZE) throw storeFailure('INVALID_INPUT', 'Select fewer revisions.');
+      if (taskRequiredSeqs.some(seq => !seqs.includes(seq))) {
+        throw storeFailure('NOT_AUTHORIZED', 'Restore selection is no longer available.');
+      }
+    } else {
+      const keys = ctx.database.prepare(`
+        SELECT r.seq, r.topic, r.status, r.critical FROM revisions r
+        WHERE r.group_id = :groupId AND ${known} ${beforeSeq === undefined ? '' : 'AND r.seq < :before'}
+        ORDER BY r.seq DESC LIMIT ${beforeSeq === undefined ? MAX_PAGE_SIZE + 1 : pageSize + 1}
+      `).all({ ...bindings, ...(beforeSeq === undefined ? {} : { ':before': beforeSeq }) });
+      if (keys.length > MAX_PAGE_SIZE || beforeSeq !== undefined) {
+        bundle.scopePage = {
+          items: keys.slice(0, pageSize).map(row => ({
+            seq: integer(row.seq), topic: text(row.topic), status: revisionStatus(row.status),
+            risk: row.critical === 1 ? 'critical' : 'normal'
+          })),
+          ...(keys.length > pageSize ? { nextCursor: integer(keys[pageSize - 1].seq) } : {})
+        };
+        return bundle;
+      }
+      seqs = keys.map(row => integer(row.seq));
+    }
+    if (!seqs.length) return bundle;
+    const selected = JSON.stringify(seqs);
+    const target = bundle.handoffTarget;
+    if (target?.membership?.groupId === groupId) {
+      target.receivedSeqs = ctx.database.prepare(`
+        SELECT seq FROM receipts WHERE group_id = ? AND member_id = ? AND seq IN (SELECT value FROM json_each(?))
+      `).all(groupId, target.membership.membershipId, selected).map(row => integer(row.seq));
     }
 
     const topicSet = new Set(membership.topics);
     const rows = ctx.database.prepare(`
       SELECT
         r.seq, r.subject, r.base_seq, r.author_member, r.topic, ${prerequisiteColumn},
-        r.title, r.body, r.critical, r.status,
+        CASE WHEN r.status = 'active' THEN r.title END AS title,
+        CASE WHEN r.status = 'active' THEN r.body END AS body, r.critical, r.status,
         rc.received_ms,
         CASE WHEN r.status IN ('replaced', 'withdrawn') THEN EXISTS (
           SELECT 1 FROM revisions head
@@ -436,18 +490,11 @@ export function getRestoreBundle(
       FROM revisions r
       LEFT JOIN receipts rc ON rc.group_id = r.group_id
         AND rc.member_id = ? AND rc.seq = r.seq
-      LEFT JOIN subscriptions t ON t.group_id = r.group_id
-        AND t.member_id = ? AND t.topic = r.topic
       LEFT JOIN memberships am ON am.group_id = r.group_id AND am.id = r.author_member
       LEFT JOIN sessions author_s ON author_s.id = am.session_id
-      WHERE r.group_id = ?
-        AND (
-          rc.received_ms IS NOT NULL
-          OR r.author_member = ?
-          OR (r.status IN ('active', 'review') AND t.topic IS NOT NULL)
-        )
+      WHERE r.group_id = ? AND r.seq IN (SELECT value FROM json_each(?))
       ORDER BY r.seq ASC
-    `).all(membership.membershipId, membership.membershipId, membership.groupId, membership.membershipId);
+    `).all(membershipId, groupId, selected);
 
     const revisions: RestoreBundleRevision[] = rows.map(row => {
       const topic = text(row.topic);

@@ -1,6 +1,6 @@
 import { buildContextPlan, type ContextPlanInput } from '../context';
 import type { AccessPermissions } from '../domain/types';
-import type { RestoreBundle } from '../storage/types';
+import type { RestoreBundle, RestoreScope } from '../storage/types';
 import { failureResponse, firstRef, isWorkerTransportFailure, mapFailure, sanitizeStorageError, successResponse } from './errors';
 import type { PreviewContext } from './previews';
 import { resourceId } from './requests';
@@ -13,6 +13,12 @@ import type {
 
 const PREVIEW_TTL_MS = 5 * 60 * 1000;
 const MAX_PREVIEWS = 16;
+const MAX_MANUAL_BYTES = 32 * 1024;
+
+function selection({ beforeSeq, taskRequiredSeqs }: RestoreScope) {
+  if (taskRequiredSeqs) return { taskRequiredSeqs };
+  return beforeSeq === undefined ? {} : { beforeSeq };
+}
 
 const MANUAL_PERMISSIONS: AccessPermissions = Object.freeze({
   global: ['restore', 'target-context']
@@ -39,6 +45,7 @@ interface StoredRestorePreview {
 type HandoffPayload = Extract<CollabRequest, { type: 'collab.handoffPreview' }>['payload'];
 
 interface StoredHandoffPreview {
+  taskRequiredSeqs?: number[];
   targetMembershipId?: string;
   reviewableSeqs: number[];
   confirmedSeqs: number[];
@@ -115,13 +122,13 @@ function buildRestorePlanInput(
       isAuthor: rev.isAuthor,
       approval: rev.wasReceived || rev.isAuthor ? 'approved' : 'pending'
     })),
-    ...(options.taskRequiredSeqs ? { taskRequiredSeqs: options.taskRequiredSeqs } : {}),
+    ...(options.taskRequiredSeqs ? { taskRequiredSeqs: bundle.revisions.map(rev => rev.seq) } : {}),
     openBlockers: bundle.contextState.openBlockers,
     includeWorkNote: true,
     hasPullChannel: false,
     budget: {
       ...(options.budgetTokens !== undefined ? { userTokenLimit: options.budgetTokens } : {}),
-      ...(options.maxUtf8Bytes !== undefined ? { maxUtf8Bytes: options.maxUtf8Bytes } : {})
+      maxUtf8Bytes: Math.min(options.maxUtf8Bytes ?? MAX_MANUAL_BYTES, MAX_MANUAL_BYTES)
     }
   };
 }
@@ -131,7 +138,7 @@ function buildHandoffPlanInput(
   sourceBundle: RestoreBundle,
   stateRevision: number,
   options: Pick<StoredHandoffPreview, 'targetName' | 'targetAgent' | 'targetRole' | 'includeRole' |
-    'includeBlockers' | 'includeAgreements' | 'includeWorkNote' | 'budgetTokens' | 'confirmedSeqs'>
+    'includeBlockers' | 'includeAgreements' | 'includeWorkNote' | 'budgetTokens' | 'confirmedSeqs' | 'taskRequiredSeqs'>
 ): ContextPlanInput {
   const { session: sourceSession, membership: sourceMembership } = sourceBundle.detail;
   const target = sourceBundle.handoffTarget;
@@ -184,11 +191,13 @@ function buildHandoffPlanInput(
     },
     revisions: handoffRevisions,
     allowedNewSeqs: options.confirmedSeqs,
+    ...(options.taskRequiredSeqs ? { taskRequiredSeqs: handoffRevisions.filter(rev => rev.isAuthor || rev.wasReceived).map(rev => rev.seq) } : {}),
     openBlockers: options.includeBlockers ? sourceBundle.contextState.openBlockers : [],
     // M05-07.1: Private workNote is OFF by default and only included when explicitly checked.
     includeWorkNote: options.includeWorkNote,
     hasPullChannel: false,
     budget: {
+      maxUtf8Bytes: MAX_MANUAL_BYTES,
       ...(options.budgetTokens !== undefined ? { userTokenLimit: options.budgetTokens } : {})
     }
   };
@@ -214,11 +223,19 @@ export class RestorePreviewStore {
     ctx: PreviewContext
   ): Promise<CollabResponseMessage> {
     const bundleRes = await ctx.connection.query('getRestoreBundle', {
-      sessionId: request.payload.sessionId
+      sessionId: request.payload.sessionId, ...selection(request.payload)
     });
     if (!bundleRes.ok) return mapFailure(request, bundleRes);
 
+    if (request.expectedStateRevision !== undefined && request.expectedStateRevision !== bundleRes.stateRevision) {
+      return failureResponse(request.requestId, request.viewId, bundleRes.stateRevision, {
+        code: 'PREVIEW_STALE', message: '协作状态已变化，请重新核对修订范围。'
+      });
+    }
     const bundle = bundleRes.data;
+    if (bundle.scopePage) {
+      return successResponse(request.requestId, request.viewId, bundleRes.stateRevision, { scopePage: bundle.scopePage });
+    }
     const planInput = buildRestorePlanInput(ctx.projectId, bundle, bundleRes.stateRevision, {
       ...(request.payload.budgetTokens !== undefined ? { budgetTokens: request.payload.budgetTokens } : {}),
       ...(request.payload.maxUtf8Bytes !== undefined ? { maxUtf8Bytes: request.payload.maxUtf8Bytes } : {}),
@@ -306,7 +323,7 @@ export class RestorePreviewStore {
       });
     }
     const verify = await ctx.connection.query('getRestoreBundle', {
-      sessionId: preview.sessionId
+      sessionId: preview.sessionId, ...selection(preview)
     });
     if (!verify.ok) {
       if (isWorkerTransportFailure(verify.code)) return mapFailure(request, verify);
@@ -403,20 +420,31 @@ export class RestorePreviewStore {
       });
     }
     const sourceRes = await ctx.connection.query('getRestoreBundle', {
-      sessionId: p.sourceSessionId,
+      sessionId: p.sourceSessionId, ...selection(p),
+      skipRevisions: p.targetMode === 'new' || p.includeAgreements === false,
       ...(p.targetMode === 'existing' ? { targetSessionId: p.targetSessionId } : {})
     });
     if (!sourceRes.ok) return mapFailure(request, sourceRes);
+    if (request.expectedStateRevision !== undefined && request.expectedStateRevision !== sourceRes.stateRevision) {
+      return stale(sourceRes.stateRevision);
+    }
     const { detail, handoffTarget: target } = sourceRes.data;
     if (p.targetMode === 'existing' && target?.id !== p.targetSessionId) return stale(sourceRes.stateRevision);
     if (prior && (prior.stateRevision !== sourceRes.stateRevision || prior.sourceMembershipId !== detail.membership?.membershipId ||
         prior.targetMembershipId !== target?.membership?.membershipId)) return stale(sourceRes.stateRevision);
 
+    if (sourceRes.data.scopePage && target?.membership && target.mode !== 'paused' &&
+        target.membership.groupId === detail.membership?.groupId) {
+      if (prior) return stale(sourceRes.stateRevision);
+      return successResponse(request.requestId, request.viewId, sourceRes.stateRevision,
+        { scopePage: sourceRes.data.scopePage });
+    }
     const targetName = target?.name ?? (p.targetName?.trim() || detail.session.name + ' (接续)');
     const targetRole = target?.role ?? (p.targetRole?.trim() || detail.session.role);
     const targetAgent = target?.agent ?? p.targetAgent;
     const options = {
       targetName, targetRole, targetAgent, confirmedSeqs,
+      ...(p.taskRequiredSeqs ? { taskRequiredSeqs: [...p.taskRequiredSeqs] } : {}),
       includeRole: p.includeRole !== false,
       includeBlockers: p.includeBlockers !== false,
       includeAgreements: p.includeAgreements !== false,
@@ -505,7 +533,8 @@ export class RestorePreviewStore {
     }
 
     const sourceVerify = await ctx.connection.query('getRestoreBundle', {
-      sessionId: preview.sourceSessionId,
+      sessionId: preview.sourceSessionId, ...selection(preview),
+      skipRevisions: preview.targetMode === 'new' || !preview.includeAgreements,
       ...(preview.targetSessionId ? { targetSessionId: preview.targetSessionId } : {})
     });
     if (!sourceVerify.ok) {

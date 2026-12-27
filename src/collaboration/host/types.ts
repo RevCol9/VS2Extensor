@@ -9,6 +9,8 @@ import type {
   MemberSummary,
   OverviewPage,
   OverviewQuery,
+  RestoreScope,
+  RestoreScopePage,
   RevisionDetail,
   RevisionSummary,
   SessionPage,
@@ -289,11 +291,10 @@ export type CollabRequest =
   })
   | (CollabEnvelopeBase & {
     type: 'collab.restorePreview';
-    payload: {
+    payload: RestoreScope & {
       sessionId: string;
       budgetTokens?: number;
       maxUtf8Bytes?: number;
-      taskRequiredSeqs?: number[];
     };
   })
   | (CollabEnvelopeBase & {
@@ -312,7 +313,7 @@ export type CollabRequest =
   })
   | (CollabEnvelopeBase & {
     type: 'collab.handoffPreview';
-    payload: {
+    payload: RestoreScope & {
       sourceSessionId: string;
       targetMode: 'new' | 'existing';
       targetSessionId?: string;
@@ -343,6 +344,7 @@ export type CollabResponseData =
   | { approvalExpiresAtMs: number }
   | CollabCopyData
   | CollabConfirmReceiptData
+  | { scopePage: RestoreScopePage }
   | CollabRestorePreviewData
   | CollabHandoffPreviewData
   | { copied: true; previewId: string; sessionId: string; epoch: number; digest: string }

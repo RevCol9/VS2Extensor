@@ -259,7 +259,18 @@ export interface RestoreBundleRevision {
   isAuthor: boolean;
 }
 
+export interface RestoreScope {
+  beforeSeq?: number;
+  taskRequiredSeqs?: number[];
+}
+
+export interface RestoreScopePage {
+  items: Pick<RestoreBundleRevision, 'seq' | 'status' | 'topic' | 'risk'>[];
+  nextCursor?: number;
+}
+
 export interface RestoreBundle {
+  scopePage?: RestoreScopePage;
   detail: SessionDetail;
   contextState: SessionContextState;
   revisions: RestoreBundleRevision[];

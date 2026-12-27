@@ -127,6 +127,7 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
     `## 本会话角色`,
     nativeRestore ? `- 本轮职责: ${clean(input.target.role)}` :
       `- 目标会话: ${clean(input.target.sessionName)} (${clean(input.target.role)} / ${clean(input.target.agent)})`,
+    ...(input.taskRequiredSeqs ? ['- 范围: 仅核对指定修订和可用前置，其他历史与失效提醒未纳入。'] : []),
     ...(input.target.groupName ? [`- 协作组: ${clean(input.target.groupName)}`] : []),
     `- 用途: ${purposeLabel} · 代次 #${input.target.contextEpoch}` +
       (nativeRestore ? '' : ` · 状态版本 r${input.target.stateRevision}`),

@@ -55,6 +55,18 @@ function optionalSeq(value: unknown): value is number | undefined {
   return value === undefined || isSequence(value);
 }
 
+function parseRestoreScope(payload: Record<string, unknown>) {
+  const { beforeSeq, taskRequiredSeqs } = payload;
+  if (taskRequiredSeqs === undefined) {
+    if (beforeSeq === undefined) return {};
+    if (isSequence(beforeSeq)) return { beforeSeq };
+  } else if (beforeSeq === undefined && Array.isArray(taskRequiredSeqs)) {
+    const selected = normalizeSequences(taskRequiredSeqs);
+    if (selected) return { taskRequiredSeqs: selected };
+  }
+  return undefined;
+}
+
 function parseTopics(value: unknown): string[] | undefined {
   return Array.isArray(value) && value.every(v => typeof v === 'string')
     ? normalizeTopics(value)
@@ -429,15 +441,12 @@ function decodePayload(
         (Number.isSafeInteger(budgetTokens) && (budgetTokens as number) > 0 && (budgetTokens as number) <= 200_000);
       const validBytes = maxUtf8Bytes === undefined ||
         (Number.isSafeInteger(maxUtf8Bytes) && (maxUtf8Bytes as number) > 0 && (maxUtf8Bytes as number) <= 512_000);
-      const taskReq = payload.taskRequiredSeqs === undefined
-        ? undefined
-        : (Array.isArray(payload.taskRequiredSeqs) && payload.taskRequiredSeqs.every(v => typeof v === 'number')
-          ? normalizeSequences(payload.taskRequiredSeqs) : null);
+      const scope = parseRestoreScope(payload);
       // Legacy clients may send a selection, but it never grants restore access.
       const validLegacySelection = payload.allowedNewSeqs === undefined ||
         (Array.isArray(payload.allowedNewSeqs) && normalizeSequences(payload.allowedNewSeqs));
-      if (!hasOnlyKeys(payload, ['sessionId', 'budgetTokens', 'maxUtf8Bytes', 'taskRequiredSeqs', 'allowedNewSeqs']) ||
-        !isOpaqueId(payload.sessionId) || !validBudget || !validBytes || taskReq === null || !validLegacySelection) {
+      if (!hasOnlyKeys(payload, ['sessionId', 'budgetTokens', 'maxUtf8Bytes', 'taskRequiredSeqs', 'beforeSeq', 'allowedNewSeqs']) ||
+        !isOpaqueId(payload.sessionId) || !validBudget || !validBytes || !scope || !validLegacySelection) {
         return invalid(requestId, viewId, 'Invalid restore preview request.');
       }
       return {
@@ -449,7 +458,7 @@ function decodePayload(
             sessionId: payload.sessionId,
             ...(budgetTokens === undefined ? {} : { budgetTokens: budgetTokens as number }),
             ...(maxUtf8Bytes === undefined ? {} : { maxUtf8Bytes: maxUtf8Bytes as number }),
-            ...(taskReq === undefined ? {} : { taskRequiredSeqs: taskReq })
+            ...scope
           }
         }
       };
@@ -497,6 +506,7 @@ function decodePayload(
       };
 
     case 'collab.handoffPreview': {
+      const scope = parseRestoreScope(payload);
       const budgetTokens = payload.budgetTokens;
       const validBudget = budgetTokens === undefined ||
         (Number.isSafeInteger(budgetTokens) && (budgetTokens as number) > 0 && (budgetTokens as number) <= 200_000);
@@ -504,8 +514,8 @@ function decodePayload(
       if (!hasOnlyKeys(payload, [
         'sourceSessionId', 'targetMode', 'targetSessionId', 'targetAgent',
         'targetName', 'targetRole', 'includeRole', 'includeBlockers',
-        'includeAgreements', 'includeWorkNote', 'budgetTokens'
-      ]) || !isOpaqueId(payload.sourceSessionId) ||
+        'includeAgreements', 'includeWorkNote', 'budgetTokens', 'beforeSeq', 'taskRequiredSeqs'
+      ]) || !scope || !isOpaqueId(payload.sourceSessionId) ||
         (payload.targetMode !== 'new' && payload.targetMode !== 'existing') ||
         !optionalOpaqueId(payload.targetSessionId) ||
         !requiredString(payload.targetAgent, limits.agent * 2) ||
@@ -522,6 +532,7 @@ function decodePayload(
           ...envelope,
           type: 'collab.handoffPreview',
           payload: {
+            ...scope,
             sourceSessionId: payload.sourceSessionId,
             targetMode: payload.targetMode,
             ...(payload.targetSessionId === undefined ? {} : { targetSessionId: payload.targetSessionId }),

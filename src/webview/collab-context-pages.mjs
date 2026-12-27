@@ -149,7 +149,64 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       collabMain.append(sec);
     }
 
-    async function loadRestorePreview(page) {
+    // The chooser contains metadata only. A selection narrows the task, never grants access.
+    function renderScopePicker(page, request) {
+      const picker = section('选择本次核对范围');
+      picker.id = 'handoff-preview';
+      const panel = element('div', 'card-body');
+      const selected = page.scopeSelection ??= new Set();
+      const { items, nextCursor } = page.preview.scopePage;
+      panel.append(element('div', 'field-hint',
+        '历史较长，请选择本次任务相关的修订。自动检查已知前置，合计最多 100 项。其他历史和失效提醒不会纳入。'));
+      const action = element('button', 'primary-button full');
+      action.id = 'btn-scope-preview';
+      action.type = 'button';
+      function update() {
+        action.textContent = '核对所选范围（' + selected.size + ' 项）';
+        action.disabled = !selected.size;
+      }
+      for (const item of items) {
+        const label = element('label', 'check-item');
+        const box = element('input');
+        box.type = 'checkbox';
+        box.id = 'scope-seq-' + item.seq;
+        box.checked = selected.has(item.seq);
+        box.addEventListener('change', () => {
+          if (box.checked && selected.size >= 100) {
+            box.checked = false;
+            return setNotice('warn', '最多选 100 项', '请按任务分步核对。');
+          }
+          if (box.checked) selected.add(item.seq);
+          else selected.delete(item.seq);
+          update();
+        });
+        label.append(box, element('span', undefined, 'v' + item.seq + ' · ' + topicLabel(item.topic) +
+          ' · ' + revisionStatusLabel(item.status) + (item.risk === 'critical' ? ' · 关键' : '')));
+        panel.append(label);
+      }
+      const buttons = element('div', 'btn-row');
+      if (nextCursor) buttons.append(scopeButton('更早的修订', () => request({ beforeSeq: nextCursor })));
+      buttons.append(scopeButton('回到最新', () => request({ beforeSeq: Number.MAX_SAFE_INTEGER })));
+      update();
+      action.addEventListener('click', () => {
+        if (!selected.size || action.disabled) return;
+        action.disabled = true;
+        return request({ taskRequiredSeqs: Array.from(selected).sort((a, b) => a - b) });
+      });
+      panel.append(buttons, action);
+      picker.append(panel);
+      collabMain.append(picker);
+    }
+
+    function scopeButton(label, run) {
+      const button = element('button', 'secondary-button', label);
+      button.type = 'button';
+      button.addEventListener('click', run);
+      return button;
+    }
+
+    async function loadRestorePreview(page, scope = {}) {
+      if (page.loading || page.saving) return;
       page.loading = true;
       page.copyRevision = undefined;
       page.requiresRefresh = false;
@@ -161,9 +218,9 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
           ? 500
           : undefined;
       const res = await sendCollab('collab.restorePreview', {
-        sessionId: page.sessionId,
+        sessionId: page.sessionId, ...scope,
         ...(budgetTokens !== undefined ? { budgetTokens } : {})
-      });
+      }, scope.beforeSeq || scope.taskRequiredSeqs ? { expectedStateRevision: page.scopeRevision } : undefined);
       page.loading = false;
       if (state.stack.at(-1)?.page !== page) return;
       if (!res.ok) {
@@ -172,6 +229,9 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         renderWorkspace();
         return;
       }
+      if (page.scopeRevision !== res.stateRevision) page.scopeSelection = undefined;
+      page.scopeRevision = res.stateRevision;
+      page.restoreScope = scope;
       state.stateRevision = res.stateRevision;
       page.preview = res.data;
       renderWorkspace();
@@ -188,7 +248,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       budgetSel.id = 'select-restore-budget';
       budgetSel.setAttribute('aria-label', '选择恢复预算上限');
       for (const opt of [
-        { v: 'default', l: '默认（完整必要包）' },
+        { v: 'default', l: '默认（最多 32 KiB）' },
         { v: '800', l: '紧凑（800 Token 估算上限）' },
         { v: '500', l: '极简（500 Token 估算上限）' }
       ]) {
@@ -199,7 +259,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       }
       budgetSel.addEventListener('change', () => {
         page.budgetMode = budgetSel.value;
-        void loadRestorePreview(page);
+        void loadRestorePreview(page, page.restoreScope);
       });
       budgetSel.disabled = page.loading || page.saving;
       budgetField.append(budgetSel, element('span', 'field-hint', '普通恢复仅重载本会话已知有效约定，不混入待确认项，也不修改未读状态。'));
@@ -228,6 +288,10 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       }
 
       const pv = page.preview;
+      if (pv.scopePage) return renderScopePicker(page, scope => loadRestorePreview(page, scope));
+      if (page.restoreScope?.taskRequiredSeqs || pv.status === 'CONTEXT_REQUIRED_OVERFLOW') {
+        ctrlBody.append(scopeButton('重新选择修订范围', () => loadRestorePreview(page, { beforeSeq: Number.MAX_SAFE_INTEGER })));
+      }
       const metaCard = element('section', 'card');
       const metaBody = element('div', 'card-body');
       const tags = element('div', 'btn-row');
@@ -258,7 +322,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         const ovBox = element('div', 'banner error');
         ovBox.append(
           element('div', 'banner-title', '必要恢复包超出当前预算上限（已拒绝自动交接）'),
-          element('div', undefined, '必要内容约 ' + pv.requiredTokens + ' Token（' + pv.requiredBytes + ' B），超过所选上限 ' + (pv.effectiveTokenBudget || pv.effectiveByteBudget) + '。请切换更高预算或回退分步核对，系统不会切断半条约定。')
+          element('div', undefined, '必要内容约 ' + pv.requiredTokens + ' Token（' + pv.requiredBytes + ' B），超过所选上限 ' + (pv.effectiveTokenBudget && pv.requiredTokens > pv.effectiveTokenBudget ? pv.effectiveTokenBudget + ' Token' : pv.effectiveByteBudget + ' B') + '。请调整预算或缩小修订范围，系统不会切断半条约定。')
         );
         collabMain.append(ovBox);
       } else {
@@ -516,6 +580,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       body.append(optField);
 
       function invalidateHandoff() {
+        page.scopeSelection = undefined;
         state.draftDirty = true;
         page.preview = null;
         collabMain.querySelector('#handoff-preview')?.remove();
@@ -540,11 +605,14 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
           setNotice('error', '生成接续预览失败', res.error?.message || '');
           return;
         }
+        if (page.scopeRevision !== res.stateRevision) page.scopeSelection = undefined;
+        page.scopeRevision = res.stateRevision;
         state.stateRevision = res.stateRevision;
         page.preview = res.data;
         renderWorkspace();
       }
-      genBtn.addEventListener('click', () => requestPreview('collab.handoffPreview', {
+      const generate = scope => requestPreview('collab.handoffPreview', {
+        ...scope,
         sourceSessionId: src.id,
         targetMode: page.targetMode,
         ...(page.targetMode === 'existing' && page.targetSessionId ? { targetSessionId: page.targetSessionId } : {}),
@@ -554,13 +622,15 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         includeBlockers: page.includeBlockers,
         includeAgreements: page.includeAgreements,
         includeWorkNote: page.includeWorkNote
-      }));
+      }, scope.beforeSeq || scope.taskRequiredSeqs ? { expectedStateRevision: page.scopeRevision } : undefined);
+      genBtn.addEventListener('click', () => generate({}));
       body.append(genBtn, element('div', 'field-hint', '预览不会自动启动外部工具，取消后原会话与审批状态保持不变。'));
       card.append(body);
       collabMain.append(card);
 
       if (page.preview) {
         const pv = page.preview;
+        if (pv.scopePage) return renderScopePicker(page, generate);
         const pSec = section('受限接续预览 · 目标 ' + pv.targetName + ' (' + pv.targetAgent + ')', pv.byteLength + ' B');
         pSec.id = 'handoff-preview';
         const pBody = element('div', 'card-body');
@@ -614,6 +684,9 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         }
         if (pv.status !== 'ready') {
           execBtn.disabled = true;
+          if (page.targetMode === 'existing' && page.includeAgreements) {
+            pBody.append(scopeButton('重新选择修订范围', () => generate({ beforeSeq: Number.MAX_SAFE_INTEGER })));
+          }
           pBody.append(element('div', 'banner warn', '接续内容超出预算，请减少移交内容后重新生成预览。'));
         }
         pv.execReqId ??= nextRequestId('hnd');

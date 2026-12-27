@@ -178,8 +178,11 @@ function handleQuery(
       if (!matches(payload, { sessionId: string })) break;
       return current.getSessionContextState(payload.sessionId);
     case 'getRestoreBundle':
-      if (!matches(payload, { sessionId: string, targetSessionId: optional(string) })) break;
-      return current.getRestoreBundle(payload.sessionId, payload.targetSessionId);
+      if (!matches(payload, {
+        sessionId: string, targetSessionId: optional(string), beforeSeq: optional(integer),
+        taskRequiredSeqs: optional(seqs), skipRevisions: optional((v): v is boolean => typeof v === 'boolean')
+      })) break;
+      return current.getRestoreBundle(payload.sessionId, payload.targetSessionId, payload);
     default:
       return invalid('Unsupported query operation.');
   }

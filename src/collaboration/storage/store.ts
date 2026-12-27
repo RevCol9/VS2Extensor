@@ -32,6 +32,7 @@ import type {
   OverviewPage,
   OverviewQuery,
   RestoreBundle,
+  RestoreScope,
   RevisionDetail,
   RevisionSummary,
   SessionContextState,
@@ -345,8 +346,8 @@ export class CollaborationStore {
     return contextStore.getSessionContextState(this.ctx, sessionId);
   }
 
-  getRestoreBundle(sessionId: string, targetSessionId?: string): StorageResult<RestoreBundle> {
-    return contextStore.getRestoreBundle(this.ctx, sessionId, targetSessionId);
+  getRestoreBundle(sessionId: string, targetSessionId?: string, scope?: RestoreScope & { skipRevisions?: boolean }): StorageResult<RestoreBundle> {
+    return contextStore.getRestoreBundle(this.ctx, sessionId, targetSessionId, scope);
   }
 
   recordCompactionEvent(input: contextStore.RecordCompactionEventInput): StorageResult<string> {

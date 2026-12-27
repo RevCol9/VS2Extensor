@@ -1,5 +1,5 @@
 import type { CollaborationStore } from './store';
-import type { OverviewQuery, StorageResult } from './types';
+import type { OverviewQuery, RestoreScope, StorageResult } from './types';
 import type { NameCursor } from './validation';
 
 type NamePage = { after?: NameCursor; limit?: number };
@@ -23,7 +23,7 @@ export interface QueryPayloads {
   getRevision: NamePage & { groupId: string; seq: number };
   getDeliverableRevisions: { groupId: string; membershipId: string; seqs: number[] };
   getSessionContextState: SessionTarget;
-  getRestoreBundle: SessionTarget & { targetSessionId?: string };
+  getRestoreBundle: SessionTarget & RestoreScope & { targetSessionId?: string; skipRevisions?: boolean };
 }
 
 export type CollaborationQueryOperation = keyof QueryPayloads;
