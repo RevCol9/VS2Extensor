@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { buildContextPlan } from '../context/budget';
-import { readAuthorized, type VerifiedTarget } from './store-approvals';
+import { pullDependencyGroups, readAuthorized, type VerifiedTarget } from './store-approvals';
 import { integer, mode, storeFailure, text, type StoreContext } from './store-helpers';
-import { isOpaqueId, isTimestamp, normalizeSequences } from './validation';
+import { isOpaqueId, isTimestamp, limits, normalizeSequences } from './validation';
 
 interface Channel {
   bindingId: string;
@@ -67,24 +67,71 @@ function settle({ database: db }: StoreContext, groupId: string, memberId: strin
 
 const LEASE_MS = 10_000;
 
-// A sent prerequisite cannot be automatically sent again on a later page.
-// Keep connected revisions in one batch, including shared and transitive prerequisites.
-function dependencyGroups(items: ReturnType<typeof readAuthorized>) {
-  const groups = new Map<number, Set<number>>();
-  for (const item of items) {
-    const group = new Set([item.seq]);
-    for (const required of item.requiresSeqs ?? []) {
-      for (const seq of groups.get(required) ?? []) group.add(seq);
+type Items = ReturnType<typeof readAuthorized>;
+type Plan = ReturnType<typeof buildContextPlan>;
+
+function planPage(ctx: StoreContext, actor: VerifiedTarget, planId: string, deadline: number,
+  render: (items: Items) => Plan | undefined): Plan | 'overflow' | undefined {
+  const pull = { planId, now: Date.now() };
+  const groups = pullDependencyGroups(ctx, actor, pull, deadline);
+  if (!groups) return;
+  const candidates = groups.filter(group => group.length <= limits.receipts);
+  let overflow = candidates.length < groups.length;
+  let chosen: Items = [];
+  let plan: Plan | undefined;
+  // Read whole groups in bounded batches. Advance past an entirely blocked batch,
+  // but don't fetch the remaining backlog once we have a deliverable page.
+  for (let i = 0; i < candidates.length && !plan;) {
+    if (Date.now() >= deadline) return;
+    const start = i;
+    let count = 0;
+    while (i < candidates.length && count + candidates[i].length <= limits.receipts) {
+      count += candidates[i++].length;
     }
-    for (const seq of group) groups.set(seq, group);
+    const batch = candidates.slice(start, i);
+    const items = readAuthorized(ctx, actor.projectId, actor, { kind: 'request', seqs: batch.flat() }, pull);
+    if (items.length === count) {
+      plan = render(items);
+      if (plan) { chosen = items; break; }
+      overflow = true;
+    }
+    if (batch.length === 1) continue;
+    const bySeq = new Map(items.map(item => [item.seq, item]));
+    for (const seqs of batch) {
+      if (Date.now() >= deadline) return;
+      if (!seqs.every(seq => bySeq.has(seq))) continue;
+      const group = seqs.map(seq => bySeq.get(seq)!);
+      const candidate = render(chosen.concat(group));
+      if (!candidate) { overflow = true; continue; }
+      chosen.push(...group);
+      plan = candidate;
+    }
   }
-  return new Set(groups.values());
+
+  // Even a group that exceeds the entire budget must stay out of the independent page.
+  if (chosen.length === limits.receipts) return plan;
+  const singles = readAuthorized(ctx, actor.projectId, actor, { kind: 'list' },
+    { ...pull, exclude: groups.flat(), limit: limits.receipts - chosen.length });
+  // Signal manual handoff only when no page can be claimed. Do not expose group details.
+  if (!singles.length) return plan ?? (overflow ? 'overflow' : undefined);
+  const full = render(chosen.concat(singles));
+  if (full) return full;
+  let low = 0;
+  let high = singles.length;
+  while (low + 1 < high) {
+    if (Date.now() >= deadline) return;
+    const mid = Math.floor((low + high) / 2);
+    const candidate = render(chosen.concat(singles.slice(0, mid)));
+    if (candidate) { low = mid; plan = candidate; }
+    else high = mid;
+  }
+  return plan ?? 'overflow';
 }
 
 // Runs entirely in the collaboration Worker under BEGIN IMMEDIATE. The two
 // transactions are separated by a Host lifecycle/trust check, never by model work.
 export function runPull(ctx: StoreContext, projectId: string, revision: number, input: PullCommand):
-  true | null | { planId: string } | { planId: string; text: string; seqs: number[] } {
+  true | null | 'overflow' | { planId: string } | { planId: string; text: string; seqs: number[] } {
   const { database: db } = ctx;
   const { bindingId, owner } = input;
   if (!isPullCommand({ ...input })) throw storeFailure('INVALID_INPUT', 'Invalid pull command.');
@@ -120,21 +167,12 @@ export function runPull(ctx: StoreContext, projectId: string, revision: number, 
   const { groupId, membershipId } = actor;
   const sending = input.action === 'send';
   const planId = sending ? input.planId : randomUUID();
-  const claims = sending ? db.prepare(`
-    SELECT seq, binding_id, owner, digest, lease_until_ms FROM context_claims WHERE plan_id = ? ORDER BY seq DESC
-  `).all(planId) : [];
-  if (sending && (!claims.length || claims.some(c => c.binding_id !== bindingId ||
-      c.owner !== owner || integer(c.lease_until_ms) <= Date.now()))) return null;
-
-  const items = readAuthorized(ctx, projectId, actor,
-    sending ? { kind: 'request', seqs: claims.map(c => integer(c.seq)) } : { kind: 'list' }, { planId });
-  if (items.length === 0 || (sending && items.length !== claims.length)) return null;
   // Model clients may hide MCP _meta. Reserve the visible receipt header in both limits.
   const header = (seqs: number[]) => JSON.stringify({ planId, seqs }) + '\n';
-  const render = (selected: typeof items) => {
+  const render = (selected: Items) => {
     const seqs = selected.map(item => item.seq);
     const overhead = Buffer.byteLength(header(seqs));
-    return buildContextPlan({
+    const plan = buildContextPlan({
       purpose: 'target-context', hasPullChannel: true,
       target: {
         projectId, groupId, membershipId, sessionId: actor.sessionId, agent: 'Codex', role: '', rules: '',
@@ -147,36 +185,20 @@ export function runPull(ctx: StoreContext, projectId: string, revision: number, 
       allowedNewSeqs: seqs,
       budget: { toolTokenLimit: input.tokens - Math.ceil(overhead / 3.2), maxUtf8Bytes: 12_288 - overhead }
     });
+    if (plan.status === 'ready' && plan.includedNewSeqs.length === selected.length) return plan;
   };
-  // The M05 planner never truncates a required item. Find a whole page that fits.
-  let count = items.length;
-  let plan = render(items);
-  if (!sending && plan.status !== 'ready' && items.some(item => item.requiresSeqs)) {
-    const chosen = new Set<number>();
-    for (const group of dependencyGroups(items)) {
-      if (Date.now() >= input.deadline) return null;
-      const candidate = render(items.filter(item => chosen.has(item.seq) || group.has(item.seq)));
-      if (candidate.status !== 'ready') continue;
-      for (const seq of group) chosen.add(seq);
-      plan = candidate;
-    }
-    count = chosen.size;
-  } else if (!sending && plan.status !== 'ready') {
-    let low = 0;
-    let high = count;
-    while (low + 1 < high) {
-      const mid = Math.floor((low + high) / 2);
-      const candidate = render(items.slice(0, mid));
-      if (candidate.status === 'ready') { low = mid; plan = candidate; }
-      else high = mid;
-    }
-    count = low;
-  }
-  if (!count || plan.status !== 'ready' || plan.includedNewSeqs.length !== count ||
-      Date.now() >= input.deadline) return null;
 
   if (sending) {
-    if (claims.some(c => c.digest !== plan.digest)) return null;
+    const claims = db.prepare(`
+      SELECT seq, binding_id, owner, digest, lease_until_ms FROM context_claims WHERE plan_id = ?
+    `).all(planId);
+    if (!claims.length || claims.some(c => c.binding_id !== bindingId ||
+        c.owner !== owner || integer(c.lease_until_ms) <= Date.now())) return null;
+    const items = readAuthorized(ctx, projectId, actor,
+      { kind: 'request', seqs: claims.map(c => integer(c.seq)) }, { planId, now: Date.now() });
+    if (items.length !== claims.length) return null;
+    const plan = render(items);
+    if (!plan || claims.some(c => c.digest !== plan.digest) || Date.now() >= input.deadline) return null;
     // NULL is the irreversible sending barrier. A crash after COMMIT, even
     // before the first byte leaves the pipe, must not result in automatic retry.
     const written = db.prepare(`
@@ -186,11 +208,14 @@ export function runPull(ctx: StoreContext, projectId: string, revision: number, 
           AND a.member_id = context_claims.member_id AND a.seq = context_claims.seq
           AND a.binding_id = context_claims.binding_id AND a.expires_ms > ?)
     `).run(planId, owner, bindingId, plan.digest, Date.now(), Date.now());
-    if (written.changes !== count) throw storeFailure('CONFLICT', 'Lease expired.');
+    if (written.changes !== claims.length) throw storeFailure('CONFLICT', 'Lease expired.');
     const seqs = plan.includedNewSeqs;
     return { planId, seqs, text: header(seqs) + plan.text };
   }
 
+  const plan = planPage(ctx, actor, planId, input.deadline, render);
+  if (!plan || Date.now() >= input.deadline) return null;
+  if (plan === 'overflow') return plan;
   const claim = db.prepare(`
     INSERT INTO context_claims (group_id, member_id, seq, binding_id, plan_id, owner, digest, lease_until_ms)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)

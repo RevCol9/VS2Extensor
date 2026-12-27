@@ -4,7 +4,7 @@ import { formatHandoffPayload, sanitizeUntrustedSegment } from '../host/sanitize
 import { commandHash, resultRef } from './command';
 import { readDeliverableBatch } from './store-revisions';
 import { changed, integer, invalidInput, mode, notAuthorized, prerequisiteColumn, prerequisiteFields, text, type StoreContext } from './store-helpers';
-import { isOpaqueId, isSequence, isTimestamp, normalizeSequences } from './validation';
+import { isOpaqueId, isSequence, isTimestamp, limits, normalizeSequences } from './validation';
 import type { DeliverableRevision } from './types';
 
 const APPROVAL_TTL_MS = 15 * 60_000;
@@ -118,10 +118,74 @@ export function authorizedContext(ctx: StoreContext, projectId: string, actor: V
   return result.ok ? result.data : [];
 }
 
-// Called inside the same snapshot as the claim. Filter receipts and competing
-// plans before the page limit so later approvals cannot be starved.
+// A lease expiring mid-claim must not make a new item appear after the index scan.
+interface PullSnapshot { planId: string; now: number }
+
+function approvalScope(actor: VerifiedTarget, pull?: PullSnapshot) {
+  const { groupId, membershipId, bindingId, sessionId, environmentId } = actor;
+  const now = pull?.now ?? Date.now();
+  const pending = pull ? `
+    AND NOT EXISTS (SELECT 1 FROM receipts rc WHERE rc.group_id = a.group_id
+      AND rc.member_id = a.member_id AND rc.seq = a.seq)
+    AND NOT EXISTS (SELECT 1 FROM context_claims c WHERE c.group_id = a.group_id
+      AND c.member_id = a.member_id AND c.seq = a.seq
+      AND (c.lease_until_ms IS NULL OR (c.lease_until_ms > ? AND c.plan_id <> ?)))
+  ` : '';
+  // Keep approvals before revisions in SQLite's join order so the sequence index
+  // can stream the page without sorting every approved body first.
+  const from = `
+    FROM approvals a
+    JOIN bindings b ON b.id = a.binding_id
+    JOIN memberships m ON m.group_id = a.group_id AND m.id = a.member_id AND m.session_id = b.session_id
+    JOIN sessions s ON s.id = m.session_id
+    CROSS JOIN revisions r ON r.group_id = a.group_id AND r.seq = a.seq
+    JOIN subscriptions t ON t.group_id = m.group_id AND t.member_id = m.id AND t.topic = r.topic
+    WHERE a.group_id = ? AND a.member_id = ? AND a.binding_id = ? AND b.session_id = ?
+      AND b.environment_id = ? AND m.left_ms IS NULL AND a.expires_ms > ?
+      AND r.status = 'active' AND (r.author_member IS NULL OR r.author_member <> m.id)
+      ${pending}
+  `;
+  const args = [groupId, membershipId, bindingId, sessionId, environmentId, now];
+  if (pull) args.push(now, pull.planId);
+  return { from, args };
+}
+
+// Inspect only linked sequence numbers before paging. Edges always point backwards,
+// so a missing prerequisite also excludes every dependent further down the chain.
+export function pullDependencyGroups(ctx: StoreContext, actor: VerifiedTarget, pull: PullSnapshot, deadline: number) {
+  const { from, args } = approvalScope(actor, pull);
+  const rows = ctx.database.prepare(`
+    SELECT a.seq, ${prerequisiteColumn} ${from}
+      AND (EXISTS (SELECT 1 FROM revision_dependencies d WHERE d.group_id = a.group_id AND d.seq = a.seq)
+        OR EXISTS (SELECT 1 FROM revision_dependencies d WHERE d.group_id = a.group_id AND d.required_seq = a.seq))
+    ORDER BY a.seq
+  `).iterate(...args);
+  const links = new Map<number, number[]>();
+  for (const row of rows) {
+    if (Date.now() >= deadline) return;
+    const seq = integer(row.seq);
+    const required = prerequisiteFields(row).requiresSeqs ?? [];
+    if (required.some(id => !links.has(id))) continue;
+    links.set(seq, required);
+    for (const id of required) links.get(id)!.push(seq);
+  }
+
+  // A shared prerequisite joins all of its consumers, including across approval batches.
+  const groups: number[][] = [];
+  for (const [seq, neighbors] of links) {
+    if (!neighbors.length) continue;
+    const group = new Set([seq]);
+    for (const id of group) {
+      for (const other of links.get(id)!) group.add(other);
+      links.delete(id);
+    }
+    groups.push([...group]);
+  }
+  return groups;
+}
+
 export function readAuthorized(ctx: StoreContext, projectId: string, actor: VerifiedTarget, query: TargetQuery,
-  pull?: { planId?: string }): SharedItem[] {
+  pull?: PullSnapshot & { exclude?: number[]; limit?: number }): SharedItem[] {
   if (actor?.trusted !== true || actor.projectId !== projectId || actor.purpose !== 'target-context' ||
       ![actor.groupId, actor.membershipId, actor.bindingId, actor.sessionId, actor.environmentId].every(isOpaqueId)) return [];
   let seqs: number[] = [];
@@ -145,30 +209,18 @@ export function readAuthorized(ctx: StoreContext, projectId: string, actor: Veri
     default: return [];
   }
 
-  const pending = pull ? `
-    AND NOT EXISTS (SELECT 1 FROM receipts rc WHERE rc.group_id = a.group_id
-      AND rc.member_id = a.member_id AND rc.seq = a.seq)
-    AND NOT EXISTS (SELECT 1 FROM context_claims c WHERE c.group_id = a.group_id
-      AND c.member_id = a.member_id AND c.seq = a.seq
-      AND (c.lease_until_ms IS NULL OR (c.lease_until_ms > ? AND c.plan_id <> ?)))
-  ` : '';
-  const { groupId, membershipId, bindingId, sessionId, environmentId } = actor;
+  const { from, args } = approvalScope(actor, pull);
+  const { bindingId } = actor;
+  const limit = pull?.limit ?? limits.receipts;
   const rows = ctx.database.prepare(`
     SELECT r.seq, r.subject, r.topic, r.title, r.body, r.critical, s.mode, a.digest, a.expires_ms, ${prerequisiteColumn}
-    FROM approvals a
-    JOIN bindings b ON b.id = a.binding_id
-    JOIN memberships m ON m.group_id = a.group_id AND m.id = a.member_id AND m.session_id = b.session_id
-    JOIN sessions s ON s.id = m.session_id
-    JOIN revisions r ON r.group_id = a.group_id AND r.seq = a.seq
-    JOIN subscriptions t ON t.group_id = m.group_id AND t.member_id = m.id AND t.topic = r.topic
-    WHERE a.group_id = ? AND a.member_id = ? AND a.binding_id = ? AND b.session_id = ?
-      AND b.environment_id = ? AND m.left_ms IS NULL AND a.expires_ms > ?
-      AND r.status = 'active' AND (r.author_member IS NULL OR r.author_member <> m.id)
+    ${from}
       ${seqs.length ? 'AND a.seq IN (' + seqs.map(() => '?').join(',') + ')' : ''}
-    ${pending}
+      ${pull && query.kind === 'list' ? `AND NOT EXISTS (SELECT 1 FROM revision_dependencies d
+        WHERE d.group_id = a.group_id AND d.seq = a.seq)` : ''}
+      ${pull?.exclude?.length ? 'AND a.seq NOT IN (SELECT value FROM json_each(?))' : ''}
     ORDER BY a.seq ${pull ? 'ASC' : 'DESC'}
-  `).iterate(groupId, membershipId, bindingId, sessionId, environmentId, Date.now(), ...seqs,
-    ...(pull ? [Date.now(), pull.planId ?? ''] : []));
+  `).iterate(...args, ...seqs, ...(pull?.exclude?.length ? [JSON.stringify(pull.exclude)] : []));
   const items: SharedItem[] = [];
   const included = new Set<number>();
   for (const row of rows) {
@@ -189,11 +241,11 @@ export function readAuthorized(ctx: StoreContext, projectId: string, actor: Veri
     item.subject = sanitizeUntrustedSegment(item.subject).text;
     item.body = sanitizeUntrustedSegment(item.body).text;
     if (term && ![item.title, item.subject, item.body].some(value => value.toLowerCase().includes(term))) continue;
-    // Pull pages must be dependency-complete even after the budget trims a suffix.
+    // A receipt or prior send never substitutes for an authorized prerequisite.
     if (pull && item.requiresSeqs?.some(seq => !included.has(seq))) continue;
     included.add(item.seq);
     items.push(item);
-    if (items.length === 100) break;
+    if (items.length === limit) break;
   }
   if (pull) return items;
   // Other reads preserve newest-first order, but never expose a dependent on its own.

@@ -62,10 +62,10 @@ function approvalSetup(t) {
 }
 
 /** @param {import('node:test').TestContext} t */
-function pullSetup(t) {
+function pullSetup(t, approveInitial = true) {
   const setup = approvalSetup(t);
   const { store, approve, actor } = setup;
-  ok(store.approveContext(approve));
+  if (approveInitial) ok(store.approveContext(approve));
   const channel = { bindingId: actor.bindingId, owner: 'connection-one' };
   assert.equal(ok(store.pull({ action: 'connect', ...channel })).data, true);
   const request = { ...channel, tokens: 4096, deadline: Date.now() + 30000 };
@@ -129,30 +129,137 @@ for (const revoke of [true, false]) {
   });
 }
 
-test('F05 pull pagination keeps a prerequisite and its later dependent together', t => {
-  const { store, actor, approve } = approvalSetup(t);
-  for (const seq of [4, 5, 6]) {
-    ok(store.publishRevision({ requestId: 'item-' + seq, groupId: 'g', subject: 'item-' + seq, topic: 'api',
-      title: 'item-' + seq, body: '测'.repeat(560), status: 'active', risk: 'normal', publishedAtMs: seq,
-      ...(seq === 6 ? { requiresSeqs: [4] } : {}) }));
+/** @param {import('node:test').TestContext} t */
+function pagedPull(t) {
+  const setup = pullSetup(t, false);
+  const { store, approve, channel, request, claim, send } = setup;
+  let seq = 3;
+  /** @param {number[]} [requiresSeqs] */
+  function publish(requiresSeqs = [], body = 'x') {
+    seq++;
+    ok(store.publishRevision({ requestId: 'item-' + seq, groupId: 'g', subject: 'r' + seq, topic: 'api',
+      title: 'x', body, status: 'active', risk: 'normal', publishedAtMs: seq, requiresSeqs }));
+    return seq;
   }
-  const seqs = [4, 5, 6];
-  const batch = ok(store.getDeliverableRevisions('g', 'ma', seqs));
-  ok(store.approveContext({ ...approve, seqs, criticalSeqs: [], expectedStateRevision: batch.stateRevision,
-    digest: formatHandoffPayload(batch.data, batch.stateRevision).digest }));
-  const channel = { bindingId: actor.bindingId, owner: 'paged' };
-  ok(store.pull({ action: 'connect', ...channel }));
-  const request = { ...channel, tokens: 1536, deadline: Date.now() + 30000 };
-  const pages = [];
-  for (let i = 0; i < 2; i++) {
-    const lease = ok(store.pull({ ...request, action: 'claim' })).data;
-    assert.ok(lease && typeof lease === 'object');
-    const sent = ok(store.pull({ ...request, action: 'send', planId: lease.planId })).data;
-    assert.ok(sent && typeof sent === 'object' && 'seqs' in sent);
-    assert.equal(sent.seqs.includes(4), sent.seqs.includes(6));
-    pages.push(...sent.seqs);
+  /** @param {number[]} seqs */
+  function grant(seqs) {
+    const batch = ok(store.getDeliverableRevisions('g', 'ma', seqs));
+    ok(store.approveContext({ ...approve, requestId: 'grant-' + seqs.at(-1), seqs, criticalSeqs: [],
+      expectedStateRevision: batch.stateRevision, digest: formatHandoffPayload(batch.data, batch.stateRevision).digest }));
   }
-  assert.deepEqual(pages.sort(), seqs);
+  function page() {
+    const planId = claim();
+    const sent = send(planId);
+    assert.ok(sent && typeof sent === 'object' && 'text' in sent);
+    assert.ok(sent.seqs.length <= 100 && Buffer.byteLength(sent.text) <= Math.min(12_288, request.tokens * 3.2));
+    assert.deepEqual([...sent.text.matchAll(/### v(\d+) /g)].map(match => Number(match[1])), sent.seqs);
+    assert.equal(ok(store.pull({ ...channel, action: 'ack', planId, seqs: sent.seqs })).data, true);
+    return sent.seqs;
+  }
+  const pending = () => ok(store.pull({ ...request, action: 'claim' })).data;
+  return { ...setup, publish, grant, page, pending };
+}
+
+test('F05 pull keeps the first and 101st grants together and delivers every revision once', t => {
+  const { publish, grant, page, pending } = pagedPull(t);
+  const first = publish();
+  const middle = Array.from({ length: 99 }, () => publish());
+  const last = publish([first]);
+  grant([first, last]);
+  grant(middle);
+  const firstPage = page();
+  assert.equal(firstPage.length, 100);
+  assert.ok(firstPage.includes(first) && firstPage.includes(last));
+  assert.deepEqual([...firstPage, ...page()].sort((x, y) => x - y), [first, ...middle, last]);
+  assert.equal(pending(), null);
+});
+
+test('F05 shared and transitive prerequisites form one pull group across approval batches', t => {
+  const { publish, grant, request, page, pending } = pagedPull(t);
+  const first = publish();
+  const middle = Array.from({ length: 100 }, () => publish());
+  const other = publish();
+  const left = publish([first]);
+  const right = publish([first]);
+  const tip = publish([other, left]);
+  grant([first, right]);
+  grant([first, other, left, tip]);
+  grant(middle);
+  request.tokens = 1536;
+  const group = [first, other, left, right, tip];
+  const found = page();
+  assert.deepEqual(found.filter(seq => group.includes(seq)), group);
+  while (found.length < middle.length + group.length) found.push(...page());
+  assert.deepEqual(found.sort((x, y) => x - y), [first, ...middle, other, left, right, tip]);
+  assert.equal(pending(), null);
+});
+
+test('F05 a group over the receipt limit leaves all its grants pending and cannot starve later items', t => {
+  const { publish, grant, page, pending, db } = pagedPull(t);
+  const root = publish();
+  const leaves = Array.from({ length: 100 }, () => publish([root]));
+  grant([root, ...leaves.slice(0, 99)]);
+  grant([root, leaves[99]]);
+  const later = publish();
+  grant([later]);
+  assert.deepEqual(page(), [later]);
+  assert.equal(pending(), 'overflow');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM context_claims').get()?.n, 1);
+});
+
+test('F05 an entire page over budget waits for a larger pull while later groups and singles pass', t => {
+  const { publish, grant, request, page, pending, db } = pagedPull(t);
+  const first = publish([], '测'.repeat(800));
+  const last = publish([first], '测'.repeat(800));
+  const root = publish();
+  const leaves = Array.from({ length: 97 }, () => publish([root], '测'.repeat(50)));
+  grant([first, last, root, ...leaves]);
+  const later = publish();
+  const other = publish();
+  const dependent = publish([other]);
+  grant([later, other, dependent]);
+  request.tokens = 1536;
+  assert.deepEqual(page(), [later, other, dependent]);
+  assert.equal(pending(), 'overflow');
+  request.tokens = 4096;
+  assert.deepEqual(page(), [first, last]);
+  assert.equal(pending(), 'overflow');
+  db.prepare('UPDATE approvals SET expires_ms = 1 WHERE seq = ?').run(root);
+  assert.equal(pending(), null);
+});
+
+test('F05 an expired or revoked dependent no longer holds its valid prerequisite', t => {
+  const { publish, grant, page, pending, store, target, db } = pagedPull(t);
+  const root = publish();
+  const expired = publish([root]);
+  const revoked = publish([root]);
+  const tip = publish([expired, revoked]);
+  grant([root, expired, revoked, tip]);
+  db.prepare('UPDATE approvals SET expires_ms = 1 WHERE seq = ?').run(expired);
+  ok(store.revokeApproval({ ...target, seq: revoked, requestId: 'revoke',
+    expectedStateRevision: ok(store.getStateRevision()).data }));
+  assert.deepEqual(page(), [root]);
+  assert.equal(pending(), null);
+});
+
+test('F05 an unavailable prerequisite invalidates its claimed group and is never sent again', t => {
+  for (const change of ['expiry', 'revoke', 'receipt', 'sent']) {
+    const { publish, grant, page, claim, send, pending, store, target, db } = pagedPull(t);
+    const first = publish();
+    const last = publish([first]);
+    const later = publish();
+    grant([first, last, later]);
+    const planId = claim();
+    if (change === 'expiry') db.prepare('UPDATE approvals SET expires_ms = 1 WHERE seq = ?').run(first);
+    if (change === 'revoke') ok(store.revokeApproval({ ...target, seq: first, requestId: 'revoke',
+      expectedStateRevision: ok(store.getStateRevision()).data }));
+    if (change === 'receipt') ok(store.confirmReceipts({ ...target, requestId: 'manual', seqs: [first], receivedAtMs: 1 }));
+    if (change === 'sent') db.prepare('UPDATE context_claims SET lease_until_ms = NULL WHERE seq = ?').run(first);
+    assert.equal(send(planId), null, change);
+    db.exec('UPDATE context_claims SET lease_until_ms = 1 WHERE lease_until_ms IS NOT NULL');
+    assert.deepEqual(page(), [later], change);
+    assert.equal(pending(), null);
+  }
 });
 
 test('M07-03 restore known agreements only, never re-deliver a replaced body or a pending update', t => {
