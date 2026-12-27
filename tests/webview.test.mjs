@@ -722,6 +722,7 @@ function scopeUi() {
   const elements = new Map();
   const listeners = new Map();
   const node = () => ({
+    handlers: new Map(),
     id: '', value: '', childNodes: /** @type {Array<{id?: string}>} */ ([]), setAttribute() {}, focus() {},
     get isConnected() { return !this.id || elements.get(this.id) === this; },
     get firstChild() { return this.childNodes[0]; },
@@ -732,6 +733,7 @@ function scopeUi() {
     replaceChildren() { this.childNodes.length = 0; },
     replaceWith(/** @type {object} */ replacement) { elements.set(this.id, replacement); },
     addEventListener(/** @type {string} */ event, /** @type {Function} */ callback) {
+      this.handlers.set(event, callback);
       if (event === 'click') events.set(this.id, callback);
       if (event === 'change' && this.id) events.set(this.id, { node: this, change: callback });
       if (event === 'input') {
@@ -2055,6 +2057,53 @@ test('M08-02 a replacement with the same suffix invalidates the old connection b
   ui.push('connected', 9);
   assert.equal(ui.label(), undefined);
   assert.equal(ui.elements.has('btn-open-pull'), false);
+});
+
+test('R03 profile edits during the write or readback keep the live note and only the committed baseline', async () => {
+  for (const phase of ['write', 'read', 'newer read']) {
+    const ui = pullUi();
+    await ui.open();
+    const form = ui.collabMain.childNodes[2].firstChild;
+    const note = form.childNodes[4].childNodes[1];
+    const edit = (/** @type {string} */ value) => {
+      note.value = value;
+      note.handlers.get('input')();
+    };
+    edit('A');
+    const submit = () => ui.events.get('submit')({ preventDefault() {} });
+    const saving = submit();
+    const write = ui.takeRequest();
+    assert.equal(write.message.type, 'collab.saveProfile');
+    assert.equal(write.message.payload.workNote, 'A');
+    assert.equal(write.message.expectedStateRevision, 7);
+    if (phase === 'write') edit('AB');
+    write.resolve({ ok: true, stateRevision: 8 });
+    await setImmediate();
+    const read = ui.takeRequest();
+    assert.equal(read.message.type, 'collab.getSession');
+    if (phase !== 'write') edit('AB');
+    const revision = phase === 'newer read' ? 9 : 8;
+    const loaded = pullDetail('bound', 0, revision);
+    loaded.data.detail.session.workNote = revision === 8 ? 'A' : 'other window';
+    read.resolve(loaded);
+    await setImmediate();
+    ui.takeRequest().resolve({ ok: true, stateRevision: revision, data: ui.snapshot('A') });
+    await saving;
+    assert.equal(ui.collabMain.childNodes[2].firstChild, form);
+    assert.equal(note.value, 'AB');
+    assert.equal(ui.state.draftDirty, true);
+    assert.match(ui.state.notice.title, /未保存/);
+    assert.equal(form.childNodes.at(-1).disabled, false);
+    const again = submit();
+    const next = ui.takeRequest();
+    assert.equal(next.message.payload.workNote, 'AB');
+    assert.equal(next.message.expectedStateRevision, 8);
+    assert.notEqual(next.message.requestId, write.message.requestId);
+    next.resolve({ ok: false, error: { code: 'CONFLICT' } });
+    await again;
+    assert.equal(note.value, 'AB');
+    assert.equal(ui.state.draftDirty, true);
+  }
 });
 
 test('M08-02 returning to a parent and saving a profile retain newer channel events', async () => {

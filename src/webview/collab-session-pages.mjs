@@ -188,7 +188,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       collabMain.append(dangerSec);
     }
 
-    function sessionModeField(agent, mode) {
+    function sessionModeField(agent, mode, onChange = () => { state.draftDirty = true; }) {
       const field = element('label', 'field');
       const select = element('select', 'select-input');
       select.id = 'select-session-mode';
@@ -206,7 +206,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       updateAgent(agent);
       select.append(confirm, auto, paused);
       select.value = mode ?? 'confirm';
-      select.addEventListener('change', () => { state.draftDirty = true; });
+      select.addEventListener('change', onChange);
       field.append(element('span', 'field-label', '接收模式'), select);
       return { field, select, updateAgent };
     }
@@ -695,13 +695,18 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
     function renderSessionProfile(page, session, membership) {
       const card = element('section', 'card');
       const form = element('form', 'card-body');
+      let editVersion = 0;
+      function edited() {
+        editVersion++;
+        state.draftDirty = true;
+      }
 
       const nameField = element('label', 'field');
       nameField.append(element('span', 'field-label', '会话名称'));
       const nameInput = element('input', 'text-input');
       nameInput.maxLength = 36;
       nameInput.value = session.name;
-      nameInput.addEventListener('input', () => { state.draftDirty = true; });
+      nameInput.addEventListener('input', edited);
       nameField.append(nameInput);
 
       const roleField = element('label', 'field');
@@ -709,7 +714,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const roleInput = element('input', 'text-input');
       roleInput.maxLength = 28;
       roleInput.value = session.role;
-      roleInput.addEventListener('input', () => { state.draftDirty = true; });
+      roleInput.addEventListener('input', edited);
       roleField.append(roleInput);
 
       const fileField = element('label', 'field');
@@ -718,7 +723,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       fileInput.maxLength = 50;
       fileInput.placeholder = '例如：backend-role.md（不写入磁盘）';
       fileInput.value = session.fileLabel || '';
-      fileInput.addEventListener('input', () => { state.draftDirty = true; });
+      fileInput.addEventListener('input', edited);
       fileField.append(fileInput, element('span', 'field-hint', '仅允许单个 .md 文件名，禁止目录路径；不会触碰仓库 AGENTS.md。'));
 
       const rulesField = element('label', 'field');
@@ -726,7 +731,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const rulesInput = element('textarea', 'textarea-input');
       rulesInput.maxLength = 1200;
       rulesInput.value = session.rules;
-      rulesInput.addEventListener('input', () => { state.draftDirty = true; });
+      rulesInput.addEventListener('input', edited);
       rulesField.append(rulesInput);
 
       const workField = element('label', 'field');
@@ -734,10 +739,10 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const workInput = element('textarea', 'textarea-input');
       workInput.maxLength = 8000;
       workInput.value = session.workNote;
-      workInput.addEventListener('input', () => { state.draftDirty = true; });
+      workInput.addEventListener('input', edited);
       workField.append(workInput, element('span', 'field-hint', '不会默认进入发布表单，也不共享给其他会话。'));
 
-      const mode = sessionModeField(session.agent, session.mode);
+      const mode = sessionModeField(session.agent, session.mode, edited);
       form.append(nameField, roleField, fileField, rulesField, workField, mode.field);
 
       const topicBoxes = [];
@@ -751,7 +756,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           box.type = 'checkbox';
           box.value = topic.id;
           box.checked = membership.topics.includes(topic.id);
-          box.addEventListener('change', () => { state.draftDirty = true; });
+          box.addEventListener('change', edited);
           topicBoxes.push(box);
           label.append(box, element('span', undefined, topic.label));
           grid.append(label);
@@ -766,6 +771,9 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
 
       form.addEventListener('submit', async event => {
         event.preventDefault();
+        if (state.stack.at(-1)?.page !== page || !form.isConnected || saveBtn.disabled) return;
+        const submitted = editVersion;
+        const revision = page.revision;
         saveBtn.disabled = true;
         const trimmedFile = fileInput.value.trim();
         const payload = {
@@ -784,9 +792,9 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         };
         const res = await sendCollab('collab.saveProfile', payload, {
           requestId: saveReqId,
-          expectedStateRevision: page.revision
+          expectedStateRevision: revision
         });
-        if (state.stack.at(-1)?.page !== page) return;
+        if (state.stack.at(-1)?.page !== page || !form.isConnected) return;
         if (!res.ok) {
           saveBtn.disabled = false;
           if (res.error?.outcome !== 'unknown') saveReqId = nextRequestId('prof');
@@ -796,14 +804,24 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           return;
         }
         saveReqId = nextRequestId('prof');
-        state.draftDirty = false;
-        state.stateRevision = res.stateRevision;
-        setNotice('ok', '已保存会话档案', '私有角色与订阅已更新。');
+        state.stateRevision = Math.max(state.stateRevision, res.stateRevision);
         const reloaded = await sendCollab('collab.getSession', { sessionId: session.id });
-        if (state.stack.at(-1)?.page !== page) return;
+        if (state.stack.at(-1)?.page !== page || !form.isConnected) return;
+        saveBtn.disabled = false;
         const refreshed = sessionDetailPage(reloaded, session.id, page);
-        if (refreshed && refreshed.revision >= res.stateRevision) Object.assign(page, refreshed);
-        if (page.blockerDraft) renderWorkspace();
+        // Only a replacement form can adopt another writer's revision.
+        if (submitted === editVersion && refreshed && refreshed.revision >= res.stateRevision) {
+          Object.assign(page, refreshed);
+          state.draftDirty = false;
+          renderWorkspace();
+          setNotice('ok', '已保存会话档案', '私有角色与订阅已更新。');
+        } else {
+          if (page.revision === revision && res.stateRevision === revision + 1) page.revision = res.stateRevision;
+          if (refreshed?.revision === page.revision) Object.assign(page, refreshed);
+          state.draftDirty = true;
+          setNotice('warn', submitted !== editVersion ? '仍有未保存的修改' : '保存后未能读取最新档案',
+            '已保留当前输入，请核对后再保存。');
+        }
         await refreshCollaboration({ skipRevisions: true });
       });
 
