@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { canonical, currentUser } from '../adapters/codex-file';
 import type { CompactCodex } from './compaction';
 import { runCodexCompaction } from '../adapters/codex-app-server';
-import { openPullChannel } from '../adapters/context-mcp';
+import { openPullTerminal } from './pull-terminal';
 import type { NativeSource } from '../storage/store-bindings';
 import type { ActiveProjectBinding } from './handlers';
 
@@ -90,24 +90,6 @@ export async function startCodexTerminal(relay: string, active: ActiveProjectBin
     ].join('\n')
   }, action);
   if (choice !== action || signal.aborted || !await current() || signal.aborted) return false;
-  const root = active.rootFsPath;
-  let listener: vscode.Disposable | undefined;
-  return openPullChannel({
-    connection: active.connection, bindingId: binding.id, threadId: binding.nativeSessionId, owner, signal, current,
-    onClose() {
-      listener?.dispose();
-      onClose();
-    },
-    async launch(env, close) {
-      const terminal = vscode.window.createTerminal(
-        codexTerminalOptions(executable, root, home, relay, binding.nativeSessionId, env));
-      const pid = Promise.resolve(terminal.processId).catch(() => undefined);
-      if (signal.aborted || terminal.exitStatus) return;
-      listener = vscode.window.onDidCloseTerminal(closed => {
-        if (closed === terminal) close();
-      });
-      terminal.show();
-      return pid;
-    }
-  });
+  return openPullTerminal(active, binding, signal, current, onClose, owner, env =>
+    codexTerminalOptions(executable, active.rootFsPath, home, relay, binding.nativeSessionId, env));
 }

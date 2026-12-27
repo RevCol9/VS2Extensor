@@ -1,3 +1,4 @@
+import { createClaudeProofs } from './claude-proof';
 import type { PullAction } from '../storage/store-pull';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
@@ -73,6 +74,7 @@ interface PullOptions {
   };
   bindingId: string;
   threadId: string;
+  claudeRoot?: string;
   owner?: string;
   signal: AbortSignal;
   current(): Promise<boolean>;
@@ -80,13 +82,16 @@ interface PullOptions {
   launch(env: { EXTENSOR_PIPE: string; EXTENSOR_TICKET: string }, close: () => void): Promise<number | undefined>;
 }
 
-// One short-lived listener per explicit launch. It accepts one inherited capability,
-// and only the selected Codex process and its matching root thread may use it.
+// One authenticated MCP peer per explicit launch. Claude also sends a bounded
+// identity projection before each call, never a body or an authorization grant.
 export async function openPullChannel(options: PullOptions): Promise<boolean> {
   const { connection, bindingId, signal } = options;
   if (signal.aborted || process.platform !== 'win32') return false;
   const pipe = '\\\\.\\pipe\\extensor-' + randomUUID();
   const ticket = randomUUID();
+  const proofs = options.claudeRoot === undefined ? undefined : createClaudeProofs(options.threadId, options.claudeRoot);
+  const hookTicket = proofs && randomUUID();
+  const hookPeers = new Set<Socket>();
   const owner = options.owner ?? randomUUID();
   const server = createServer();
   const interrupted = new Set<() => void>();
@@ -107,12 +112,34 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     clearTimeout(timer);
     signal.removeEventListener('abort', close);
     if (server.listening) server.close();
+    for (const hook of hookPeers) hook.destroy();
     // The Worker only accepts delivery reports while this owner is still connected.
     for (const interrupt of interrupted) interrupt();
     peer?.destroy();
     if (authenticated && connection.isActive()) void mutate({ action: 'disconnect' }).catch(() => {});
     finish(false);
     options.onClose?.();
+  }
+
+  function receiveProof(socket: Socket) {
+    if (!proofs || !hookTicket || !active || !initialized || !usable() || hookPeers.size >= 8) {
+      socket.destroy();
+      return;
+    }
+    hookPeers.add(socket);
+    const drop = () => socket.destroy();
+    socket.on('error', drop).once('close', () => hookPeers.delete(socket));
+    const timer = setTimeout(drop, 2000);
+    socket.once('close', () => clearTimeout(timer));
+    socket.on('data', frameReader(line => {
+      if (!usable() || !hookPeers.delete(socket)) return drop();
+      try {
+        const message = line && JSON.parse(line);
+        if (!record(message) || message.token !== hookTicket) return drop();
+        proofs.remember(message.proof);
+        socket.end('ok\n');
+      } catch { drop(); }
+    }, 512));
   }
 
   async function pull(id: unknown, tokens: number) {
@@ -183,6 +210,12 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     }
     if (method === 'initialize' && !initialized && record(params) &&
         typeof params.protocolVersion === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(params.protocolVersion)) {
+      if (proofs) {
+        const info = params.clientInfo;
+        if (!record(info) || info.name !== 'claude-code' || info.version !== '2.1.358') return close();
+        clearTimeout(timer);
+        finish(true);
+      }
       initialized = true;
       return reply(id, { protocolVersion: params.protocolVersion, capabilities: { tools: {} },
         serverInfo: { name: 'extensor', version: '0.1.0' } });
@@ -191,8 +224,9 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     if (method === 'ping') return reply(id, {});
     if (method === 'tools/list') return reply(id, toolList);
     if (method !== 'tools/call') return reply(id, null, -32601);
+    if (proofs && !proofs.consume(params)) return reply(id, empty);
     if (!record(params) || (params.name !== 'get_context' && params.name !== 'acknowledge') ||
-        !matchesCodexThread(params._meta, options.threadId) ||
+        (!proofs && !matchesCodexThread(params._meta, options.threadId)) ||
         Object.keys(params).some(key => !['name', '_meta', 'arguments'].includes(key))) return reply(id, empty);
     const args = params.arguments === undefined ? {} : params.arguments;
     if (busy) return reply(id, null, -32000);
@@ -216,7 +250,8 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
 
   async function launch() {
     try {
-      const pid = await options.launch({ EXTENSOR_PIPE: pipe, EXTENSOR_TICKET: ticket }, close);
+      const pid = await options.launch({ EXTENSOR_PIPE: pipe, EXTENSOR_TICKET: ticket,
+        ...(hookTicket && { EXTENSOR_HOOK_TICKET: hookTicket }) }, close);
       if (pid) return pid;
     } catch { /* Terminal creation or PID lookup failed. */ }
     close();
@@ -228,9 +263,10 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     if (closed) { server.close(); return; }
     const launched = launch();
     server.on('connection', socket => {
-      if (peer || closed) { socket.destroy(); return; }
+      if (closed) return void socket.destroy();
+      if (peer) return receiveProof(socket);
       peer = socket;
-      server.close();
+      if (!proofs) server.close();
       socket.on('close', close).on('error', close);
       let waiting = false;
       socket.on('data', frameReader(line => {
@@ -239,18 +275,21 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
         try { if (line !== null) msg = JSON.parse(line); } catch { /* reject this frame */ }
         if (!record(msg)) return active ? reply(null, null, -32700) : close();
         if (active) return dispatch(msg);
-        if (waiting || msg.ticket !== ticket || !Number.isSafeInteger(msg.pid)) return close();
+        if (waiting || msg.ticket !== ticket || !Number.isSafeInteger(msg.pid) ||
+            (proofs ? msg.claudeSession !== options.threadId : 'claudeSession' in msg)) return close();
         waiting = true;
         const pid = msg.pid;
         void (async () => {
           if (await launched !== pid || !usable() || !await options.current() || !usable()) return close();
           authenticated = true;
-          const result = await mutate({ action: 'connect' });
+          const result = await mutate(proofs ? { action: 'connect', adapterId: 'claude-code' } : { action: 'connect' });
           if (!result.ok || result.data !== true || !usable()) return close();
           active = true;
-          clearTimeout(timer);
           socket.write('ready\n');
-          finish(true);
+          if (!proofs) {
+            clearTimeout(timer);
+            finish(true);
+          }
         })().catch(close);
       }));
     });

@@ -8,6 +8,7 @@ export type ApprovePairing = (target: {
   root: string;
   name: string;
   sessionId: string;
+  adapterId: 'codex' | 'claude-code';
   previous?: string;
   revoke: boolean;
 }, signal: AbortSignal) => Promise<NativeSource | 'revoke' | undefined>;
@@ -37,7 +38,9 @@ export class Pairing {
       const { connection } = active;
       const session = await connection.query('getSession', { sessionId });
       if (!session.ok) return mapFailure(request, session);
-      if (session.data.agent !== 'Codex') return fail('NOT_AUTHORIZED', '该工具暂时仅支持手动交接。');
+      const adapterId = session.data.agent === 'Codex' ? 'codex' :
+        session.data.agent === 'Claude Code' && environmentId === 'local:win32' ? 'claude-code' : undefined;
+      if (!adapterId) return fail('NOT_AUTHORIZED', '该工具暂时仅支持手动交接。');
       const binding = await connection.query('getBinding', { sessionId });
       if (!binding.ok) return mapFailure(request, binding);
       if (session.stateRevision !== expectedStateRevision || binding.stateRevision !== expectedStateRevision) {
@@ -50,7 +53,7 @@ export class Pairing {
       if (revoke && !binding.data) return fail('INVALID_STATE', '该档案尚未绑定。');
       if (signal.aborted) return cancelled();
       const result = await Promise.race([
-        approve({ name: session.data.name, sessionId, root: active.rootFsPath,
+        approve({ adapterId, name: session.data.name, sessionId, root: active.rootFsPath,
           previous: binding.data?.nativeSessionId, revoke }, signal),
         new Promise<undefined>(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }))
       ]);
@@ -61,7 +64,7 @@ export class Pairing {
       if (revoke && result === 'revoke' && binding.data) {
         saved = await connection.mutate('revokeBinding', { ...base, bindingId: binding.data.id }, requestId);
       } else if (!revoke && result !== 'revoke' && result.environmentId === environmentId &&
-          result.adapterId === 'codex' && result.nativeAgentId === null) {
+          result.adapterId === adapterId && result.nativeAgentId === null) {
         saved = await connection.mutate('bindSession', { ...base, source: result }, requestId);
       } else {
         return fail('NOT_AUTHORIZED', '无法验证本机根会话，请使用手动交接。');

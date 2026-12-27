@@ -1,6 +1,8 @@
 import * as vscode from 'vscode';
-import { isAbsolute, join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
+import { claudeAvailable, claudeHome } from './claude-terminal';
+import { pairClaudeFile } from '../adapters/claude-file';
 import { threadId } from '../adapters/codex-file';
 import { discoverCodexSessions, pairCodexFile } from '../adapters/local-pipe';
 import type { ApprovePairing } from './pairing';
@@ -56,28 +58,42 @@ async function chooseSession(worker: string, root: string, home: string, previou
 }
 
 export function pairingDialog(worker: string): ApprovePairing {
-  return async ({ name, sessionId, root, previous, revoke }, signal) => {
+  return async ({ name, sessionId, root, previous, revoke, adapterId }, signal) => {
     if (vscode.env.remoteName || !vscode.workspace.isTrusted || signal.aborted) return;
-    const home = process.env.CODEX_HOME || join(homedir(), '.codex');
+    const claude = adapterId === 'claude-code';
+    const home = claude ? claudeHome() : process.env.CODEX_HOME || join(homedir(), '.codex');
     if (!revoke && (!isAbsolute(home) || /^[\\/]{2}/.test(home))) throw Error();
     let file: string | undefined;
     if (!revoke) {
-      file = await chooseSession(worker, root, home, previous, signal);
-      if (!file || signal.aborted) return;
-      if (!threadId(file)) throw Error();
+      if (claude) {
+        if (!await claudeAvailable() || signal.aborted) return;
+        const choice = await vscode.window.showOpenDialog({
+          title: '选择本项目的 Claude Code 根会话文件', defaultUri: vscode.Uri.file(join(home, 'projects')),
+          filters: { 'Claude Code': ['jsonl'] }, canSelectMany: false, canSelectFolders: false
+        });
+        if (choice?.length !== 1 || choice[0].scheme !== 'file' || signal.aborted) return;
+        file = choice[0].fsPath;
+        if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.jsonl$/.test(basename(file))) throw Error();
+      } else {
+        file = await chooseSession(worker, root, home, previous, signal);
+        if (!file || signal.aborted) return;
+        if (!threadId(file)) throw Error();
+      }
     }
     const action = revoke ? '解除绑定' : previous ? '替换绑定' : '确认绑定';
     const detail = [
       '项目 ' + root, '档案 ' + name + '  #' + sessionId,
       previous && '原线程 ' + previous,
-      file && '目标线程 ' + threadId(file),
+      file && '目标线程 ' + (claude ? basename(file, '.jsonl') : threadId(file)),
       previous && '原绑定立即失效。',
-      file && '确认后将重新核对文件首条元数据。不会启动 Codex，也不授予记忆读取权限。'
+      file && (claude ? '只核对所选文件开头的根会话元数据。不会启动 Claude Code 或授予读取权限。' :
+        '确认后将重新核对文件首条元数据。不会启动 Codex，也不授予记忆读取权限。')
     ].filter(Boolean).join('\n');
     const choice = await vscode.window.showWarningMessage('Extensor · ' + action, { modal: true, detail }, action);
     if (choice !== action || signal.aborted) return;
     if (!file) return 'revoke';
-    const source = await pairCodexFile(worker, root, home, file, signal);
+    const source = claude ? await pairClaudeFile(root, home, file, signal) :
+      await pairCodexFile(worker, root, home, file, signal);
     if (signal.aborted) return;
     if (!source) throw Error();
     return source;

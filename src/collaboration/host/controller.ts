@@ -48,7 +48,9 @@ export interface CollaborationHostDependencies {
   writeClipboard(text: string): Promise<void>;
   approvePairing?: ApprovePairing;
   codexAvailable?(): Promise<boolean>;
+  claudeAvailable?(): Promise<boolean>;
   openPull?: OpenPull;
+  openClaudePull?: OpenPull;
   compactAvailable?(): boolean;
   compactCodex?: CompactCodex;
   onPullStatus?(message: CollabPullStatusMessage): void;
@@ -377,14 +379,19 @@ export class CollaborationHostController {
       }
     }
     if (request.type === 'collab.getSession' && response.ok && response.data && 'detail' in response.data &&
-        response.data.bindingSuffix && !request.payload.pendingOnly && !request.payload.beforeSeq) {
+        !request.payload.pendingOnly && !request.payload.beforeSeq) {
+      const claude = response.data.detail.session.agent === 'Claude Code';
+      if (!response.data.bindingSuffix && !claude) return response;
       const available = this.deps.getWorkspaceState().environmentId === 'local:win32' &&
-        await this.deps.codexAvailable?.();
+        await (claude ? this.deps.claudeAvailable?.() : this.deps.codexAvailable?.());
       if (!this.isStillCurrent(request.viewId, versionAtStart)) {
         return failureResponse(request.requestId, request.viewId, 0, { code: 'INVALID_VIEW', message: '项目已切换。' });
       }
-      response.data.pullAvailable = available === true && !!this.deps.openPull;
-      if (available && this.deps.compactCodex && this.deps.compactAvailable?.() &&
+      if (claude) response.data.claudeAvailable = available === true;
+      if (response.data.bindingSuffix) {
+        response.data.pullAvailable = available === true && !!(claude ? this.deps.openClaudePull : this.deps.openPull);
+      }
+      if (!claude && available && this.deps.compactCodex && this.deps.compactAvailable?.() &&
           response.data.detail.session.mode !== 'paused') response.data.compactAvailable = true;
     }
     return response;
@@ -418,12 +425,15 @@ export class CollaborationHostController {
       const resolved = await this.ensureProject(version);
       if (!ownsStart() || !this.isStillCurrent(viewId, version)) return cancelled();
       if (!resolved.ok) return failureResponse(requestId, viewId, 0, resolved.error);
-      const open = this.deps.openPull;
-      if (!open || this.deps.getWorkspaceState().environmentId !== 'local:win32') return unavailable();
+      if (this.deps.getWorkspaceState().environmentId !== 'local:win32') return unavailable();
       const { active } = resolved;
       const result = await active.connection.query('getBinding', { sessionId });
       if (!ownsStart() || !this.isStillCurrent(viewId, version) || this.activeProject !== active) return cancelled();
       if (!result.ok || !result.data || result.stateRevision !== expectedStateRevision) return unavailable();
+      const { adapterId, nativeAgentId } = result.data;
+      const open = adapterId === 'claude-code' ? this.deps.openClaudePull :
+        adapterId === 'codex' ? this.deps.openPull : undefined;
+      if (!open || nativeAgentId !== null) return unavailable();
 
       // From here the channel itself owns cancellation, including the native prompt and handshake.
       this.pullStarts.delete(sessionId);

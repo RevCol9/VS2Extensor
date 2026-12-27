@@ -116,6 +116,7 @@ export interface CollabPullStatusMessage {
 export type CollabSessionDetailData = Omit<SessionPage, 'pullBinding'> & {
   compactAvailable?: boolean;
   pullAvailable?: boolean;
+  claudeAvailable?: boolean;
   pullStatus?: PullStatus;
   pullVersion?: number;
 };

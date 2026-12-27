@@ -121,6 +121,12 @@
           "default": true,
           "description": "Include local Codex session usage records."
         },
+        "extensor.claudeExecutable": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Absolute path to the verified Windows x64 Claude Code CLI for explicit session pairing and pull. Defaults to ~/.local/bin/claude.exe. Independent of usage scanning."
+        },
         "extensor.claudeDataDir": {
           "type": "string",
           "default": "",
@@ -154,6 +160,7 @@
     "test": "tsx --test tests/*.test.mjs",
     "test:host": "npm run build && node scripts/test-vscode.mjs",
     "test:codex": "npm run build && node scripts/test-codex-dual.mjs",
+    "test:claude": "npm run build && node scripts/test-codex-dual.mjs --claude",
     "bench:collaboration": "npm run build && tsx scripts/benchmark-collaboration.mjs",
     "typecheck": "tsc --noEmit",
     "check": "node --check dist/extension.cjs && node --check dist/scan-worker.cjs && node --check dist/collaboration-worker.cjs && node --check dist/pairing-worker.cjs && node --check dist/context-mcp.cjs",

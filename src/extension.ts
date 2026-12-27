@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { claudeAvailable, claudeLauncher } from './collaboration/host/claude-terminal';
 import { codexAvailable, compactAvailable, compactCodex, startCodexTerminal } from './collaboration/host/codex-terminal';
 import { randomBytes } from 'node:crypto';
 import { basename, isAbsolute, join } from 'node:path';
@@ -67,7 +68,8 @@ class UsageViewProvider implements vscode.Disposable {
       diagnostics,
       workerClient: collabWorker,
       approvePairing: pairingDialog(vscode.Uri.joinPath(context.extensionUri, 'dist', 'pairing-worker.cjs').fsPath),
-      codexAvailable, compactAvailable, compactCodex,
+      codexAvailable, claudeAvailable, compactAvailable, compactCodex,
+      openClaudePull: claudeLauncher(vscode.Uri.joinPath(context.extensionUri, 'dist', 'context-mcp.cjs').fsPath),
       openPull: (active, binding, signal, current, closed, owner) => startCodexTerminal(
         vscode.Uri.joinPath(context.extensionUri, 'dist', 'context-mcp.cjs').fsPath, active, binding, signal, current, closed, owner),
       onPullStatus: message => {
