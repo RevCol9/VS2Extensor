@@ -2,7 +2,9 @@ import { COLLAB_CONTEXT_PAGES_SCRIPT } from './webview/collab-context-pages.mjs'
 import { COLLAB_CORE_SCRIPT } from './webview/collab-core-script.mjs';
 import { COLLAB_HANDOFF_PAGES_SCRIPT } from './webview/collab-handoff-pages.mjs';
 import { COLLAB_HOME_SCRIPT } from './webview/collab-home-script.mjs';
+import { COLLAB_INSIGHTS_PAGES_SCRIPT } from './webview/collab-insights-pages.mjs';
 import { COLLAB_SESSION_PAGES_SCRIPT } from './webview/collab-session-pages.mjs';
+import { COLLAB_TRANSFER_PAGE_SCRIPT } from './webview/collab-transfer-page.mjs';
 import { WEBVIEW_STYLES } from './webview/styles.mjs';
 import { USAGE_CHARTS_SCRIPT } from './webview/usage-charts.mjs';
 import { USAGE_CLIENT_SCRIPT } from './webview/usage-script.mjs';
@@ -94,6 +96,8 @@ export function getWebviewHtml(nonce) {
     ${COLLAB_HOME_SCRIPT}
     ${COLLAB_SESSION_PAGES_SCRIPT}
     ${COLLAB_HANDOFF_PAGES_SCRIPT}
+    ${COLLAB_INSIGHTS_PAGES_SCRIPT}
+    ${COLLAB_TRANSFER_PAGE_SCRIPT}
     ${COLLAB_CONTEXT_PAGES_SCRIPT}
     ${USAGE_CHARTS_SCRIPT}
     ${USAGE_CLIENT_SCRIPT}

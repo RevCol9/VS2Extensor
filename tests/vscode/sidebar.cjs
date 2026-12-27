@@ -95,6 +95,10 @@ exports.exercise = async (puppeteer, root, child) => {
     assert.deepEqual(await frame.$$eval(selection, rows => rows.map(el => el.innerText.split(' · ')[0])), ['v5']);
     assert.equal(await frame.$eval('#btn-quick-confirm', el => el.disabled), true);
     await frame.click(selection + ' input');
+    await frame.click('#btn-gen-preview');
+    await show('#btn-copy-handoff');
+    await wait('M09 context costs', () => frame.evaluate(() =>
+      [...document.querySelectorAll('#collab-main summary')].some(el => /上下文预算.*Token.*B/.test(el.textContent))));
     await frame.click('#btn-quick-confirm');
     await wait('receipt applied', async () => (await pending()).includes('1 项未接收'));
     await frame.click('#btn-page-back');
@@ -178,6 +182,52 @@ exports.exercise = async (puppeteer, root, child) => {
     await frame.click('#tab-memory');
     const filter = 'select[aria-label="按状态筛选"]';
     await frame.waitForSelector(filter, { visible: true });
+    const memoryInput = '#memory-search-input';
+    await frame.type(memoryInput, '类别从一开始');
+    await frame.focus(memoryInput);
+    await page.keyboard.press('Enter');
+    await wait('M09 indexed body hit', () => frame.evaluate(() =>
+      document.querySelector('#mem-rev-5')?.textContent.includes('类别从一开始') &&
+      !document.getElementById('mem-rev-4')));
+    const visit = async selector => {
+      await frame.waitForSelector(selector, { visible: true, timeout: 12000 });
+      await frame.click(selector);
+    };
+    await visit('#mem-rev-5');
+    await visit('#btn-revision-diff');
+    await wait('M09 revision comparison', () => frame.evaluate(() =>
+      document.querySelector('#collab-main')?.innerText.includes('类别从零开始') &&
+      document.querySelector('#collab-main')?.innerText.includes('类别从一开始')));
+    await visit('#btn-page-back');
+    await visit('#btn-revision-impact');
+    await visit('#insight-revision-4');
+    await visit('#btn-revision-graph');
+    await frame.waitForSelector('#insight-revision-3', { visible: true });
+    assert.ok(await frame.$eval('#collab-main', el => el.scrollWidth <= el.clientWidth + 1));
+    for (const target of ['#btn-revision-graph', '#insight-revision-4', '#btn-revision-impact', memoryInput]) {
+      await visit('#btn-page-back');
+      await frame.waitForSelector(target, { visible: true });
+    }
+    await visit('#btn-clear-memory-search');
+    await visit('#mem-rev-5');
+    await visit('#btn-revision-labels');
+    await visit('#revision-label-favorite');
+    await visit('#btn-revision-labels-apply');
+    await frame.waitForSelector('#mem-rev-5', { visible: true });
+    await visit('#btn-memory-labels');
+    await visit('#memory-label-favorite');
+    await visit('#btn-memory-labels-apply');
+    await wait('only favorite v5', () => frame.evaluate(() => !!document.getElementById('mem-rev-5') &&
+      !document.getElementById('mem-rev-4') && !document.getElementById('mem-rev-6')));
+    await visit('#btn-reset-memory-labels');
+    await visit('#btn-memory-transfer');
+    await visit('#btn-preview-memory-export');
+    await wait('export blocked for replaced prerequisite', () => frame.evaluate(() =>
+      document.querySelector('#collab-main [role="alert"]')?.innerText.includes('前置')));
+    assert.equal(await frame.$('#btn-confirm-memory-transfer'), null);
+    await visit('#btn-page-back');
+    await frame.waitForSelector(filter, { visible: true });
+    console.log('M09 search, diff, impact, dependencies, favorites, export and budget passed');
     await frame.select(filter, 'all');
     await frame.waitForSelector('#mem-rev-2', { visible: true });
     await frame.click('#mem-rev-2');
