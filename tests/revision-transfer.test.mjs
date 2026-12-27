@@ -186,6 +186,24 @@ test('M09-06 rejects sensitive content without reflecting it', t => {
   assert.ok(result.invalid && !JSON.stringify(result).includes('syntheticSecret'));
 });
 
+test('M09-06 HTTP routes transfer, while local paths and credentials block the exact input item', t => {
+  const { publish, preview } = setup(t);
+  const route = { ...item('routes'), body: 'GET /users/{id}\nPOST /data/v1\nDELETE /users/:id\nGET /data/users/all' };
+  publish(route.subject, { body: route.body });
+  assert.deepEqual(preview('main').document, doc(route));
+  assert.deepEqual(preview('other', doc(route)).document, doc(route));
+  for (const path of ['/usr/local/private/config', '/projects/private/.env', '/workspaces/customer/repo',
+    '//server/team/file', '%APPDATA%\\private', '$env:USERPROFILE\\private', 'GET /Users/alice/private',
+    'GET /home/private/repo', 'GET /users/1?dir=/tmp/private', 'GET /data/v1 Bearer ' + 'X'.repeat(30)]) {
+    const result = preview('other', doc(route, { ...item('hidden'), body: path }));
+    assert.match(result.invalid ?? '', /第 2 条/);
+    assert.deepEqual(result.document.items, []);
+    assert.ok(!JSON.stringify(result).includes(path));
+  }
+  publish('hidden', { body: 'GET /users/1\nC:\\Users\\private\\file' });
+  assert.match(preview('main').invalid ?? '', /第 2 条/);
+});
+
 test('M09-06 accepts 100 items and caps compact UTF-8 JSON independently of the item count', t => {
   assert.equal(maxTransferBytes, 512 * 1024);
   const full = setup(t, 100);

@@ -20,6 +20,8 @@ class Element {
   id = '';
   textContent = '';
   listeners = new Map();
+  attributes = new Map();
+  focused = false;
   /** @type {Element[]} */
   children = [];
   /** @type {Element | undefined} */
@@ -43,8 +45,9 @@ class Element {
   }
   /** @param {string} event @param {Function} handler */
   addEventListener(event, handler) { this.listeners.set(event, handler); }
-  setAttribute() {}
-  focus() {}
+  /** @param {string} key @param {string} value */
+  setAttribute(key, value) { this.attributes.set(key, value); }
+  focus() { this.focused = true; }
   /** @param {string} _value */
   set innerHTML(_value) { assert.fail('Unsafe HTML'); }
 }
@@ -60,11 +63,11 @@ function setup() {
     Object.assign(state, {
       tab: 'memory', stateRevision: 7, context: { status: 'ready', selectedRootId: 'root' },
       activeGroupId: 'g', activeGroup: { group: { id: 'g', name: 'Group' }, recentRevisions: [{}] },
-      revisions: [{}], revisionsCursor: 2, revisionsQuery: 'old', revisionSearch: { version: 7 }
+      revisions: [{}], revisionsVersion: 7, revisionsCursor: 2, revisionsQuery: 'old', revisionSearch: { version: 7 }
     });
     renderNotice = announce = () => {};
     renderWorkspace = () => {
-      collabMain.replaceChildren();
+      clearCollabMain();
       const page = state.stack.at(-1)?.page;
       if (page) renderSubPage(page);
     };
@@ -98,8 +101,23 @@ function setup() {
       await setImmediate();
     };
   }
+  /** @param {string} previewRequestId */
+  function cancellation(previewRequestId) {
+    const message = sent.shift();
+    assert.ok(message);
+    assert.notEqual(message.requestId, previewRequestId);
+    assert.deepEqual(message, { protocol: 1, viewId: 'view', type: 'collab.cancelMemoryTransfer',
+      requestId: message.requestId, payload: { previewRequestId } });
+    const waiter = ui.pendingRequests.get(message.requestId);
+    ui.pendingRequests.delete(message.requestId);
+    return async (ok = true) => {
+      waiter.resolve({ ok, stateRevision: 0, data: null });
+      await setImmediate();
+    };
+  }
   const { state, renderWorkspace, persistUiState } = ui;
-  return { state, renderWorkspace, persistUiState, sent, writes, request, click, find,
+  return { state, renderWorkspace, persistUiState, sent, writes, request, click, find, cancellation,
+    status: () => main.all().find(node => node.focused && node.attributes.get('role') === 'status')?.textContent,
     text: () => main.all().map(node => node.textContent).join('\n') };
 }
 
@@ -117,7 +135,7 @@ test('M09-06 previews every untrusted field as text, sends only the ticket and r
   }
   assert.match(ui.text(), /关键变更[\s\S]*接口协议[\s\S]*普通更新[\s\S]*测试验证[\s\S]*前置业务键 api\.<base>/);
   ui.persistUiState();
-  assert.doesNotMatch(JSON.stringify([ui.state.stack, ui.writes]), /literal|second body|transfer-123/);
+  assert.doesNotMatch(JSON.stringify([ui.state.stack, ui.writes]), /literal|second body|transfer-123|memory-[a-f0-9-]{36}/);
   const again = ui.click(confirm);
   again();
   await ui.request('import', true)({ data: { transferred: 2 } }, 8);
@@ -162,6 +180,7 @@ test('M09-06 conflicts, invalid or empty documents and missing tickets cannot be
   ]) {
     const ui = setup();
     ui.click(preview);
+    const id = ui.sent[0].requestId;
     await ui.request()({ data: { transfer: { ...transfer, ...patch } } });
     assert.equal(ui.find(confirm), undefined);
     if (patch.conflicts) {
@@ -169,6 +188,7 @@ test('M09-06 conflicts, invalid or empty documents and missing tickets cannot be
       assert.ok(ui.text().includes(items[1].body));
     }
     if (patch.invalid) assert.ok(ui.text().includes(patch.invalid));
+    if (ui.sent.length) await ui.cancellation(id)();
     assert.equal(ui.sent.length, 0);
   }
 });
@@ -176,20 +196,46 @@ test('M09-06 conflicts, invalid or empty documents and missing tickets cannot be
 test('M09-06 cancellation and navigation detach waiting requests and obsolete confirm buttons', async () => {
   const ui = setup();
   ui.click(preview);
+  const first = ui.sent[0].requestId;
   const late = ui.request();
   ui.click(cancel);
-  ui.click(exportButton);
+  const ack = ui.cancellation(first);
+  assert.equal(ui.status(), '正在取消预览…');
+  assert.equal(ui.find(exportButton), undefined);
   await late({ data: { transfer } });
   assert.equal(ui.find(confirm), undefined);
+  await ack();
+  assert.equal(ui.status(), '已取消预览。');
+  ui.click(exportButton);
+  const second = ui.sent[0].requestId;
+  assert.notEqual(first, second);
   await ui.request('export')({ data: { transfer } });
   const stale = ui.find(confirm)?.listeners.get('click');
   ui.click(cancel);
   stale();
+  assert.doesNotMatch(ui.text(), /second body|transfer-123|已取消预览/);
+  await ui.cancellation(second)();
+  assert.equal(ui.status(), '已取消预览。');
   ui.click(preview);
+  const third = ui.sent[0].requestId;
   const afterBack = ui.request();
   ui.click('btn-page-back');
+  await ui.cancellation(third)();
   await afterBack({ data: { transfer } });
   assert.equal(ui.text(), '');
+  assert.equal(ui.sent.length, 0);
+});
+
+test('M09-06 failed cancellation never claims success or restores the approved content', async () => {
+  const ui = setup();
+  ui.click(preview);
+  const id = ui.sent[0].requestId;
+  await ui.request()({ data: { transfer } });
+  ui.click(cancel);
+  await ui.cancellation(id)(false);
+  assert.match(ui.text(), /无法确认.*刷新/);
+  assert.doesNotMatch(ui.text(), /已取消预览|second body|transfer-123/);
+  assert.equal(ui.find(confirm), undefined);
   assert.equal(ui.sent.length, 0);
 });
 
@@ -200,6 +246,7 @@ test('M09-06 scope and version changes invalidate both pending and displayed pre
     for (const pending of [true, false]) {
       const ui = setup();
       ui.click(preview);
+      const id = ui.sent[0].requestId;
       const reply = ui.request();
       if (!pending) await reply({ data: { transfer } });
       Object.assign(ui.state, update);
@@ -207,6 +254,7 @@ test('M09-06 scope and version changes invalidate both pending and displayed pre
       else ui.click(confirm);
       assert.doesNotMatch(ui.text(), /second body/);
       assert.equal(ui.find(confirm), undefined);
+      await ui.cancellation(id)();
       assert.equal(ui.sent.length, 0);
     }
   }
@@ -215,7 +263,9 @@ test('M09-06 scope and version changes invalidate both pending and displayed pre
 test('M09-06 stale replies and conflicts require refresh, late import success cannot change another page', async () => {
   const ui = setup();
   ui.click(preview);
+  const id = ui.sent[0].requestId;
   await ui.request()({ data: { transfer } }, 8);
+  await ui.cancellation(id)();
   assert.match(ui.text(), /刷新/);
   assert.equal(ui.find(confirm), undefined);
   ui.renderWorkspace();
@@ -229,10 +279,12 @@ test('M09-06 stale replies and conflicts require refresh, late import success ca
   assert.equal(ui.sent.shift()?.type, 'collab.snapshot');
   const next = setup();
   next.click(preview);
+  const requestId = next.sent[0].requestId;
   await next.request()({ data: { transfer } });
   next.click(confirm);
   const done = next.request('import', true);
   next.click('btn-page-back');
+  await next.cancellation(requestId)();
   await done({ data: { transferred: 2 } }, 8);
   assert.equal(next.state.stateRevision, 7);
   assert.equal(next.state.notice, null);

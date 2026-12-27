@@ -99,18 +99,21 @@ function blocked(invalid: string): MemoryTransferPreview {
 }
 
 // Never rewrite a subject or a dependency to redact it. Reject the entire document.
-const localPath = /(?:^|[^\w])(?:[a-z]:[\\/]|\\\\|file:\/|~[\\/]|\.{1,2}[\\/]|%USERPROFILE%|\$HOME\b)/i;
-const unixPath = /(?:^|[^\w/])\/(?:home|users|root|tmp|private|var|etc|opt|mnt|volumes|data|repo|work|workspace|srv)\//i;
+const localPath = /(?:^|[^\w])(?:[a-z]:[\\/]|\\\\|file:\/|~[\\/]|\.{1,2}[\\/]|\$HOME\b)|(?:^|[^\w:/])\/\/[^/\s]+\//i;
+const localVariable = /(?:%(?:USERPROFILE|APPDATA|LOCALAPPDATA|HOMEPATH|TEMP|TMP)%|\$env:(?:USERPROFILE|APPDATA|LOCALAPPDATA|HOMEPATH|TEMP|TMP)\b)/i;
+const unixPath = /(?:^|[^\w/])\/(?:home|users|root|tmp|private|var|etc|opt|mnt|volumes|data|repo|work|workspaces?|projects?|srv|usr)\//i;
+// Only exempt explicit HTTP route prefixes. Keep /Users, filesystem roots and the rest of the text visible.
+const routePrefix = /\b(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)[ \t]+\/(?:users|data|projects|workspaces)\//g;
 
 function unsafe(value: string): boolean {
-  return localPath.test(value) || unixPath.test(value) || redactCredentials(value).text !== value;
+  return localPath.test(value) || localVariable.test(value) || unixPath.test(value.replace(routePrefix, '')) ||
+    redactCredentials(value).text !== value;
 }
 
 function checkContent(document: MemoryTransfer): string | undefined {
   if (!document.items.length) return '没有可转移的有效约定。';
-  if (document.items.some(item => unsafe(item.subject) || unsafe(item.title) || unsafe(item.body))) {
-    return '约定中可能含有凭据、本地路径或隐藏字符，请检查后重试。';
-  }
+  const index = document.items.findIndex(item => unsafe(item.subject) || unsafe(item.title) || unsafe(item.body));
+  if (index >= 0) return '第 ' + (index + 1) + ' 条约定中可能含有凭据、本地路径或隐藏字符，请检查后重试。';
 }
 
 function exportGroup(ctx: StoreContext, groupId: string): MemoryTransferPreview {
