@@ -6,7 +6,7 @@
 </h1>
 
 <p align="center">
-  <strong>在 Codex、Claude Code 和 Antigravity 之间交接任务。</strong>
+  <strong>在 Codex、Claude Code、Antigravity 和 agy CLI 之间交接任务。</strong>
 </p> ·
   <a href="#开发路线">开发路线</a>
 <p align="center">
@@ -16,6 +16,7 @@
   <a href="#用量统计">用量统计</a> ·
   <a href="#codex-按需拉取">Codex 拉取</a> ·
   <a href="#claude-code-按需拉取">Claude Code 拉取</a> ·
+  <a href="#antigravity-与-agy-cli">Antigravity 交接</a> ·
   <a href="#配置与开发">配置与开发</a>
 </p>
 
@@ -196,6 +197,16 @@ code --install-extension extensor-0.1.0.vsix
 
 其他构建、现有聊天窗口、远程工作区或无法核对调用来源时，请用[手工交接](#第一次交接)。Claude Code 压缩后仍需[手动恢复](#压缩后恢复)。
 
+## Antigravity 与 agy CLI
+
+**两个入口分别建档，当前均支持手工交接。** 例如桌面端负责算法设计，命令行负责后处理实现。把两份档案加入同一协作组，工具分别选择 **Antigravity** 和 **agy CLI**，按职责订阅主题。原有 Antigravity 档案保留原名、订阅与回执，不会根据日志自动改成 CLI 档案。
+
+1. 在「共享记忆」发布新的算法输出约定。进入接收方的「接收记录 → 核实与交接」，选择修订并生成预览。
+2. 核对目标工具、档案和正文，复制到对应会话。确认对方收到后，只勾选实际收到的版本。同名档案各自保留接收记录。
+3. 压缩后按[手动恢复流程](#压缩后恢复)继续。未入组或已暂停时，详情会提示如何恢复接收。
+
+用量统计、会话档案和真实聊天窗口彼此独立。Extensor 不会向这些窗口自动发送正文、替你签收或更改 Google 工具配置。[实测范围与限制](src/collaboration/adapters/README.md#antigravity-与-agy-cli-验收)列出了桌面端、命令行、ACP 和 VS Code 扩展各自的验证结果。
+
 ## 隐私与本地数据
 
 - **按项目隔离。** 每个项目根目录对应独立的 SQLite 数据库。未受信任的工作区仍可查看统计，协作功能暂停，不会打开或创建项目协作库。
@@ -261,6 +272,7 @@ Codex 和 Claude Code 配置项填写根目录，扩展会继续查找 `sessions
 | `npm run test:host -- "<VS Code 可执行文件路径>"` | 在隔离的 VS Code 宿主中测试 |
 | `npm run test:codex -- "<Code.exe>" "<codex.exe>" --compact` | [压缩与恢复实测](src/collaboration/adapters/README.md#如何复验)，使用隔离会话和回环模拟模型 |
 | `npm run test:claude -- "<Code.exe>" "<claude.exe>" "<Git bash.exe>"` | [双根会话实测](src/collaboration/adapters/README.md#claude-code-按需拉取)，核对读取、回执、子代理拒绝与撤权 |
+| `npm run test:agy -- "<agy.exe>"` | [agy 1.6.4 离线身份验收](src/collaboration/adapters/README.md#antigravity-与-agy-cli-验收)，在临时目录中运行 CLI 和 ACP，使用本机模拟模型 |
 | `npm run bench:collaboration` | 运行协作存储性能基准 |
 | `npm run verify:real` | 读取真实本地记录，验证用量统计 |
 | `npm run package` | 校验发布文件清单并构建 VSIX |
@@ -280,7 +292,7 @@ Codex 和 Claude Code 配置项填写根目录，扩展会继续查找 `sessions
 
 **v0.2.0 的计划改动已完成，尚未发布。** 统计支持独立读取 agy CLI，保留异常来源的上次完整结果，并修正了 Codex 跨日重复通知、工作区路径和夏令时小时图。协作 Worker 现在按操作检查参数和返回类型。
 
-已支持查找本机 Codex 根会话、查看拉取状态、逐版回执和待处理事项，并可在[已验证版本](src/collaboration/adapters/README.md#codex-原生压缩验收)上发起压缩和查看恢复提醒。Claude Code 已支持手选根会话和按需拉取。接下来开发 Antigravity 适配、共享记忆搜索和版本对比。具体顺序与验收场景见[产品开发路线图](ROADMAP.md)。各工具当前可用的入口见[能力矩阵](src/collaboration/adapters/README.md#能力矩阵)。
+已支持查找本机 Codex 根会话、查看拉取状态、逐版回执和待处理事项，并可在[已验证版本](src/collaboration/adapters/README.md#codex-原生压缩验收)上发起压缩和查看恢复提醒。Claude Code 已支持手选根会话和按需拉取。Antigravity 与 agy CLI 已分开建档，目前保留手工交接。下一步开发共享记忆全文搜索。具体顺序与验收场景见[产品开发路线图](ROADMAP.md)。各工具当前可用的入口见[能力矩阵](src/collaboration/adapters/README.md#能力矩阵)。
 
 ## 参与项目
 

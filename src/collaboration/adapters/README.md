@@ -1,6 +1,6 @@
 # Agent 会话识别与接入可行性
 
-2026-12-27 更新 · M06-01 至 M08-06 的验证记录与 M08 接入计划
+2026-12-27 更新 · M06-01 至 M08-07 的验证记录与 M08 接入计划
 
 **支持本机 Codex 与 [Claude Code](#claude-code-按需拉取) 根会话的档案绑定、授权拉取与逐条回执。** 拉取限从 Extensor 明确启动的受支持 Windows x64 终端。只有指定的 Codex 构建可[显式压缩](#codex-原生压缩验收)。其他入口保留手工流程。
 
@@ -16,7 +16,7 @@
 | M08-04（已完成） | 在待办区集中展示待批准、待核实和前置失效的事项，按项目与目标筛选 | 发送结果未知时提示人工核实，不补写回执 |
 | M08-05（已完成） | 对真实压缩事件验证来源、关联键、重复、取消、失败及换绑，检查恢复提醒与历史残留 | 继续使用手动恢复，不从普通拉取请求推断压缩 |
 | M08-06（已完成） | 同一项目下验证两个 Claude Code 根会话和同根的两个子代理。核对 Hook、实际工具调用、读取、回执和撤权 | 不明版本、缺失或冲突的身份、子代理调用均不交付 |
-| M08-07 | 分开记录 Antigravity 桌面端、agy CLI 和 IDE 入口的版本、会话标识、调用方与撤权结果 | 只公布实测入口支持的动作，其他入口继续手工交接 |
+| M08-07（分入口评估完成） | [Antigravity 与 agy CLI 验收](#antigravity-与-agy-cli-验收)分别记录 App、普通 CLI、ACP 与 VS Code 插件的身份、事件、测试工具和限制 | 两类档案保持手工交接。真实桌面 Hook 和正式交付列入补验清单 |
 
 每次实测记录工具版本、平台、入口、合成样本、成功动作、拒绝场景和未覆盖项。记录中去除本机路径、真实会话标识和正文。
 
@@ -219,13 +219,44 @@ npm run test:codex -- "<Code.exe>" "<codex.exe>" --compact
 
 | 工具与实测范围 | 原生会话与子代理 | 按需读取与接收证据 | 压缩、历史与限制 |
 | --- | --- | --- | --- |
-| Antigravity App 2.39.0，已核对安装版本，真实 Hook 未测 | [Google Hooks](https://antigravity.google/docs/hooks/) 自 App 2.38.0 起列出 `rootConversationId`。根会话与 `conversationId` 相同，子代理需同时保留两个 ID。单根探测检查 `workspacePaths` | [MCP](https://antigravity.google/docs/mcp/) 有工具入口，当前无法证明该入口能携带和 Hook 一致的会话身份。拉取与回执未知 | [压缩命令](https://antigravity.google/docs/commands/compact/) 有检查点摘要。未验证本地 `CHECKPOINT` 行边界、重复事件及调用序号重置。新版注入步骤可跨轮保留 |
-| agy CLI 1.6.1，Google 扩展下载的后端，单独启动 ACP | Hook 自 CLI 1.5.22 起提供同类根 ID。[无界面输出](https://antigravity.google/docs/cli/headless/) 使用 `conversation_id`。它与 ACP 的 `sessionId` 及 Hook ID 的关系未知 | [ACP](https://antigravity.google/docs/cli/acp/) 初始化支持协议 1。无凭据时 `session/new` 返回 `-32000` 并要求认证。未创建双会话，MCP 读取与回执未知 | CLI 可恢复指定会话。未验证 Hook 历史、压缩事件及注入持久化。不会把 CLI 的结果套用到 [VS Code 扩展](https://antigravity.google/docs/ide/extensions/vscode/) 1.14.0 的现有窗口 |
+| Antigravity App 2.39.0，Windows x64 | 已核对安装版本和签名，已回放合成 [Hook](https://antigravity.google/docs/hooks/) | 未登录测试账号，未验证原生调用方、正式交付和撤权 | 仅手工交接。未验证实际压缩事件和历史留存 |
+| agy CLI 1.6.4，Windows x64 [非交互模式](https://antigravity.google/docs/cli/headless/) | 两个根会话、恢复 A 和 A 的直接子代理。流、Hook、MCP 身份相符 | 5 次测试调用完成。根 A 可收测试标记，子代理及撤销后的 A 均未收到标记 | 无联合单次调用 ID。未开放业务拉取、签收或自动恢复 |
+| agy CLI 1.6.4，独立 [ACP](https://antigravity.google/docs/ide/extensions/acp/) 进程 | 无凭据时新建要求认证。回环模型下两个 ACP 会话 ID 与对应 Hook、MCP 相符 | A → B → A → 撤销后 A，共 4 次。测试标记只发给撤销前的 A | 未测 ACP 子代理、编辑器宿主与业务回执 |
+| [Google Antigravity for VS Code](https://antigravity.google/docs/ide/extensions/vscode/) 1.14.0 | 核对本机扩展清单，未操作现有聊天窗口 | 未验证真实扩展的 Hook、工具及撤权 | 不继承 App 或独立 ACP 的实测结论 |
 | Codex CLI 0.179.0-alpha.5.1，独立 [App Server](https://developers.openai.com/codex/app-server) 子进程 | 两个新根线程的 `thread.id` 分离，测试工具实收 `_meta.threadId` 与发起线程对应。[Hook](https://developers.openai.com/codex/hooks) 的子代理可复用父 `session_id`，需要事件级 `agent_id`。子代理未实测 | 支持由实验驱动在各自线程上调用本地 MCP 工具。已验证隔离线程主动拉取与逐项回执。模型自主拉取与已打开的 IDE 标签仍未验证 | 测试线程设置 `ephemeral=true`，响应中 `path=null`。未调用模型，未验证普通会话持久化。文档有 PreCompact 和 PostCompact，超长 Hook 输出可能写入临时文件 |
 | Codex CLI 0.180.0-alpha.5.1，[单次 App Server](#codex-原生压缩验收) | 本机已配对根线程，核对来源、文件、项目和父线程 | 压缩连接没有 MCP 拉取或自动恢复权限 | 已验证显式压缩、失败、中断、换绑和恢复提示。普通 [Hook](codex-hooks.md) 缺少单次压缩 ID。自动压缩不计数 |
 | Claude Code 2.1.358，Windows x64 [指定构建](#claude-code-按需拉取) | 两个根会话与同根两个子代理可区分。单次 Hook 和 MCP 调用必须对应 | 隔离终端验证根会话拉取、部分回执、撤权及解绑。拒绝子代理和跨会话代签 | 使用非交互 CLI 和本地模拟模型。未测在线交互与原生压缩，保留手工恢复 |
 
 [标准 MCP 工具调用](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)可以由模型选择触发。注册工具不能保证下一轮一定调用。工具成功返回只证明通道完成调用，不能据此写入已接收、已理解或已完成。即使传入相同线程 ID，未经配对的连接也不得得到任何业务数据。
+
+## Antigravity 与 agy CLI 验收
+
+**产品边界**　`Antigravity` 与 `agy CLI` 是两个手工档案类型。用户从「接收记录」检查、复制，再手工确认对应修订。创建同名档案、选择旧的自动模式、读到用量或收到工具响应，都不会创建接收回执。扩展不会安装 Hook、创建 MCP 配置、操作第三方 UI 或发送提示词。下面的原生实验仅供开发者显式运行。
+
+### 本机证据
+
+2026-12-27 在 Windows x64 上，核对了 Google 签名的 Antigravity App `2.39.0`、agy `1.6.4` 和已安装的 VS Code 扩展 `google.google-antigravity` 版本 `1.14.0`。桌面端和 VS Code 插件分别按[登录方式](https://antigravity.google/docs/install/)与[扩展入口](https://antigravity.google/docs/ide/extensions/vscode/)核对能力。没有登录专用测试账号，也没有使用现有会话。App 的事件覆盖限[合成数据](../../../tests/antigravity-event.test.mjs)。
+
+1. **身份**　[诊断解析器](antigravity-event.ts)按驱动指定的入口、单一工作区及可选数据目录核对原生 Hook。只读事件字段，绝不打开 `transcriptPath` 或 `artifactDirectoryPath` 指向的文件。根会话要求 `conversationId === rootConversationId`。子代理保留两者，直接子代理的 MCP 父 ID 还必须与根一致。缺少身份、多个工作区、错误项目、路径冲突或混合字段时返回未知。进程工作目录、标题和计数器均不能补齐身份。
+2. **真实 CLI**　[测试驱动](../../../scripts/test-agy-identity.mts)在同一测试项目先后创建 A、B，按 `--conversation` 恢复 A，由 A 启动一个 `self` 子代理，再撤销测试标记后恢复 A。用流里的 `init` 事件顶层的 `conversation_id`、结束事件以及 `step_update.subagent_info.subagents` 独立核对预期 ID。普通模式新建时观察到 `SessionStart`，每轮核对 `PreInvocation`、`PreToolUse`、`PostToolUse`。实测两个 CLI 入口均报告 `transcript_full.jsonl`，解析器也接受文档中的 `transcript.jsonl`。
+3. **独立 ACP**　在另一个临时配置中通过 `session/new` 传入单个本地测试 MCP 服务。按 A、B、A、撤销后的 A 发起 `session/prompt`。核对工具通知所属的 `sessionId`、原生 Hook 与实际 MCP 调用。B 不继承 A 的测试权限。这个入口没有连接已打开的 VS Code 插件。
+4. **交付证据**　[测试工具](../../../tests/fixtures/agy-observer.mjs)只提供无业务参数的 `observe`，看不到协作库。每轮生成新的随机标记，驱动检查实际模型请求中的工具返回，确保未授权、子代理和撤销后只返回拒绝标记。这里只撤销实验进程内的标记，不代表业务许可或真实回执已验证。
+
+### 复验命令与判断
+
+在仓库执行 `npm ci` 后，选用经核对的官方 Windows x64 CLI。下列命令相互独立，默认构建、测试和扩展运行均不启动它们。
+
+```powershell
+$agy = Join-Path $env:USERPROFILE '.gemini\bin\agy.exe'
+Get-AuthenticodeSignature -LiteralPath $agy
+node --import tsx scripts/probe-agent.mjs agy $agy
+npm run test:agy -- $agy
+```
+
+- **不提供凭据**　[ACP 探测](../../../scripts/probe-agy.mjs)在一次性 [Windows AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/appcontainer-isolation) 内运行。使用系统 .NET Framework 编译器和约 320 MiB 临时空间。临时目录包含程序副本与测试配置，退出时清理。无法隔离时停止。当前实测协议 1，`--process-per-session` 已启用，首次 `session/new` 返回 `-32000`，停止于认证要求，未创建会话。
+- **本地模型替身**　`test:agy` 限 `1.6.4`。另建两套临时用户目录，按[Google 自定义 Gemini 接口](https://antigravity.google/docs/gemini-api/)启用 `modelProvider=gemini`，使用占位密钥和回环 HTTP 服务。仅在临时配置注册 [Hook](https://antigravity.google/docs/hooks/) 和[测试 MCP](https://antigravity.google/docs/mcp/)，只允许实验工具。普通入口使用 `--no-server`，ACP 单独启动。两项输出应为 `mcpMatches=5`、`mcpMatches=4`，均有 `markerRevoked=true` 和 `extensorDelivery=disabled`。这个测试需要本机回环与子进程，不使用前一项的 AppContainer。
+- **不能推导的结论**　实测 MCP `_meta` 中有 `antigravity.google/conversation_id`、`antigravity.google/root_conversation_id`，直接子代理另有 `antigravity.google/parent_conversation_id`。未观察到可与 Hook `toolCall.id` 逐次配对的 ID。`progressToken`、调用顺序和模型参数不构成身份凭证。普通 CLI 还拒绝了 `--mcp-config` 与 `--settings` 内的 `mcpServers`。扩展不改用户配置来绕开这些限制。
+- **生产回归**　[存储](../../../tests/antigravity-access.test.mjs)按工具与档案交叉校验，历史 `agy → Antigravity` 记录不会产生新权限。解绑、手工历史与手动恢复保留。[Host](../../../tests/collaboration-host.test.mjs)覆盖同名档案、模拟发起绑定和压缩、越权审批、手工复制与逐条核实。[侧栏](../../../tests/webview.test.mjs)覆盖未入组、暂停、旧许可和草稿。[实机](../../../tests/vscode/sidebar.cjs)核对两个独立档案、按钮和窄侧栏。
 
 ## 复现实验
 
@@ -240,14 +271,14 @@ node --import tsx scripts/probe-agent.mjs agy "$env:USERPROFILE\.gemini\bin\agy.
 [开发探测脚本](../../../scripts/probe-agent.mjs)使用临时工作区、独立数据根、最小子进程环境和标准输入输出。它不继承用户的 API 密钥变量，不安装 Hook，不写入用户配置。测试结束关闭子进程并清理本次临时目录。脚本不执行模型轮次，输出中没有线程 ID、聊天、令牌和原始协议帧。请勿把实际会话、账号凭据或生产 MCP 服务传给脚本。
 
 1. **Codex**。初始化独立 App Server，同根创建两个临时根线程，检查当前加载列表只有这两个 ID。仅给实验线程传入[本地测试工具](../../../tests/fixtures/mcp-thread-probe.mjs)。依次调用 A、B、A，三次业务参数均为 `{}`。工具只回显收到的线程字段，驱动核对三次观测。当前得到 `threads=2`、`calls=3`、`correlation=supported`。环境变量、进程号、窗口名、工作目录没有参与会话区分。
-2. **agy**。禁用遥测和默认自定义项，使用隔离数据目录启动 `agy acp`。握手后请求空工具列表的新会话。遇到认证要求立即停止，不触发登录。当前输出 `sessions=authentication-required`。进程正常结束只表示探测完成。即使后续能建立两个 ACP 会话，仍需核对实际工具调用的来源。
+2. **agy**。无凭据基线与本机回环实验分别执行，详见[复验命令与判断](#复验命令与判断)。不能用某个入口的成功结果替代其他入口的证据。
 3. **合成反例**。[回归测试](../../../tests/agent-probe.test.mjs)覆盖同一工作区的不同会话、错误工作区、父子代理、计数器重置、Claude 字段冲突、伪造业务参数及 B 的结果迟到至 A。缺少字段时不回退到用量日志、最近会话或用户标题。现有手工路径由原策略控制。
 
 ## 实机补验清单
 
 只用经许可的隔离测试会话与无敏感内容的固定标记。以下各项尚未通过，不能用安装版本或模拟回包替代。
 
-1. **Antigravity 双会话**。分别在 App 和 VS Code 侧栏开两个同名根会话。将会话 A、B 指向同一临时根，重复 A → B → A，再由 A 发起一个子任务。核对根 ID、当前 ID、工具入口与已选根。多根、空根、缺失根 ID 或仅有工作目录时停用。官方字段为小写开头的 `workspacePaths`，不要将进程工作目录当作项目归属。
+1. **Antigravity 双会话**。分别在 App 和 VS Code 侧栏开两个同名根会话。将会话 A、B 指向同一临时根，重复 A → B → A，再由 A 发起一个子任务。核对根 ID、当前 ID、工具入口与已选根。多根、空根、缺失根 ID 或仅有工作目录时停用。官方字段为小写开头的 `workspacePaths`，不要将进程工作目录当作项目归属。 独立 agy 进程的回环实验已覆盖 CLI，仍需验证桌面和真实编辑器各自的用户授权、逐项回执、撤销、换绑与重连。
 2. **压缩边界**。在同一会话内执行多步调用、下一轮和一次显式压缩。记录每轮首尾的 `invocationNum` 与 `initialNumSteps`，检查压缩前后、重开后的完整记录边界和重复观察次数。不得从调用序号归零或 Token 降低推断压缩完成。未证实的 `CHECKPOINT` 不推进代次。
 3. **历史留存**。Google 已弃用 `ephemeralMessage`，文档说明注入的 `systemMessage` 和 `userMessage` 会留在后续对话历史。不要用字段名推断不落盘。按独立版本测试无敏感标记能否在下一轮、重开、导出与隔离日志中找到。只记录是否命中，不保存正文。未验证时禁止向此入口发送私有笔记。
 4. **Claude 交互式终端**。在隔离项目中手选根会话，核对确认框、Git Bash 与交互式工具授权。分别测试允许、取消、授权等待超过 90 秒和禁用 Hook。交互授权或在线模型未验证前，不扩大[已验证范围](#claude-code-按需拉取)。
