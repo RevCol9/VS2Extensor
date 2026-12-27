@@ -35,6 +35,47 @@ for (const surface of /** @type {const} */ (['antigravity-app', 'agy'])) {
       assert.equal(probeSessionSeparation(target, [google(a), google(b, change), google(a)]), 'unknown');
     }
   });
+
+  test('M08-07 ' + surface + ' replays one kind of native event for roots and sibling agents', () => {
+    const sessionId = 'ed52d06c-c574-41c1-aafd-99db8b567832';
+    for (const hookEventName of ['SessionStart', 'PreToolUse', 'PostToolUse']) {
+      /** @param {string} id */
+      function sample(id) {
+        const tool = hookEventName !== 'SessionStart';
+        return { sessionId: id, event: {
+          hookEventName, rootConversationId: id, conversationId: id, workspacePaths: [root],
+          ...(tool && { toolCall: { name: 'read_file', id: 'call_' + id }, stepIdx: 0 })
+        } };
+      }
+      /** @param {string} agentId */
+      const child = agentId => ({ sessionId, agentId, event: { ...sample(agentId).event, rootConversationId: sessionId } });
+      assert.equal(probeSessionSeparation(target, [sample(a), sample(b), sample(a)]), 'supported');
+      assert.equal(probeSessionSeparation(target, [child(a), child(b), child(a)]), 'supported');
+      assert.equal(probeSessionSeparation(target, [sample(a), google(b), sample(a)]), 'unknown');
+      const mismatch = { ...sample(b), event: sample(a).event };
+      assert.equal(probeSessionSeparation(target, [sample(a), mismatch, sample(a)]), 'unsupported');
+      assert.equal(probeSessionSeparation(target, [sample(a), mismatch, { ...sample(a), event: null }]), 'unknown');
+    }
+  });
+
+  test('M08-07 ' + surface + ' rejects conflicting or missing subject evidence', () => {
+    for (const middle of [
+      { ...google(b), agentId: b }, { ...google(b), transcript: { sessionId: a } },
+      google(b, { sessionId: a }), google(b, { agent_id: a }), google(b, { workspacePaths: [root, root] })
+    ]) {
+      assert.equal(probeSessionSeparation(target, [google(a), middle, google(a)]), 'unknown');
+    }
+  });
+
+  test('M08-07 ' + surface + ' rejects reuse of a conversation as a root or under a different root', () => {
+    const id = '84d028de-8bd6-497f-8eca-757fdddbc1b2';
+    const childA = { ...google(a, { conversationId: id }), agentId: id };
+    const childB = { ...google(b, { conversationId: id }), agentId: id };
+    assert.equal(probeSessionSeparation(target, [childA, google(id), childA]), 'unknown');
+    assert.equal(probeSessionSeparation(target, [childA, childB, childA]), 'unknown');
+    assert.equal(probeSessionSeparation(target, [childA, { sessionId: b, event: childB.event }, childA]), 'unknown');
+    assert.equal(probeSessionSeparation(target, [childA, { ...childB, event: google(b).event }, childA]), 'unknown');
+  });
 }
 
 test('M06-01 Claude separates sidechains of one session and refuses incomplete or conflicting evidence', () => {
