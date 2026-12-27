@@ -231,6 +231,22 @@ async function handoffPair(t, workerClient) {
   return { host, run, preview, previewFor, create, groupId, membershipId, targetSessionId, sourceMemberId, sourceSessionId };
 }
 
+test('R04 an independent target requires its own role even when source duties are excluded', async t => {
+  const { host, run, sourceSessionId } = await handoffPair(t);
+  await run('saveProfile', { sessionId: sourceSessionId, role: 'SOURCE_ONLY' });
+  const options = { sourceSessionId, targetMode: 'new', targetName: 'C', targetAgent: 'Claude Code', includeRole: false };
+  for (const targetRole of ['', '   ', undefined]) {
+    const res = await host.send('collab.handoffPreview', { ...options, targetRole });
+    assert.ok(res && !res.ok && res.error.code === 'INVALID_INPUT');
+  }
+  const pv = await run('handoffPreview', { ...options, targetRole: 'Reviewer' });
+  assert.equal(pv.targetRole, 'Reviewer');
+  assert.doesNotMatch(pv.text, /SOURCE_ONLY/);
+  const { targetSessionId } = await run('executeHandoff', { previewId: pv.previewId });
+  assert.equal(host.clipboard, pv.text);
+  assert.equal((await run('getSession', { sessionId: targetSessionId })).detail.session.role, 'Reviewer');
+});
+
 test('handoff includes the selected source role independently of private rules and preserves the target role', async t => {
   const { host, run, preview, sourceSessionId, targetSessionId } = await handoffPair(t);
   await run('saveProfile', { sessionId: targetSessionId, role: '目标测试', rules: 'TARGET_PRIVATE' });
@@ -372,7 +388,7 @@ test('F02 stale or disabled review cannot include paused, unsubscribed, independ
   }
   await run('confirmReceipt', { groupId, membershipId, seqs: [1] });
   assert.equal((await host.send('collab.reviewHandoff', selection, first.stateRevision))?.ok, false);
-  const excluded = [await preview({ includeAgreements: false }), await preview({ targetMode: 'new', targetSessionId: undefined })];
+  const excluded = [await preview({ includeAgreements: false }), await preview({ targetMode: 'new', targetRole: 'Reviewer', targetSessionId: undefined })];
   const other = await create('other');
   excluded.push(await preview({ targetSessionId: other }));
   const otherGroup = await run('createGroup', { name: 'Other' });

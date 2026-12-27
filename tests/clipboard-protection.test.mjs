@@ -406,7 +406,7 @@ test('06 both clipboard paths keep preview===clipboard, enforce isolation, and s
     sourceSessionId: sesB,
     targetMode: 'new',
     targetAgent: 'Codex',
-    targetName: 'B-New'
+    targetName: 'B-New', targetRole: 'Reviewer'
   });
   assert.ok(handoffDefault.ok && handoffDefault.data && 'previewId' in handoffDefault.data && 'text' in handoffDefault.data);
   assert.equal(handoffDefault.data.text.includes('B_NOTE_UNCHECKED_BY_DEFAULT'), false);
@@ -418,7 +418,7 @@ test('06 both clipboard paths keep preview===clipboard, enforce isolation, and s
     sourceSessionId: sesB,
     targetMode: 'new',
     targetAgent: 'Codex',
-    targetName: 'B-WithNote',
+    targetName: 'B-WithNote', targetRole: 'Reviewer',
     includeWorkNote: true
   });
   assert.ok(handoffWithNote.ok && handoffWithNote.data && 'previewId' in handoffWithNote.data && 'text' in handoffWithNote.data);

@@ -1,6 +1,7 @@
 import { buildContextPlan, type ContextPlanInput } from '../context';
 import type { AccessPermissions } from '../domain/types';
 import type { RestoreBundle, RestoreScope } from '../storage/types';
+import { limits, normalizeLabel } from '../storage/validation';
 import { failureResponse, firstRef, isWorkerTransportFailure, mapFailure, sanitizeStorageError, successResponse } from './errors';
 import type { PreviewContext } from './previews';
 import { resourceId } from './requests';
@@ -441,7 +442,12 @@ export class RestorePreviewStore {
         { scopePage: sourceRes.data.scopePage });
     }
     const targetName = target?.name ?? (p.targetName?.trim() || detail.session.name + ' (接续)');
-    const targetRole = target?.role ?? (p.targetRole?.trim() || detail.session.role);
+    const targetRole = target?.role ?? normalizeLabel(p.targetRole ?? '', limits.role);
+    if (!targetRole) {
+      return failureResponse(request.requestId, request.viewId, sourceRes.stateRevision, {
+        code: 'INVALID_INPUT', message: '请填写新目标会话的职责。'
+      });
+    }
     const targetAgent = target?.agent ?? p.targetAgent;
     const options = {
       targetName, targetRole, targetAgent, confirmedSeqs,

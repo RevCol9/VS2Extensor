@@ -135,7 +135,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         targetSessionId: '',
         targetAgent: AGENTS.find(a => a !== session.agent) || AGENTS[0],
         targetName: session.name + ' (接续)',
-        targetRole: session.role,
+        targetRole: '',
         includeRole: true,
         includeBlockers: true,
         includeAgreements: true,
@@ -505,11 +505,12 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         nameField.append(nameInput);
 
         const roleField = element('label', 'field');
-        roleField.append(element('span', 'field-label', '新目标职责'));
+        roleField.append(element('span', 'field-label', '新目标职责（必填）'));
         const roleInput = element('input', 'text-input');
         roleInput.id = 'input-handoff-role';
         roleInput.maxLength = 28;
         roleInput.value = page.targetRole || '';
+        roleInput.placeholder = '例如，核对接口和测试结果';
         roleInput.addEventListener('input', () => { page.targetRole = roleInput.value; invalidateHandoff(); });
         roleField.append(roleInput);
 
