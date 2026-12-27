@@ -7,22 +7,23 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { isMainThread, parentPort, threadId } from 'node:worker_threads';
+import { getEnvironmentData, isMainThread, setEnvironmentData, threadId } from 'node:worker_threads';
 import { tsImport } from 'tsx/esm/api';
 
 // Exercise the real source worker. Pause after SQLite opens the copied WAL,
 // so cancellation cannot race a fast query or rely on a large fixture.
 if (!isMainThread) {
-  parentPort?.once('message', ({ options }) => {
-    const pause = join(options.dataDirectory, 'pause');
-    if (!existsSync(pause)) return;
+  // Listening here can consume the only scan request while tsImport is pending.
+  const dataDirectory = getEnvironmentData(import.meta.url);
+  const pause = join(dataDirectory, 'pause');
+  if (existsSync(pause)) {
     DatabaseSync.prototype.exec = function () {
       // Windows cannot rename a directory containing an open SQLite handle.
-      if (existsSync(join(options.dataDirectory, 'close-before-pause'))) this.close();
+      if (existsSync(join(dataDirectory, 'close-before-pause'))) this.close();
       writeFileSync(join(pause, String(threadId)), '');
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
     };
-  });
+  }
   await tsImport('../src/worker/scan-worker.ts', import.meta.url);
 } else {
   const { ScanWorkerClient } = await import('../src/worker/client');
@@ -35,16 +36,20 @@ if (!isMainThread) {
     const pause = join(dataDirectory, 'pause');
     const cache = join(dir, 'plugin_data', 'extensor');
     const conversations = join(dir, 'conversations');
-    await Promise.all([pause, conversations, cache].map(path => mkdir(path, { recursive: true })));
+    const directories = [pause, conversations, cache];
+    if (cli) directories.push(join(dataDirectory, 'conversations'));
+    await Promise.all(directories.map(path => mkdir(path, { recursive: true })));
     const db = new DatabaseSync(join(conversations, 'sample.db'));
     const worker = fileURLToPath(import.meta.url);
     const client = new ScanWorkerClient(worker);
     const other = new ScanWorkerClient(worker);
     const previous = process.env.ANTIGRAVITY_CLI_DATA_DIR;
+    setEnvironmentData(import.meta.url, dataDirectory);
     process.env.ANTIGRAVITY_CLI_DATA_DIR = cli ? dir : '';
     t.after(async () => {
       client.dispose();
       other.dispose();
+      setEnvironmentData(import.meta.url, undefined);
       if (previous === undefined) delete process.env.ANTIGRAVITY_CLI_DATA_DIR;
       else process.env.ANTIGRAVITY_CLI_DATA_DIR = previous;
       db.close();
@@ -62,7 +67,10 @@ if (!isMainThread) {
     const stages = async () => (await readdir(cache)).filter(name => name.startsWith('sqlite-'));
     async function copied(count = 1) {
       const end = Date.now() + 8000;
-      while ((await readdir(pause)).length < count && Date.now() < end) await delay(15);
+      while ((await readdir(pause)).length < count) {
+        assert.ok(Date.now() < end, `Timed out waiting for SQLite pause markers (expected ${count})`);
+        await delay(15);
+      }
       const names = await stages();
       assert.equal(names.length, count);
       for (const name of names) {
@@ -108,7 +116,9 @@ if (!isMainThread) {
     const cancelled = await old;
     assert.ok(!cancelled.ok && cancelled.code === 'WORKER_CANCELLED');
     assert.deepEqual(await stages(), []);
-    await replacement;
+    const appOnly = await replacement;
+    if (!appOnly.ok) assert.fail(appOnly.message);
+    assert.equal(appOnly.data.totalTokens, 0);
     process.env.ANTIGRAVITY_CLI_DATA_DIR = join(options.dataDirectory, '..', 'antigravity-cli');
     const normal = await client.scan(options);
     assert.ok(normal.ok && normal.data.totalTokens === 5);
