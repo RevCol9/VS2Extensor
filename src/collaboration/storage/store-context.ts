@@ -439,6 +439,8 @@ export function getRestoreBundle(
     const known = `(r.author_member = :member OR EXISTS (
       SELECT 1 FROM receipts rc WHERE rc.group_id = r.group_id AND rc.member_id = :member AND rc.seq = r.seq
     ))`;
+    // Cleared content is no longer selectable and must not consume pagination slots.
+    const selectable = `${known} AND (r.status <> 'withdrawn' OR r.body <> '')`;
     const bindings = { ':groupId': groupId, ':member': membershipId };
     const pageSize = 30;
     let seqs: number[];
@@ -448,13 +450,13 @@ export function getRestoreBundle(
       const selected = ctx.database.prepare(`
         WITH RECURSIVE needed(seq) AS (
           SELECT r.seq FROM revisions r WHERE r.group_id = :groupId
-            AND r.seq IN (SELECT value FROM json_each(:requested)) AND ${known}
+            AND r.seq IN (SELECT value FROM json_each(:requested)) AND ${selectable}
           UNION
           SELECT r.seq FROM needed n
           JOIN revision_dependencies d ON d.group_id = :groupId AND d.seq = n.seq
           JOIN revisions parent ON parent.group_id = d.group_id AND parent.seq = d.seq AND parent.status = 'active'
           JOIN revisions r ON r.group_id = d.group_id AND r.seq = d.required_seq
-          WHERE ${known}
+          WHERE ${selectable}
           LIMIT ${MAX_PAGE_SIZE + 1}
         )
         SELECT seq FROM needed
@@ -467,7 +469,7 @@ export function getRestoreBundle(
     } else {
       const keys = ctx.database.prepare(`
         SELECT r.seq, r.topic, r.status, r.critical FROM revisions r
-        WHERE r.group_id = :groupId AND ${known} ${beforeSeq === undefined ? '' : 'AND r.seq < :before'}
+        WHERE r.group_id = :groupId AND ${selectable} ${beforeSeq === undefined ? '' : 'AND r.seq < :before'}
         ORDER BY r.seq DESC LIMIT ${beforeSeq === undefined ? MAX_PAGE_SIZE + 1 : pageSize + 1}
       `).all({ ...bindings, ...(beforeSeq === undefined ? {} : { ':before': beforeSeq }) });
       if (keys.length > MAX_PAGE_SIZE || beforeSeq !== undefined) {
@@ -481,6 +483,16 @@ export function getRestoreBundle(
         return bundle;
       }
       seqs = keys.map(row => integer(row.seq));
+      // Preserve a single invalidation reminder for an unscoped personal restore.
+      // Downstream revisions keep their own dependencies and are blocked individually.
+      if (!targetSessionId) {
+        const cleared = ctx.database.prepare(`
+          SELECT r.seq FROM revisions r WHERE r.group_id = :groupId
+            AND r.status = 'withdrawn' AND r.body = '' AND ${known}
+          ORDER BY r.seq DESC LIMIT 1
+        `).get(bindings);
+        if (cleared) seqs.push(integer(cleared.seq));
+      }
     }
     if (!seqs.length) return bundle;
     const selected = JSON.stringify(seqs);
@@ -494,7 +506,7 @@ export function getRestoreBundle(
     const topicSet = new Set(membership.topics);
     const rows = ctx.database.prepare(`
       SELECT
-        r.seq, r.subject, r.base_seq, r.author_member, r.topic, ${prerequisiteColumn},
+        r.seq, CASE WHEN r.body <> '' THEN r.subject END AS subject, r.base_seq, r.author_member, r.topic, ${prerequisiteColumn},
         CASE WHEN r.status = 'active' THEN r.title END AS title,
         CASE WHEN r.status = 'active' THEN r.body END AS body, r.critical, r.status,
         rc.received_ms,

@@ -231,6 +231,30 @@ async function handoffPair(t, workerClient) {
   return { host, run, preview, previewFor, create, groupId, membershipId, targetSessionId, sourceMemberId, sourceSessionId };
 }
 
+test('R04 cleared versions share one reminder and do not crowd out a live agreement', async t => {
+  const { run, sourceSessionId, sourceMemberId, groupId } = await handoffPair(t);
+  for (let i = 1; i <= 2; i++) await run('deleteContent', { groupId, seq: i });
+  for (let seq = 4; seq <= 15; seq++) {
+    await run('publish', { groupId, sourceMemberId, subject: 'gone.' + seq, topic: 'api',
+      risk: 'normal', title: 'ERASED', body: 'obsolete' });
+    await run('deleteContent', { groupId, seq });
+  }
+  const pv = await run('restorePreview', { sessionId: sourceSessionId, budgetTokens: 500 });
+  assert.equal(pv.status, 'ready');
+  assert.deepEqual(pv.includedSeqs, [3]);
+  assert.equal(pv.warnings.length, 1);
+  assert.match(pv.text, /已清除/);
+  assert.doesNotMatch(JSON.stringify(pv), /deleted:|ERASED|obsolete/);
+  const page = await run('restorePreview', { sessionId: sourceSessionId, beforeSeq: 16 }, pv.stateRevision);
+  assert.deepEqual(page.scopePage.items.map((/** @type {{seq: number}} */ item) => item.seq), [3]);
+  await run('publish', { groupId, sourceMemberId, subject: 'dependent', requiresSeqs: [3],
+    topic: 'api', risk: 'normal', title: 'blocked', body: 'unusable' });
+  await run('deleteContent', { groupId, seq: 3 });
+  const after = await run('restorePreview', { sessionId: sourceSessionId });
+  assert.deepEqual(after.blockedSeqs, [16]);
+  assert.doesNotMatch(after.text, /unusable|deleted:/);
+});
+
 test('R04 an independent target requires its own role even when source duties are excluded', async t => {
   const { host, run, sourceSessionId } = await handoffPair(t);
   await run('saveProfile', { sessionId: sourceSessionId, role: 'SOURCE_ONLY' });

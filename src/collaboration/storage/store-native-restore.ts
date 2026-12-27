@@ -40,7 +40,7 @@ function knownItems(ctx: StoreContext, input: Prepare, group: string, member: st
   const items: ContextRevisionCandidate[] = [];
   if (!input.seqs.length) return items;
   const rows = ctx.database.prepare(`
-    SELECT r.seq, r.subject, r.topic, r.status, r.critical, ${prerequisiteColumn},
+    SELECT r.seq, CASE WHEN r.body <> '' THEN r.subject END AS subject, r.topic, r.status, r.critical, ${prerequisiteColumn},
       CASE WHEN r.status = 'active' THEN r.title END AS title,
       CASE WHEN r.status = 'active' THEN r.body END AS body,
       r.author_member = ? AS own,

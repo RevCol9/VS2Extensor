@@ -85,10 +85,16 @@ export function classifyContextCandidates(input: ContextPlanInput): ContextSelec
 
   const knownInactive = new Map<string, ContextRevisionCandidate>();
   const heads = new Map<string, ContextRevisionCandidate>();
+  let cleared = false;
   for (const rev of input.revisions) {
     const isKnown = rev.wasReceived || rev.isAuthor;
     if (rev.wasReceived) knownReceivedSeqs.push(rev.seq);
     if (rev.isAuthor) knownAuthoredSeqs.push(rev.seq);
+    // Cleared revisions have no public subject. Never reproduce internal deletion markers.
+    if (rev.status === 'withdrawn' && !rev.subject) {
+      if (isKnown) cleared = true;
+      continue;
+    }
     if (rev.status === 'active' || rev.status === 'review') {
       heads.set(rev.subject, rev);
     } else if (isKnown && rev.seq > (knownInactive.get(rev.subject)?.seq ?? 0)) {
@@ -185,6 +191,9 @@ export function classifyContextCandidates(input: ContextPlanInput): ContextSelec
     }
   }
 
+  if (cleared) warnings.push({
+    kind: 'subject_withdrawn', message: '部分已知约定已清除，请勿继续依赖其原有内容。'
+  });
   for (const [subject, old] of knownInactive) {
     const head = heads.get(subject);
     if (!head && !old.hasCurrentRevision) {
