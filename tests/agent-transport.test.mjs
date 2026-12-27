@@ -3,12 +3,12 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { frameReader, matchesCodexThread, openPullChannel, toolList } from '../src/collaboration/adapters/context-mcp';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile, readFile, link, realpath } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { mkdtemp, mkdir, rm, writeFile, readFile, link, realpath, stat, symlink, utimes } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { exchange, pairCodexFile } from '../src/collaboration/adapters/local-pipe';
-import { currentUser } from '../src/collaboration/adapters/codex-file';
+import { discoverCodexSessions, exchange, pairCodexFile } from '../src/collaboration/adapters/local-pipe';
+import { currentUser, threadId } from '../src/collaboration/adapters/codex-file';
 
 const worker = resolve('dist/pairing-worker.cjs');
 test('M06-07 CLI metadata must identify one root across all envelopes', () => {
@@ -199,4 +199,135 @@ test('M06-03 one-use pipe rejects replay, oversized frames, timeout, disconnect 
   const pending = exchange(fake, challenge, controller.signal);
   controller.abort();
   assert.equal(await pending, false);
+});
+
+/** @param {object} payload */
+function header(payload) {
+  return JSON.stringify({ type: 'session_meta', payload }) + '\n';
+}
+
+test('M08-01 discovery returns recent root headers only and pairing independently reopens the selection', async t => {
+  const { file, root, home, payload } = await fixture(t);
+  const signal = new AbortController().signal;
+  const id = randomUUID();
+  const other = join(home, 'sessions', '2025', '01', '01', 'rollout-2025-01-01T10-00-00-' + id + '.jsonl');
+  const contents = header({ ...payload, session_id: payload.id, title: 'private' }) + 'not-json\n';
+  await mkdir(dirname(other), { recursive: true });
+  await writeFile(file, contents);
+  await writeFile(other, header({ id, source: 'cli', cwd: root, private: 'secret' }));
+  await utimes(file, 1000, 1000);
+  const result = await discoverCodexSessions(worker, root, home, signal);
+  assert.deepEqual(result, { candidates: [
+    { file: other, modifiedMs: (await stat(other)).mtimeMs, source: 'cli' },
+    { file, modifiedMs: (await stat(file)).mtimeMs, source: 'vscode' }
+  ], incomplete: false });
+  assert.equal(threadId(result.candidates[0].file), id);
+  assert.equal(await readFile(file, 'utf8'), contents);
+  await writeFile(other, header({ id, cwd: home, source: 'cli' }));
+  assert.equal(await pairCodexFile(worker, root, home, result.candidates[0].file, signal), undefined);
+});
+
+test('M08-01 rejects ambiguous IDs across projects, non-root metadata and unsafe or misplaced files', async t => {
+  const { file, root, home, payload, base } = await fixture(t);
+  const signal = new AbortController().signal;
+  const dir = dirname(file);
+  const other = join(base, 'other', basename(root));
+  await mkdir(other, { recursive: true });
+  await writeFile(file, header(payload));
+  await writeFile(file.replace('T00', 'T01'), header({ ...payload, cwd: other }));
+  const duplicate = randomUUID();
+  for (const hour of ['T02', 'T03', 'T04']) {
+    await writeFile(file.replace('T00', hour).replace(payload.id, duplicate), header({ ...payload, id: duplicate }));
+  }
+  for (const extra of [{ cwd: other }, { cwd: root + ' ' }, { cwd: join(root, 'sub') }, { agentId: 'child' },
+    { parent_thread_id: 'parent' }, { source: { subagent: {} } }, { source: 'unknown' },
+    { session_id: randomUUID() }, { id: randomUUID() }, { padding: 'x'.repeat(131072) }]) {
+    const id = randomUUID();
+    await writeFile(file.replace(payload.id, id), header({ ...payload, id, ...extra }));
+  }
+  for (const prefix of ['invalid\n', '{}\n', '']) {
+    const id = randomUUID();
+    const line = header({ ...payload, id });
+    await writeFile(file.replace(payload.id, id), prefix ? prefix + line : line.trimEnd());
+  }
+  const hard = randomUUID();
+  const linked = file.replace(payload.id, hard);
+  await writeFile(linked, header({ ...payload, id: hard }));
+  await link(linked, join(base, 'alias'));
+  const misplaced = randomUUID();
+  const name = basename(file).replace(payload.id, misplaced).replace('12-20', '12-21');
+  await writeFile(join(dir, name), header({ ...payload, id: misplaced }));
+  await writeFile(join(other, name), header({ ...payload, id: misplaced }));
+  await symlink(other, join(dir, '..', '21'), 'junction');
+  assert.deepEqual(await discoverCodexSessions(worker, root, home, signal), { candidates: [], incomplete: false });
+});
+
+test('M08-01 distinguishes an empty search from an unavailable or redirected session directory', async t => {
+  const { base, root, home } = await fixture(t);
+  const signal = new AbortController().signal;
+  assert.deepEqual(await discoverCodexSessions(worker, root, home, signal), { candidates: [], incomplete: false });
+  const redirected = join(base, 'redirected');
+  await mkdir(redirected);
+  await symlink(join(home, 'sessions'), join(redirected, 'sessions'), 'junction');
+  for (const [project, directory] of [[root, redirected], [base, home], [root, 'relative'], [root, join(base, 'absent')]]) {
+    assert.equal(await discoverCodexSessions(worker, project, directory, signal), undefined);
+  }
+});
+
+test('M08-01 visits the newest date directories first within a fixed budget', async t => {
+  const { root, home, file, payload } = await fixture(t);
+  const signal = new AbortController().signal;
+  await writeFile(file, header(payload));
+  await Promise.all(Array.from({ length: 126 }, (_, i) => mkdir(join(home, 'sessions', String(1900 + i)))));
+  const old = join(home, 'sessions', '1900', '12', '20', basename(file).replace('2026', '1900'));
+  await mkdir(dirname(old), { recursive: true });
+  await writeFile(old, header(payload));
+  assert.deepEqual(await discoverCodexSessions(worker, root, home, signal), {
+    candidates: [{ file, modifiedMs: (await stat(file)).mtimeMs, source: 'vscode' }], incomplete: true
+  });
+});
+
+test('M08-01 limits recent results and metadata reads independently', async t => {
+  const { root, home, file, payload } = await fixture(t);
+  const signal = new AbortController().signal;
+  /** @param {string} cwd @param {number} count @param {number} start */
+  async function add(cwd, count, start) {
+    const files = [];
+    for (let index = 0; index < count; index++) {
+      const id = randomUUID();
+      const path = file.replace(payload.id, id);
+      await writeFile(path, header({ ...payload, id, cwd }));
+      await utimes(path, start, start + index);
+      files.push(path);
+    }
+    return files;
+  }
+  const files = await add(root, 21, 1000);
+  const result = await discoverCodexSessions(worker, root, home, signal);
+  assert.equal(result?.incomplete, true);
+  assert.deepEqual(result.candidates.map(item => item.file), files.slice(1).reverse());
+  await add(home, 256, 2000);
+  assert.deepEqual(await discoverCodexSessions(worker, root, home, signal), { candidates: [], incomplete: true });
+});
+
+test('M08-01 discovery pipe rejects abort, replay, unsafe names, duplicate replies and oversized frames', async t => {
+  const { base, file, root, home, challenge } = await fixture(t);
+  const fake = join(base, 'stub.cjs');
+  const signal = new AbortController().signal;
+  await writeFile(fake, 'setInterval(() => {}, 1000)');
+  const controller = new AbortController();
+  const pending = discoverCodexSessions(fake, root, home, controller.signal);
+  controller.abort();
+  assert.equal(await pending, undefined);
+  assert.equal(await discoverCodexSessions(fake, root, home, controller.signal), undefined);
+  assert.equal(await discoverCodexSessions(fake, root, 'x'.repeat(16384), signal), undefined);
+  const item = { name: basename(file), modifiedMs: 1, source: 'cli' };
+  for (const reply of [{ nonce: challenge.nonce }, { candidates: [{ ...item, name: file }] },
+    { candidates: [item, item] }, { candidates: [{ ...item, source: 'unknown' }] }, { candidates: [{ ...item, root }] },
+    { candidates: [{ ...item, modifiedMs: null }] }, { padding: 'x'.repeat(4096) }]) {
+    await writeFile(fake, 'let data = ""; process.stdin.on("data", chunk => data += chunk).on("end", () => ' +
+      'process.stdout.write(JSON.stringify({nonce: JSON.parse(data).nonce, candidates: [], incomplete: false, ...' +
+      JSON.stringify(reply) + '})))');
+    assert.equal(await discoverCodexSessions(fake, root, home, signal), undefined);
+  }
 });

@@ -1,4 +1,5 @@
-import { open, realpath, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { userInfo } from 'node:os';
 
@@ -8,6 +9,11 @@ export function threadId(file: string) {
   return rollout.exec(basename(file))?.[4];
 }
 
+export function rolloutPath(home: string, name: string) {
+  const match = rollout.exec(name);
+  if (match) return join(home, 'sessions', match[1], match[2], match[3], name);
+}
+
 export interface FileChallenge {
   nonce: string;
   root: string;
@@ -15,6 +21,9 @@ export interface FileChallenge {
   file: string;
   user: string;
 }
+
+export type DiscoveryChallenge = Omit<FileChallenge, 'file'> & { action: 'discover' };
+export const candidateLimit = 20;
 
 export function currentUser(): string {
   const { uid, username, homedir } = userInfo();
@@ -28,46 +37,76 @@ export function canonical(path: string): string {
 }
 
 function local(path: string): boolean {
-  return isAbsolute(path) && !/^[\\/]{2}/.test(path);
+  return typeof path === 'string' && isAbsolute(path) && !/^[\\/]{2}/.test(path) &&
+    (process.platform !== 'win32' || /^[a-z]:/i.test(path));
 }
 
-// Only the packaged child opens the selected file. No directory traversal or history scan.
-export async function verifyRollout({ root, home, file, user }: FileChallenge): Promise<boolean> {
-  const match = rollout.exec(basename(file));
-  if (!match || ![root, home, file].every(local) || user !== currentUser()) return false;
-  const [project, directory] = (await Promise.all([realpath(root), realpath(home)])).map(canonical);
-  if (!local(project) || !local(directory) || directory !== canonical(home)) return false;
-  const expected = join(directory, 'sessions', match[1], match[2], match[3], match[0]);
-  const outside = relative(project, directory);
-  if (!outside.startsWith('..' + sep) && outside !== '..' && !isAbsolute(outside)) return false;
-  if (canonical(file) !== expected || canonical(await realpath(file)) !== expected) return false;
-  const before = await stat(file);
-  if (!before.isFile() || before.nlink !== 1 || (process.getuid && before.uid !== process.getuid())) return false;
+interface RolloutScope {
+  project: string;
+  directory: string;
+}
 
-  const handle = await open(file, 'r');
+export async function rolloutScope({ root, home, user }: FileChallenge | DiscoveryChallenge): Promise<RolloutScope | undefined> {
+  if (!local(root) || !local(home) || user !== currentUser()) return;
+  const [project, directory] = (await Promise.all([realpath(root), realpath(home)])).map(canonical);
+  if (!local(project) || !local(directory) || directory !== canonical(home)) return;
+  const outside = relative(project, directory);
+  if (!outside.startsWith('..' + sep) && outside !== '..' && !isAbsolute(outside)) return;
+  if (!(await stat(project)).isDirectory() || !(await stat(directory)).isDirectory()) return;
+  return { project, directory };
+}
+
+export interface Rollout {
+  name: string;
+  modifiedMs: number;
+  source: 'cli' | 'vscode';
+}
+
+async function firstLine(handle: FileHandle) {
+  const buffer = Buffer.alloc(128 * 1024);
+  let length = 0;
+  while (length < buffer.length) {
+    const { bytesRead } = await handle.read(buffer, length, Math.min(4096, buffer.length - length));
+    if (!bytesRead) return;
+    const end = buffer.subarray(length, length + bytesRead).indexOf(10);
+    if (end !== -1) return buffer.toString('utf8', 0, length + end);
+    length += bytesRead;
+  }
+}
+
+// Discovery and explicit pairing each open and check the file in their own child process.
+export async function readRollout({ project, directory }: RolloutScope, file: string): Promise<Rollout | undefined> {
+  if (!local(file)) return;
+  const name = basename(file);
+  const expected = rolloutPath(directory, name);
+  if (!expected || canonical(file) !== expected) return;
+  const before = await lstat(file);
+  if (!before.isFile() || before.nlink !== 1 || (process.getuid && before.uid !== process.getuid()) ||
+      canonical(await realpath(file)) !== expected) return;
+
+  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const actual = await handle.stat();
-    if (actual.dev !== before.dev || actual.ino !== before.ino || canonical(await realpath(file)) !== expected) return false;
-    const buffer = Buffer.alloc(128 * 1024);
-    let length = 0;
-    while (length < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, length, Math.min(4096, buffer.length - length));
-      if (!bytesRead) return false;
-      const end = buffer.subarray(length, length + bytesRead).indexOf(10);
-      if (end !== -1) {
-        const record = JSON.parse(buffer.toString('utf8', 0, length + end));
-        const p = record?.payload;
-        return record?.type === 'session_meta' && p?.id === match[4] &&
-          (p.source === 'vscode' || p.source === 'cli') &&
-          (p.session_id === undefined || p.session_id === p.id) &&
-          ['parent_thread_id', 'parentThreadId', 'agent_id', 'agentId', 'agent_role', 'agentRole',
-            'agent_nickname', 'agentNickname', 'subagent', 'subagent_path', 'agent_path'].every(key => p[key] == null) &&
-          typeof p.cwd === 'string' && local(p.cwd) && canonical(p.cwd) === project;
-      }
-      length += bytesRead;
+    if (actual.dev !== before.dev || actual.ino !== before.ino || actual.nlink !== 1 ||
+        canonical(await realpath(file)) !== expected) return;
+    const line = await firstLine(handle);
+    if (!line) return;
+    const record = JSON.parse(line);
+    const p = record?.payload;
+    if (record?.type === 'session_meta' && p?.id === threadId(name) &&
+        (p.source === 'vscode' || p.source === 'cli') &&
+        (p.session_id === undefined || p.session_id === p.id) &&
+        ['parent_thread_id', 'parentThreadId', 'agent_id', 'agentId', 'agent_role', 'agentRole',
+          'agent_nickname', 'agentNickname', 'subagent', 'subagent_path', 'agent_path'].every(key => p[key] == null) &&
+        local(p.cwd) && canonical(p.cwd) === project) {
+      return { name, modifiedMs: actual.mtimeMs, source: p.source };
     }
-    return false;
   } finally {
     await handle.close();
   }
+}
+
+export async function verifyRollout(challenge: FileChallenge): Promise<boolean> {
+  const scope = await rolloutScope(challenge);
+  return !!scope && !!await readRollout(scope, challenge.file);
 }

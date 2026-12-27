@@ -1,4 +1,5 @@
 import { verifyRollout } from '../collaboration/adapters/codex-file';
+import { findRollouts } from '../collaboration/adapters/codex-discovery';
 
 // One private stdin frame, delimited by EOF. Never log a path, raw record or error.
 async function run() {
@@ -8,8 +9,14 @@ async function run() {
     frame = Buffer.concat([frame, chunk]);
   }
   const challenge = JSON.parse(frame.toString('utf8'));
-  if (typeof challenge.nonce === 'string' && /^[0-9a-f-]{36}$/.test(challenge.nonce) &&
-      await verifyRollout(challenge)) process.stdout.write(challenge.nonce);
+  const { nonce, action } = challenge;
+  if (typeof nonce !== 'string' || !/^[0-9a-f-]{36}$/.test(nonce)) return;
+  if (action === 'discover' && challenge.file === undefined) {
+    const result = await findRollouts(challenge);
+    if (result) process.stdout.write(JSON.stringify({ nonce, ...result }));
+  } else if (action === undefined && await verifyRollout(challenge)) {
+    process.stdout.write(nonce);
+  }
 }
 
 void run().catch(() => { process.exitCode = 1; });
