@@ -749,12 +749,14 @@ function scopeUi() {
     renderWorkspace = () => {
       renders.count++;
       const page = state.stack.at(-1)?.page;
-      if (!page || ['manageGroup', 'sessionDetail', 'restorePreview', 'publish', 'revisionDetail', 'revisionTimeline'].includes(page.kind)) {
+      if (!page || ['manageGroup', 'sessionDetail', 'restorePreview', 'publish', 'revisionDetail',
+          'revisionTimeline', 'pending', 'syncChecklist'].includes(page.kind)) {
         events.clear();
         elements.clear();
         collabMain.replaceChildren();
         renderContextBar();
         if (page) renderSubPage(page);
+        else if (state.tab === 'sessions' && state.activeGroup?.counts) renderSessionsHome();
       }
     };
     renderCollabStats = () => {};
@@ -774,11 +776,15 @@ function scopeUi() {
     return { context, groups: [group], activeGroup: { group }, independentSessions: [] };
   }
   ui.applySnapshotData(snapshot('A'));
-  function takeRequest() {
-    assert.equal(ui.pendingRequests.size, 1);
-    const [key, request] = ui.pendingRequests.entries().next().value;
-    ui.pendingRequests.delete(key);
-    return { message: JSON.parse(request.signature), resolve: request.resolve };
+  function takeRequest(type = '') {
+    if (!type) assert.equal(ui.pendingRequests.size, 1);
+    for (const [key, request] of ui.pendingRequests) {
+      const message = JSON.parse(request.signature);
+      if (type && message.type !== type) continue;
+      ui.pendingRequests.delete(key);
+      return { message, resolve: request.resolve };
+    }
+    assert.fail('Missing request ' + type);
   }
   const receive = (/** @type {object} */ data) => listeners.get('message')({ data });
   return { ...ui, events, elements, receive, renders, snapshot, takeRequest, getSaved: () => persisted };
@@ -798,6 +804,298 @@ const receipt = { membershipId: 'member-b', name: '同名', agent: 'Codex', sess
 function visibleText(node) {
   return [node.textContent, ...node.childNodes.map(visibleText)].join(' ');
 }
+
+const pendingMember = { membershipId: 'member-b', sessionId: 'session-222222', name: '后处理', agent: 'Codex' };
+const pendingPeer = { ...pendingMember, membershipId: 'member-a', sessionId: 'session-111111' };
+const blockedNms = { ...pendingMember, seq: 2, title: 'NMS 阈值', kind: 'blocked', reason: 'unavailable', received: true };
+const approval = { ...pendingMember, seq: 3, title: '检测约定', kind: 'approval' };
+const pendingList = { counts: { approval: 1, verify: 0, blocked: 1 }, items: [approval, blockedNms] };
+
+function pendingSession(pendingCounts = pendingList.counts, membershipId = pendingMember.membershipId) {
+  const { sessionId, name, agent } = pendingMember;
+  return { ok: true, stateRevision: 7, data: {
+    detail: { session: { id: sessionId, name, agent, mode: 'confirm' },
+      membership: { groupId: 'A', membershipId, topics: ['model'] } },
+    inbox: { membershipId, pendingCounts, counts: { total: 2, received: 1, approval: 1, ready: 0, paused: 0 },
+      items: [{ seq: 3, title: approval.title, topic: 'model', state: 'approval', risk: 'normal' },
+        { seq: 2, title: blockedNms.title, topic: 'model', state: 'received', evidence: 'manual' }] }
+  } };
+}
+
+async function pendingUi(members = [pendingPeer, pendingMember]) {
+  const ui = scopeUi();
+  const counts = pendingSession().data.inbox.counts;
+  const data = ui.snapshot('A');
+  data.groups.unshift(...ui.snapshot('B').groups);
+  Object.assign(data.activeGroup, { counts, recentRevisions: [], memberCount: 2,
+    nextMemberCursor: members.length === 1 ? { name: pendingPeer.name, id: pendingPeer.membershipId } : undefined,
+    members: members.map(member => ({ ...member, counts, groupId: 'A' })) });
+  const refresh = ui.refreshCollaboration();
+  ui.takeRequest().resolve({ ok: true, stateRevision: 7, data });
+  await refresh;
+  const click = (/** @type {string} */ id) => {
+    assert.ok(ui.events.has(id) && !ui.elements.get(id)?.disabled, id);
+    return ui.events.get(id)();
+  };
+  function request(/** @type {string} */ type, /** @type {object} */ payload, revision = 7) {
+    const { message, resolve } = ui.takeRequest();
+    assert.equal(message.type, 'collab.' + type);
+    assert.deepEqual(message.payload, payload);
+    if (type === 'getPendingPage' || type === 'confirmReceipt') assert.equal(message.expectedStateRevision, revision);
+    return resolve;
+  }
+  function page(/** @type {object} */ pending = pendingList, query = {}, revision = 7) {
+    request('getPendingPage', { groupId: 'A', ...query }, revision)({ ok: true, stateRevision: revision, data: { pending } });
+    return setImmediate();
+  }
+  function checkCounts(/** @type {typeof pendingList.counts} */ expected) {
+    const all = expected.approval + expected.verify + expected.blocked;
+    for (const [kind, count] of Object.entries({ all, ...expected })) {
+      assert.match(visibleText(ui.elements.get('pending-kind-' + kind)), new RegExp('\\b' + count + '\\b'), kind);
+    }
+  }
+  return { ...ui, click, request, page, checkCounts, text: () => visibleText(ui.collabMain) };
+}
+
+test('M08-04 the current group opens on demand and distinguishes approval, send evidence and blocked receipts', async () => {
+  const ui = await pendingUi();
+  assert.equal(ui.pendingRequests.size, 0);
+  const open = ui.events.get('btn-open-pending');
+  ui.click('btn-open-pending');
+  open();
+  const verify = ['handedOff', 'unknown', 'failed', 'authorized'].map((reason, i) =>
+    ({ ...pendingMember, seq: 8 - i, title: '验证项 ' + (8 - i), kind: 'verify', reason }));
+  await ui.page({ counts: { approval: 1, verify: 4, blocked: 2 }, items: [...verify,
+    { ...pendingPeer, seq: 4, title: '多级依赖', kind: 'blocked', reason: 'overflow' }, approval, blockedNms] });
+  assert.equal(ui.state.stack.at(-1).page.kind, 'pending');
+  const text = ui.text();
+  ui.checkCounts({ approval: 1, verify: 4, blocked: 2 });
+  assert.match(text, /待批准.*待核实.*前置失效/);
+  assert.match(text, /已交给通道.*结果未知.*发送失败.*已授权 · 未发送/);
+  assert.match(text, /超限|超过上限/);
+  assert.match(text, /v2.*NMS 阈值.*前置不可用.*已接收/);
+  assert.equal(ui.events.has('pending-handoff-member-b-2'), false);
+  assert.doesNotMatch(text, /v1\b|undefined/);
+  assert.equal(ui.pendingRequests.size, 0);
+  ui.persistUiState();
+  assert.doesNotMatch(JSON.stringify(ui.getSaved()), /NMS 阈值|后处理|member-b/);
+});
+
+test('M08-04 filters reset the composite cursor and each page replaces rows and recounts even at the same revision', async () => {
+  const ui = await pendingUi();
+  const first = { ...pendingPeer, seq: 6, title: '同一版本', kind: 'verify', reason: 'authorized' };
+  const second = { ...first, ...pendingMember, reason: 'unknown' };
+  const after = { seq: 6, membershipId: first.membershipId };
+  const counts = { approval: 1, verify: 2, blocked: 1 };
+  const next = { approval: 2, verify: 1, blocked: 1 };
+  ui.click('btn-open-pending');
+  await ui.page({ counts, items: [first], nextCursor: after });
+  ui.click('btn-next-pending');
+  await ui.page({ counts, items: [second, approval, blockedNms] }, { after });
+  ui.click('pending-kind-approval');
+  const late = ui.request('getPendingPage', { groupId: 'A', kind: 'approval' });
+  ui.click('pending-kind-verify');
+  await ui.page({ counts, items: [first], nextCursor: after }, { kind: 'verify' });
+  late({ ok: true, stateRevision: 7, data: { pending: { counts, items: [approval] } } });
+  await setImmediate();
+  assert.doesNotMatch(ui.text(), /检测约定/);
+  ui.checkCounts(counts);
+  ui.click('btn-next-pending');
+  await ui.page({ counts: next, items: [second] }, { kind: 'verify', after });
+  ui.checkCounts(next);
+  assert.match(ui.text(), /后处理 #222222/);
+  assert.doesNotMatch(ui.text(), /111111|已授权/);
+  ui.click('btn-prev-pending');
+  await ui.page({ counts: next, items: [second] }, { kind: 'verify' });
+  const expired = { ...approval, ...pendingPeer, seq: first.seq, title: first.title };
+  ui.click('pending-kind-approval');
+  await ui.page({ counts: next, items: [expired, approval] }, { kind: 'approval' });
+  assert.doesNotMatch(ui.text(), /结果未知|已授权/);
+  ui.click('pending-kind-blocked');
+  await ui.page({ counts: next, items: [blockedNms] }, { kind: 'blocked' });
+  assert.match(ui.text(), /NMS 阈值/);
+  ui.click('pending-kind-all');
+  await ui.page({ counts: next, items: [expired, second, approval, blockedNms] });
+  assert.match(ui.text(), /检测约定.*NMS 阈值/);
+});
+
+test('M08-04 member pending keeps the inbox totals separate, guards a draft and updates the parent on return', async () => {
+  const ui = await pendingUi();
+  const { sessionId, membershipId } = pendingMember;
+  const counts = { approval: 0, verify: 1, blocked: 1 };
+  const session = pendingSession(counts);
+  session.data.detail.session.mode = 'auto';
+  Object.assign(session.data.inbox.counts, { approval: 0, ready: 1 });
+  Object.assign(session.data.inbox.items[0], { state: 'ready', approvalExpiresAtMs: Date.now() + 60_000 });
+  ui.click('member-row-member-b');
+  ui.request('getSession', { sessionId })(session);
+  await setImmediate();
+  assert.match(ui.text(), /1\/2 已接收/);
+  assert.match(ui.elements.get('btn-session-pending').textContent, /\b2\b/);
+  assert.match(ui.text(), /待批准 0.*待核实 1.*前置失效 1/);
+  const draft = ui.events.get('input-new-blocker');
+  draft.value = '暂存的私有问题';
+  ui.events.get('input')();
+  ui.click('btn-session-pending');
+  ui.click('btn-keep-draft');
+  assert.equal(ui.pendingRequests.size, 0);
+  assert.equal(ui.events.get('input-new-blocker').value, draft.value);
+  ui.click('btn-session-pending');
+  ui.click('btn-discard-draft');
+  const authorized = { ...approval, kind: 'verify', reason: 'authorized' };
+  await ui.page({ counts, items: [authorized, blockedNms] }, { membershipId });
+  ui.checkCounts(counts);
+  assert.doesNotMatch(ui.text(), /暂存的私有问题/);
+  ui.click('pending-kind-verify');
+  await ui.page({ counts, items: [authorized] }, { membershipId, kind: 'verify' });
+  ui.click('btn-refresh-pending');
+  const expired = { approval: 0, verify: 0, blocked: 1 };
+  await ui.page({ counts: expired, items: [] }, { membershipId, kind: 'verify' });
+  ui.checkCounts(expired);
+  assert.doesNotMatch(ui.text(), /检测约定/);
+  ui.click('btn-page-back');
+  const fresh = structuredClone(session);
+  fresh.data.inbox.pendingCounts = expired;
+  Object.assign(fresh.data.inbox.items[0], { approvalExpiresAtMs: Date.now() - 1 });
+  ui.request('getSession', { sessionId })(fresh);
+  await setImmediate();
+  assert.match(ui.elements.get('btn-session-pending').textContent, /\b1\b/);
+  assert.match(ui.text(), /待批准 0.*待核实 0.*前置失效 1/);
+  assert.match(ui.text(), /1\/2 已接收/);
+  assert.equal(ui.events.get('input-new-blocker').value, '');
+});
+
+test('M08-04 same-name members sharing a version open the exact revision and session, then reload pending', async () => {
+  const ui = await pendingUi();
+  const list = { counts: { approval: 1, verify: 0, blocked: 2 },
+    items: [approval, { ...blockedNms, ...pendingPeer }, blockedNms] };
+  ui.click('btn-open-pending');
+  await ui.page(list);
+  assert.match(ui.text(), /后处理 #111111.*后处理 #222222/);
+  ui.click('pending-session-member-b-2');
+  const lateSession = ui.request('getSession', { sessionId: pendingMember.sessionId });
+  ui.click('pending-revision-member-b-2');
+  lateSession(pendingSession());
+  await setImmediate();
+  ui.request('getRevision', { groupId: 'A', seq: 2 })({ ok: true, stateRevision: 7, data: { revision: {
+    groupId: 'A', seq: 2, title: blockedNms.title, status: 'active', body: '准确的下游正文'
+  } } });
+  await setImmediate();
+  assert.match(ui.text(), /准确的下游正文/);
+  ui.click('btn-page-back');
+  await ui.page(list);
+  ui.click('pending-session-member-b-2');
+  ui.request('getSession', { sessionId: pendingMember.sessionId })(pendingSession());
+  await setImmediate();
+  assert.match(ui.text(), /后处理 #222222/);
+  assert.match(ui.text(), /待批准 1.*待核实 0.*前置失效 1/);
+  ui.click('btn-page-back');
+  await ui.page({ counts: { approval: 0, verify: 1, blocked: 2 },
+    items: [{ ...approval, kind: 'verify', reason: 'handedOff' }, ...list.items.slice(1)] });
+  ui.checkCounts({ approval: 0, verify: 1, blocked: 2 });
+  assert.doesNotMatch(ui.text(), /准确的下游正文/);
+});
+
+test('M08-04 a handoff outside the loaded members starts unchecked and a receipt refreshes the group at its new revision', async () => {
+  const ui = await pendingUi([pendingPeer]);
+  const { sessionId, membershipId } = pendingMember;
+  const { detail, inbox } = pendingSession().data;
+  ui.click('btn-open-pending');
+  await ui.page();
+  ui.click('pending-handoff-member-b-3');
+  ui.request('getSession', { sessionId, pendingOnly: true, beforeSeq: 4, limit: 1 })({
+    ok: true, stateRevision: 7, data: { detail, inbox: { membershipId, counts: inbox.counts, items: [inbox.items[0]] } }
+  });
+  await setImmediate();
+  assert.match(ui.text(), /后处理 #222222.*人工确认.*v3 · 检测约定/);
+  assert.doesNotMatch(ui.text(), /111111/);
+  assert.equal(ui.elements.get('btn-quick-confirm').disabled, true);
+  assert.equal(ui.elements.get('btn-gen-preview').disabled, true);
+  ui.click('btn-select-normal');
+  const confirming = ui.click('btn-quick-confirm');
+  ui.request('confirmReceipt', { groupId: 'A', membershipId, seqs: [3] })({ ok: true, stateRevision: 8 });
+  await setImmediate();
+  ui.takeRequest('collab.snapshot').resolve({ ok: true, stateRevision: 8, data: ui.snapshot('A') });
+  ui.request('getSession', { sessionId, pendingOnly: true })({ ok: true, stateRevision: 8, data: {
+    detail, inbox: { membershipId, items: [], counts: { ...inbox.counts, approval: 0, received: 2 } }
+  } });
+  await confirming;
+  ui.click('btn-page-back');
+  const counts = { approval: 0, verify: 0, blocked: 1 };
+  await ui.page({ counts, items: [blockedNms] }, {}, 8);
+  ui.checkCounts(counts);
+  assert.doesNotMatch(ui.text(), /检测约定/);
+  assert.match(ui.text(), /NMS 阈值.*已接收/);
+});
+
+test('M08-04 pending rejects another membership of the same session and a mismatched revision', async () => {
+  for (const target of ['session', 'revision']) {
+    const ui = await pendingUi();
+    ui.click('btn-open-pending');
+    await ui.page();
+    ui.click('pending-' + target + '-member-b-2');
+    if (target === 'session') {
+      ui.request('getSession', { sessionId: pendingMember.sessionId })(pendingSession(pendingList.counts, 'rejoined'));
+    } else {
+      ui.request('getRevision', { groupId: 'A', seq: 2 })({ ok: true, stateRevision: 7, data: { revision: {
+        groupId: 'A', seq: 4, status: 'active', body: '其他版本的正文'
+      } } });
+    }
+    await setImmediate();
+    assert.equal(ui.events.has('submit'), false);
+    assert.doesNotMatch(ui.text(), /其他版本的正文|NMS 阈值/);
+  }
+});
+
+test('M08-04 conflict, missing scope and revision drift invalidate the old page and its cursor', async () => {
+  for (const code of ['CONFLICT', 'NOT_FOUND', 'drift']) {
+    const ui = await pendingUi();
+    const after = { seq: 3, membershipId: approval.membershipId };
+    ui.click('btn-open-pending');
+    await ui.page({ ...pendingList, items: [approval], nextCursor: after });
+    ui.click('btn-next-pending');
+    ui.request('getPendingPage', { groupId: 'A', after })(code === 'drift'
+      ? { ok: true, stateRevision: 8, data: { pending: pendingList } }
+      : { ok: false, error: { code } });
+    await setImmediate();
+    assert.doesNotMatch(ui.text(), /检测约定|NMS 阈值/);
+    assert.equal(ui.events.has('btn-next-pending'), false);
+    assert.equal(ui.events.has('pending-revision-member-b-3'), false);
+    if (code === 'NOT_FOUND') {
+      assert.equal(ui.pendingRequests.size, 0);
+    } else {
+      ui.request('snapshot', { groupId: 'A' })({ ok: true, stateRevision: 8, data: ui.snapshot('A') });
+      await setImmediate();
+      await ui.page({ counts: { approval: 0, verify: 0, blocked: 0 }, items: [] }, {}, 8);
+      assert.doesNotMatch(ui.text(), /检测约定|NMS 阈值/);
+    }
+  }
+});
+
+test('M08-04 late pending replies cannot replace a reopened page or cross a project switch', async () => {
+  const ui = await pendingUi();
+  ui.click('btn-open-pending');
+  await ui.page();
+  ui.click('btn-refresh-pending');
+  const late = ui.request('getPendingPage', { groupId: 'A' });
+  ui.click('btn-page-back');
+  ui.click('btn-open-pending');
+  await ui.page({ counts: { approval: 0, verify: 0, blocked: 1 }, items: [blockedNms] });
+  late({ ok: true, stateRevision: 7, data: { pending: pendingList } });
+  await setImmediate();
+  assert.match(ui.text(), /NMS 阈值/);
+  assert.doesNotMatch(ui.text(), /检测约定/);
+  ui.click('pending-session-member-b-2');
+  const detail = ui.request('getSession', { sessionId: pendingMember.sessionId });
+  ui.initCollaboration({ viewId: 'new', context: ui.snapshot('A').context });
+  ui.takeRequest().resolve({ ok: true, stateRevision: 3, data: ui.snapshot('A') });
+  await setImmediate();
+  detail(pendingSession());
+  await setImmediate();
+  assert.equal(ui.state.stateRevision, 3);
+  assert.equal(ui.state.stack.length, 0);
+  assert.doesNotMatch(ui.text(), /后处理|NMS 阈值/);
+});
 
 async function timelineUi(body = '旧正文') {
   const ui = scopeUi();
