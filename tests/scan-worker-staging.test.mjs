@@ -15,6 +15,7 @@ import { tsImport } from 'tsx/esm/api';
 if (!isMainThread) {
   // Listening here can consume the only scan request while tsImport is pending.
   const dataDirectory = getEnvironmentData(import.meta.url);
+  if (typeof dataDirectory !== 'string') throw new Error('Missing isolated staging fixture');
   const pause = join(dataDirectory, 'pause');
   if (existsSync(pause)) {
     DatabaseSync.prototype.exec = function () {
