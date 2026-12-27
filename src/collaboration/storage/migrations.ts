@@ -48,6 +48,11 @@ const timelineIndexes = {
   receipts_by_revision: 'CREATE INDEX receipts_by_revision ON receipts(group_id, seq, received_ms DESC, member_id DESC)'
 };
 
+const revisionReferenceIndexes = {
+  revisions_by_base: 'CREATE INDEX revisions_by_base ON revisions(group_id, base_seq)',
+  claims_by_revision: 'CREATE INDEX claims_by_revision ON context_claims(group_id, seq)'
+};
+
 const claimsIndex = 'CREATE INDEX claims_plan ON context_claims(plan_id)';
 const dependenciesIndex = 'CREATE INDEX dependencies_by_required ON revision_dependencies(group_id, required_seq)';
 const bindingColumns = 'session_id, id, environment_id, adapter_id, installation_id, native_session_id, native_agent_id';
@@ -342,6 +347,14 @@ export const MIGRATIONS = Object.freeze<Migration[]>([
       // Historical withdrawals have no recorded time.
       database.exec('ALTER TABLE revisions ADD COLUMN withdrawn_ms INTEGER');
       for (const sql of Object.values(timelineIndexes)) database.exec(sql);
+    }
+  },
+  {
+    version: 10,
+    schema: { indexes: revisionReferenceIndexes },
+    up(database) {
+      // SQLite probes both child keys for every deleted revision.
+      for (const sql of Object.values(revisionReferenceIndexes)) database.exec(sql);
     }
   }
 ]);

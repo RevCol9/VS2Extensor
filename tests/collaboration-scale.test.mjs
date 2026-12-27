@@ -19,6 +19,38 @@ function setup(t, sample) {
   return { db, store: new CollaborationStore(db, projectId, ':memory:') };
 }
 
+test('R07 deleting 10k revisions and 50k claims uses both foreign key indexes and keeps sessions', t => {
+  const { db, store } = setup(t, samples[1]);
+  // Fail before running the large delete if either lookup regresses to a per-group scan.
+  const plan = db.prepare('EXPLAIN QUERY PLAN DELETE FROM revisions WHERE group_id = ?')
+    .all('main').map(row => row.detail).join('\n');
+  assert.match(plan, /revisions_by_base \(group_id=\? AND base_seq=\?\)/);
+  assert.match(plan, /claims_by_revision \(group_id=\? AND seq=\?\)/);
+  db.exec(`
+    UPDATE revisions SET status = 'replaced' WHERE seq = 1;
+    UPDATE revisions SET subject = 'item.1', base_seq = 1 WHERE seq = 10000;
+    INSERT INTO context_claims (group_id, member_id, seq, binding_id, plan_id, owner, digest, outcome)
+    SELECT r.group_id, m.id, r.seq, 'b-' || m.id, 'p-' || m.id, 'owner', hex(zeroblob(32)), 'handedOff'
+    FROM revisions r JOIN memberships m ON m.group_id = r.group_id WHERE r.status = 'active';
+  `);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM context_claims').get()?.n, 50_000);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM revisions').get()?.n, 10_000);
+  assert.deepEqual(success(store.listIndependentSessions()).data, []);
+  const started = performance.now();
+  const result = success(store.deleteGroup({ groupId: 'main', requestId: 'delete-large' }));
+  const elapsed = performance.now() - started;
+  t.diagnostic(`100 members, 10k revisions, 50k claims deleted in ${elapsed.toFixed(1)} ms`);
+  assert.ok(elapsed < 5_000, `deleteGroup took ${elapsed} ms`);
+  assert.equal(result.stateRevision, 1);
+  assert.deepEqual(success(store.listGroups()).data, [{ id: 'other', name: 'Other' }]);
+  for (const table of ['context_claims', 'revisions', 'memberships', 'subscriptions']) {
+    assert.equal(db.prepare('SELECT 1 FROM ' + table + ' LIMIT 1').get(), undefined, table);
+  }
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  const sessions = success(store.listIndependentSessions(undefined, 100)).data;
+  assert.deepEqual(sessions.map(row => row.id).sort(), Array.from({ length: 100 }, (_, i) => 's' + i).sort());
+});
+
 test('M04-R3 delivery pages keep global counts and disambiguate duplicate member names', t => {
   const { store, db } = setup(t, { name: 'deliveries', members: 105, revisions: 2, active: 2 });
   db.exec(`

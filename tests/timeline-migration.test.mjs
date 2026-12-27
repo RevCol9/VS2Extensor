@@ -53,6 +53,29 @@ test('M08-03 v9 rolls back an incomplete upgrade and leaves historical withdrawa
     [['withdrawn', 10, null], ['active', 20, null]]);
 });
 
+test('R07 v10 verifies both revision foreign key indexes and rolls back a partial upgrade', t => {
+  const v9 = MIGRATIONS.slice(0, 9);
+  const db = memoryDatabase(t, v9);
+  const keys = db.prepare('SELECT name FROM pragma_index_info(?) ORDER BY seqno');
+  for (const index of ['revisions_by_base', 'claims_by_revision']) {
+    const failed = runMigrations(db, projectId, { migrations: [...v9, {
+      ...MIGRATIONS[9], up(database, id) {
+        MIGRATIONS[9].up(database, id);
+        database.exec('DROP INDEX ' + index);
+      }
+    }] });
+    assert.ok(!failed.ok && failed.code === 'SCHEMA_UNKNOWN' && failed.migrationPhase === 'verify');
+    assert.equal(readUserVersion(db), 9);
+    assert.deepEqual(keys.all('revisions_by_base'), []);
+    assert.deepEqual(keys.all('claims_by_revision'), []);
+    assert.ok(runMigrations(db, projectId, { migrations: v9 }).ok);
+  }
+  assert.deepEqual(runMigrations(db, projectId, { migrations: MIGRATIONS.slice(0, 10) }),
+    { ok: true, version: 10, stateRevision: 0, upgraded: true });
+  assert.deepEqual(keys.all('revisions_by_base').map(row => row.name), ['group_id', 'base_seq']);
+  assert.deepEqual(keys.all('claims_by_revision').map(row => row.name), ['group_id', 'seq']);
+});
+
 test('M08-03 only a committed withdrawal records the local time, once', t => {
   const db = memoryDatabase(t);
   db.exec("INSERT INTO groups VALUES ('g', 'Group')");

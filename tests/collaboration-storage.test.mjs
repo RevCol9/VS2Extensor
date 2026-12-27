@@ -1180,6 +1180,58 @@ test('R02 a failed snapshot check leaves the old database and prior backups unto
   }
 });
 
+test('R07 upgrades v9 once and preserves committed revisions and claims in the v9 backup', async t => {
+  const options = { dataRoot: await temporaryRoot(t), projectId: PROJECT_ID };
+  const path = await ensureCollaborationStorage(options);
+  if (!path.ok) assert.fail(path.message);
+  const db = new DatabaseSync(path.databasePath);
+  const directory = join(path.projectDirectory, 'backups');
+  const query = `SELECT r.base_seq, c.member_id, c.outcome FROM revisions r
+    JOIN context_claims c USING (group_id, seq) WHERE r.seq = 2`;
+  try {
+    assert.ok(runMigrations(db, PROJECT_ID, { migrations: MIGRATIONS.slice(0, 9) }).ok);
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA wal_autocheckpoint = 0;
+      INSERT INTO groups VALUES ('g', 'Group');
+      INSERT INTO sessions (id, agent, name, role) VALUES ('s', 'codex', 'Reader', 'Review');
+      INSERT INTO memberships VALUES ('g', 'm', 's', 1, NULL);
+      INSERT INTO revisions (group_id, seq, subject, base_seq, topic, title, body, critical, status, published_ms)
+      VALUES ('g', 1, 'one', NULL, 'api', 'first', 'old', 0, 'replaced', 1),
+        ('g', 2, 'one', 1, 'api', 'second', 'new', 0, 'active', 2);
+      INSERT INTO context_claims VALUES ('g', 'm', 2, 'b', 'p', 'owner', hex(zeroblob(32)), NULL, 'handedOff');
+      UPDATE meta SET state_rev = 7;
+    `);
+    for (let i = 0; i < 2; i++) {
+      const store = requireOpen(await openCollaborationStore(options));
+      try {
+        assert.equal(assertResult(store.getStateRevision()).data, 7);
+        assert.equal(assertResult(store.getRevision('g', 2)).data.baseSeq, 1);
+      } finally {
+        store.close();
+      }
+    }
+    assert.equal(readUserVersion(db), SCHEMA_VERSION);
+    const files = await readdir(directory);
+    assert.equal(files.length, 1);
+    assert.match(files[0], /^v9-/);
+    const backup = new DatabaseSync(join(directory, files[0]), { readOnly: true });
+    try {
+      assert.equal(readUserVersion(backup), 9);
+      assert.equal(backup.prepare('SELECT state_rev FROM meta').get()?.state_rev, 7);
+      assert.deepEqual(db.prepare(query).all().map(row => [row.base_seq, row.member_id, row.outcome]),
+        [[1, 'm', 'handedOff']]);
+      assert.deepEqual(backup.prepare(query).all(), db.prepare(query).all());
+      assert.deepEqual(backup.prepare(`SELECT name FROM sqlite_schema
+        WHERE name IN ('revisions_by_base', 'claims_by_revision')`).all(), []);
+    } finally {
+      backup.close();
+    }
+  } finally {
+    db.close();
+  }
+});
+
 test('backs up WAL data under lock and rolls back an interrupted file migration', async t => {
   const dataRoot = await temporaryRoot(t);
   const path = await ensureCollaborationStorage({ dataRoot, projectId: PROJECT_ID });
