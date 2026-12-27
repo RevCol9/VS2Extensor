@@ -4,6 +4,7 @@ import { safeRecord, type DiagnosticsSink } from '../../shared/diagnostics';
 import { resolveProjectIdentity } from '../domain/identity';
 import type { WorkspacePlatform } from '../../workspace/scope';
 import type { CollaborationWorkerClient } from '../storage/worker-client';
+import { compactSession, type CompactCodex } from './compaction';
 import { PullConnections, type OpenPull } from './pull-connections';
 import { failureResponse, sanitizeStorageError, successResponse } from './errors';
 import {
@@ -48,6 +49,8 @@ export interface CollaborationHostDependencies {
   approvePairing?: ApprovePairing;
   codexAvailable?(): Promise<boolean>;
   openPull?: OpenPull;
+  compactAvailable?(): boolean;
+  compactCodex?: CompactCodex;
   onPullStatus?(message: CollabPullStatusMessage): void;
   resolveRealPath?(path: string): Promise<string>;
   now?(): number;
@@ -79,6 +82,7 @@ export class CollaborationHostController {
   private readonly clipboard: ClipboardRequests;
   private readonly previews: PreviewStore;
   private readonly pairing = new Pairing();
+  private readonly compactions = new Map<string, AbortController>();
   private readonly pullStarts = new Map<string, symbol>();
   private readonly pulls = new PullConnections((sessionId, pullStatus, pullVersion) => {
     const viewId = this.activeViewId;
@@ -110,6 +114,8 @@ export class CollaborationHostController {
 
   private clearViewRequests(reason: 'rotate' | 'reset' = 'reset'): void {
     // A discarded Webview loses pending approvals. Established terminals survive page rotation.
+    for (const attempt of this.compactions.values()) attempt.abort();
+    this.compactions.clear();
     this.pullStarts.clear();
     this.pulls.clear(reason);
     this.pairing.clear();
@@ -273,12 +279,39 @@ export class CollaborationHostController {
 
     if (!resolved.ok) return unresolvedResponse(request, resolved);
 
+    if (request.type === 'collab.compactCodex') {
+      const { sessionId } = request.payload;
+      const { active } = resolved;
+      const run = this.deps.compactCodex;
+      if (!run || !this.deps.compactAvailable?.() || this.deps.getWorkspaceState().environmentId !== 'local:win32' ||
+          this.compactions.has(sessionId) || this.pullStarts.has(sessionId) || this.pulls.connected(sessionId)) {
+        return failureResponse(request.requestId, request.viewId, 0, {
+          code: 'INVALID_STATE', message: '当前无法压缩。请核对工具版本、拉取连接和正在进行的操作。'
+        });
+      }
+      const attempt = new AbortController();
+      this.compactions.set(sessionId, attempt);
+      try {
+        const signal = AbortSignal.any([attempt.signal, active.connection.invalidated]);
+        const response = await compactSession(request, active, run, signal, async () =>
+          this.isStillCurrent(request.viewId, versionAtStart) && await this.sameProject(active, versionAtStart));
+        if (response.ok) {
+          this.previews.clear();
+          this.restorePreviews.clear();
+        }
+        return response;
+      } finally {
+        if (this.compactions.get(sessionId) === attempt) this.compactions.delete(sessionId);
+      }
+    }
+
     // User approvals cannot be transparently retried after a Worker reconnect.
     if (request.type === 'collab.pairSession' || request.type === 'collab.unpairSession') {
       const stillCurrent = async () => this.isStillCurrent(request.viewId, versionAtStart) &&
         await this.sameProject(resolved.active, versionAtStart) && this.isStillCurrent(request.viewId, versionAtStart);
       const response = await this.pairing.change(request, resolved.active,
         this.deps.getWorkspaceState().environmentId, this.deps.approvePairing, stillCurrent);
+      if (response.ok || response.error.outcome === 'unknown') this.compactions.get(request.payload.sessionId)?.abort();
       if (response.ok && this.activeProject === resolved.active) {
         await this.pulls.recheck(resolved.active, request.payload.sessionId);
       } else if (!response.ok && response.error.outcome === 'unknown' && this.activeProject === resolved.active) {
@@ -346,11 +379,13 @@ export class CollaborationHostController {
     if (request.type === 'collab.getSession' && response.ok && response.data && 'detail' in response.data &&
         response.data.bindingSuffix && !request.payload.pendingOnly && !request.payload.beforeSeq) {
       const available = this.deps.getWorkspaceState().environmentId === 'local:win32' &&
-        !!this.deps.openPull && await this.deps.codexAvailable?.();
+        await this.deps.codexAvailable?.();
       if (!this.isStillCurrent(request.viewId, versionAtStart)) {
         return failureResponse(request.requestId, request.viewId, 0, { code: 'INVALID_VIEW', message: '项目已切换。' });
       }
-      response.data.pullAvailable = available === true;
+      response.data.pullAvailable = available === true && !!this.deps.openPull;
+      if (available && this.deps.compactCodex && this.deps.compactAvailable?.() &&
+          response.data.detail.session.mode !== 'paused') response.data.compactAvailable = true;
     }
     return response;
   }
@@ -372,6 +407,7 @@ export class CollaborationHostController {
     const cancelled = () => failureResponse(requestId, viewId, 0, {
       code: 'INVALID_STATE', message: '本次拉取启动已取消。'
     });
+    if (this.compactions.has(sessionId)) return unavailable();
     // Reserve the session before the first await. Supersede pending launches immediately,
     // but leave an established connection intact until its replacement is validated.
     if (!this.pulls.connected(sessionId)) this.pulls.stop(sessionId);

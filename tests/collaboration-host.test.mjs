@@ -73,7 +73,7 @@ function createFaultWorkerEntry(base, rules) {
  * @param {import('node:test').TestContext} t
  * @param {{ environmentId?: string, trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean,
  *   clipboardFails?: boolean, onCopy?: () => Promise<void>, workerClient?: CollaborationWorkerClient } &
- *   Pick<HostDependencies, 'approvePairing' | 'openPull' | 'onPullStatus' | 'resolveRealPath'>} [options]
+ *   Pick<HostDependencies, 'approvePairing' | 'openPull' | 'compactCodex' | 'compactAvailable' | 'onPullStatus' | 'resolveRealPath'>} [options]
  */
 async function setupHost(t, options = {}) {
   const base = await mkdtemp(join(tmpdir(), 'extensor-m04-'));
@@ -108,6 +108,8 @@ async function setupHost(t, options = {}) {
     resolveRealPath: options.resolveRealPath,
     approvePairing: options.approvePairing,
     openPull: options.openPull,
+    compactAvailable: options.compactAvailable,
+    compactCodex: options.compactCodex,
     onPullStatus: options.onPullStatus,
     codexAvailable: async () => !!options.openPull,
     getWorkspaceState: () => ({
@@ -1256,6 +1258,76 @@ test('M08-03 model history shows actual acknowledgements without granting the ne
   assert.deepEqual(restore.data.includedRestoreSeqs, []);
   assert.ok(restore.data.blockedSeqs.includes(2));
   assert.doesNotMatch(restore.data.text, /cxcywh|hidden-control/);
+  assert.deepEqual(env.clipboardWrites, []);
+});
+
+test('M08-05 compact is opt-in, single-flight and cancelled on re-pair or loss of trust', async t => {
+  let supported = false;
+  const environmentId = 'local:win32';
+  /** @type {import('../src/collaboration/adapters/codex-app-server').CompactTarget[]} */
+  const starts = [];
+  let resume = () => {};
+  let entered = () => {};
+  const env = await setupHost(t, {
+    environmentId, openPull: async () => true, compactAvailable: () => supported,
+    approvePairing: async () => ({ environmentId, adapterId: 'codex', installationId: 'installed',
+      nativeSessionId: 'private-native-thread', nativeAgentId: null }),
+    async compactCodex(binding, target) {
+      assert.equal(binding.nativeSessionId, target.thread);
+      assert.equal(target.root, env.rootA);
+      assert.ok(await target.current());
+      starts.push(target);
+      if (starts.length === 1) return false;
+      const hold = new Promise(resolve => { resume = () => resolve(true); });
+      entered();
+      await hold;
+      assert.ok(target.signal.aborted);
+      assert.equal(await target.current(), false);
+      target.started('late-id');
+      return 'late-id';
+    }
+  });
+  const view = 'compact';
+  env.controller.bindView(view);
+  const created = await env.send(view, 'collab.createSession', { agent: 'Codex', name: 'A', role: 'Dev' });
+  assert.ok(created.ok && created.data && 'sessionId' in created.data);
+  const payload = { sessionId: created.data.sessionId };
+  const pair = await env.send(view, 'collab.pairSession', payload, created.stateRevision);
+  assert.ok(pair.ok);
+  const ask = (revision = pair.stateRevision) => env.send(view, 'collab.compactCodex', payload, revision);
+  const page = async () => {
+    const result = await env.send(view, 'collab.getSession', payload);
+    assert.ok(result.ok && result.data && 'detail' in result.data);
+    assert.equal(result.data.contextState.epoch, 0);
+    assert.doesNotMatch(JSON.stringify(result.data), /private-native-thread|bindingId|installationId/);
+    return result.data;
+  };
+  assert.ok(!(await page()).compactAvailable);
+  assert.ok(!(await ask()).ok);
+  supported = true;
+  assert.ok((await page()).compactAvailable);
+  assert.ok(!(await ask(created.stateRevision)).ok);
+  assert.ok(!(await env.send(view, 'collab.compactCodex', { ...payload, itemId: 'forged' }, pair.stateRevision)).ok);
+  assert.equal(starts.length, 0);
+  const cancel = await ask();
+  assert.ok(!cancel.ok && /取消/.test(cancel.error.message));
+  let revision = pair.stateRevision;
+  for (const revoke of ['rebind', 'untrust']) {
+    const ready = new Promise(resolve => { entered = () => resolve(true); });
+    const running = ask(revision);
+    await ready;
+    assert.ok(!(await ask(revision)).ok);
+    assert.ok(!(await env.send(view, 'collab.openPull', payload, revision)).ok);
+    if (revoke === 'rebind') {
+      const changed = await env.send(view, 'collab.pairSession', payload, revision);
+      assert.ok(changed.ok);
+      revision = changed.stateRevision;
+    } else env.setTrusted(false);
+    resume();
+    assert.ok(!(await running).ok);
+    if (revoke === 'rebind') assert.ok(!(await page()).contextState.lastSavedAtMs);
+  }
+  assert.equal(starts.length, 3);
   assert.deepEqual(env.clipboardWrites, []);
 });
 

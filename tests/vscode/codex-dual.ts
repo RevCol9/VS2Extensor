@@ -1,9 +1,10 @@
 import * as vscode from 'vscode';
 import { strict as assert } from 'node:assert';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { runCodexCompaction } from '../../src/collaboration/adapters/codex-app-server';
 import { openPullChannel } from '../../src/collaboration/adapters/context-mcp';
 import { pairCodexFile } from '../../src/collaboration/adapters/local-pipe';
 import { codexTerminalOptions } from '../../src/collaboration/host/codex-terminal';
@@ -26,6 +27,11 @@ function rollout() {
     id, timestamp, cwd, originator: 'codex_vscode', cli_version: '0.179.0', source: 'vscode',
     model_provider: 'fixture', base_instructions: { text: 'Synthetic integration test.' }
   } }) + '\n', { flag: 'wx' });
+  if (process.env.EXTENSOR_TEST_COMPACT === '1') {
+    writeFileSync(file, JSON.stringify({ timestamp, type: 'response_item', payload: {
+      type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Synthetic test.' }]
+    } }) + '\n', { flag: 'a' });
+  }
   return { id, file };
 }
 
@@ -57,6 +63,8 @@ export async function run() {
         roots: [{ id: 'test', label: 'test', fsPath: cwd, scheme: 'file' }] }),
       async writeClipboard() { throw Error('Unexpected clipboard access'); },
       async codexAvailable() { return true; },
+      compactAvailable: () => process.env.EXTENSOR_TEST_COMPACT === '1',
+      compactCodex: (_, target) => runCodexCompaction(process.env.EXTENSOR_TEST_CODEX!, home, target),
       async approvePairing({ sessionId, revoke }, cancel) {
         return revoke ? 'revoke' : pairCodexFile(worker('pairing-worker'), cwd, home, files.get(sessionId)!, cancel);
       },
@@ -119,6 +127,47 @@ export async function run() {
     }
     const left = await create('PRIVATE_ALGORITHM', first.file);
     const right = await create('PRIVATE_BACKEND', second.file);
+    if (process.env.EXTENSOR_TEST_COMPACT === '1') {
+      // Only the synthetic model and native modal choice are substituted. Resume the
+      // paired file from disk and follow real notifications through the Host and SQLite.
+      stage = 'compact-setup';
+      writeFileSync(join(home, 'config.toml'), [
+        'model_provider="fixture"', 'model="gpt-5.4"', 'sandbox_mode="read-only"',
+        'check_for_update_on_startup=false', '[model_providers.fixture]',
+        'name="fixture"', 'base_url="' + a.url + '"', 'wire_api="responses"',
+        '[analytics]', 'enabled=false', '[feedback]', 'enabled=false',
+        '[projects.' + JSON.stringify(cwd) + ']', 'trust_level="trusted"'
+      ].join('\n'), { flag: 'wx' });
+      const { sessionId } = left;
+      const before = await main.session(sessionId);
+      assert.ok(before.data.compactAvailable);
+      assert.equal(before.data.contextState.epoch, 0);
+      let expectedEpoch = 0;
+      for (const outcome of ['success', 'failed', 'success', 'rebound'] as const) {
+        stage = 'compact-' + outcome + '-' + a.requests();
+        const attempt = main.change('compactCodex', sessionId);
+        const firstEvent = await Promise.race([a.next(), attempt.then(() => 'early')]);
+        assert.notEqual(firstEvent, 'early');
+        if (outcome === 'rebound') await other.change('pairSession', sessionId);
+        if (outcome === 'failed') a.rejectRequest();
+        else a.finish();
+        if (outcome === 'success') {
+          await attempt;
+          expectedEpoch++;
+        } else await assert.rejects(attempt, /compactCodex: OUTCOME_UNKNOWN/);
+        const { contextState: state } = (await main.session(sessionId)).data;
+        assert.equal(state.epoch, expectedEpoch);
+        assert.ok(state.needsRestore && state.lastSavedAtMs && !state.missingCheckpoint);
+        assert.equal((await main.session(right.sessionId)).data.contextState.epoch, 0);
+      }
+      const preview = await main.send<{epoch: number; needsRestore: boolean}>('restorePreview', { sessionId });
+      assert.ok(preview.data.needsRestore && preview.data.epoch === 2);
+      assert.deepEqual([a.requests(), b.requests(), calls], [4, 0, 0]);
+      assert.doesNotMatch(readFileSync(first.file, 'utf8'), /PRIVATE_ALGORITHM|PRIVATE_BACKEND|extensor-context/);
+      Object.assign(report, { nativeRequests: a.requests(), epoch: 2, failedIgnored: true, rebindIgnored: true,
+        manualRestore: true, passed: true });
+      return;
+    }
     async function grant(member: typeof left, seq: number) {
       await main.send('publish', { groupId, topic: 'api', subject: 'contract-' + seq,
         title: 'Contract', body: 'DECISION_' + seq, risk: 'critical' });

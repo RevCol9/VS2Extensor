@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { build } from 'esbuild';
 
-const [code, codex] = process.argv.slice(2);
+const [code, codex, scenario] = process.argv.slice(2);
 if (process.platform !== 'win32' || process.arch !== 'x64' || !code || !codex ||
     !isAbsolute(code) || !isAbsolute(codex)) {
   throw Error('Pass absolute paths to trusted VS Code and Codex executables on Windows x64.');
@@ -39,6 +39,7 @@ try {
     ANTIGRAVITY_APP_DATA_DIR: join(root, 'data'), ANTIGRAVITY_CLI_DATA_DIR: join(root, 'data'),
     CLAUDE_CONFIG_DIR: join(root, 'data'), HTTP_PROXY: offline, HTTPS_PROXY: offline,
     OPENAI_BASE_URL: offline + '/v1', NO_PROXY: '127.0.0.1,localhost',
+    EXTENSOR_TEST_COMPACT: scenario === '--compact' ? '1' : '0',
     EXTENSOR_TEST_CODEX: codex, EXTENSOR_TEST_DIST: resolve('dist')
   };
   console.log(execFileSync(codex, ['--version'], { cwd, env, windowsHide: true, timeout: 5000 }).toString().trim());

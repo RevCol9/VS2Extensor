@@ -296,6 +296,7 @@ test('M07-02 rejects replacement between normalization and commit, paused sessio
   assert.equal((await mutate('savePreCompact', { ...expired, deadline: Date.now() + 5000, workNote: 'forge' })).ok, false);
   assert.ok((await mutate('saveProfile', { id: sessionId, mode: 'paused' })).ok);
   assert.equal(await beforeCompaction(next, pre, 'paused'), undefined);
+  assert.equal(await createRestoreAdapter(next).handle(hook, 'paused'), undefined);
   const state = await connection.query('getSessionContextState', { sessionId });
   assert.ok(state.ok);
   assert.deepEqual(state.data, { sessionId, epoch: 0, needsRestore: false, openBlockers: [] });

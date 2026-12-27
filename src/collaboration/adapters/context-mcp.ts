@@ -29,17 +29,17 @@ const FRAME_BYTES = 16_384;
 
 // Byte-oriented framing also bounds unterminated input and handles split UTF-8.
 // On overflow discard through LF, then immediately resume in the same chunk.
-export function frameReader(receive: (line: string | null) => void) {
-  const buffer = Buffer.alloc(FRAME_BYTES);
+export function frameReader(receive: (line: string | null) => void, limit = FRAME_BYTES) {
+  const buffer = Buffer.alloc(limit);
   let length = 0;
   return (chunk: Buffer) => {
     for (let start = 0; start < chunk.length;) {
       const lf = chunk.indexOf(10, start);
       const end = lf < 0 ? chunk.length : lf;
-      if (length + end - start <= FRAME_BYTES) chunk.copy(buffer, length, start, end);
-      length = Math.min(FRAME_BYTES + 1, length + end - start);
+      if (length + end - start <= limit) chunk.copy(buffer, length, start, end);
+      length = Math.min(limit + 1, length + end - start);
       if (lf < 0) return;
-      receive(length > FRAME_BYTES ? null : buffer.toString('utf8', 0, length));
+      receive(length > limit ? null : buffer.toString('utf8', 0, length));
       length = 0;
       start = lf + 1;
     }

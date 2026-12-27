@@ -29,7 +29,8 @@ function fixture(t, terminals = new EventEmitter()) {
   let launchOptions = '';
   const vscode = {
     env: {}, workspace: { isTrusted: true },
-    extensions: { getExtension: () => ({ extensionPath: 'extension', extensionUri: { scheme: 'file' } }) },
+    extensions: { getExtension: () => ({ extensionPath: 'extension', extensionUri: { scheme: 'file' },
+      packageJSON: { version: '26.1218.51550' } }) },
     window: {
       showWarningMessage: () => '打开 Codex 终端',
       createTerminal(/** @type {{env: {EXTENSOR_TICKET: string}}} */ options) {
@@ -84,7 +85,7 @@ function fixture(t, terminals = new EventEmitter()) {
   });
   const receive = (/** @type {object} */ frame) => socket.emit('data', Buffer.from(JSON.stringify(frame) + '\n'));
   return {
-    terminal, terminals, server, socket, abort, commands, writes, onClose, connection,
+    terminal, terminals, server, socket, abort, commands, writes, onClose, connection, vscode, api: module.exports,
     get launchOptions() { return launchOptions; },
     /** @param {string} owner */
     open(owner, current = async () => true) {
@@ -104,6 +105,24 @@ function fixture(t, terminals = new EventEmitter()) {
     }
   };
 }
+
+test('M08-05 unsupported version, wrong home and cancelled native modal never launch a CLI', async t => {
+  const { api, vscode, abort } = fixture(t);
+  let dialogs = 0;
+  vscode.window.showWarningMessage = () => { dialogs++; return 'Cancel'; };
+  const target = { root: 'project', thread: binding.nativeSessionId, signal: abort.signal,
+    current: async () => true, started: () => assert.fail() };
+  assert.ok(api.compactAvailable());
+  assert.equal(await api.compactCodex({ ...binding, installationId: 'other' }, target), undefined);
+  assert.equal(await api.compactCodex(binding, { ...target, thread: 'other' }), undefined);
+  assert.equal(await api.compactCodex(binding, target), false);
+  const installed = vscode.extensions.getExtension();
+  installed.packageJSON.version = 'next';
+  vscode.extensions.getExtension = () => installed;
+  assert.ok(!api.compactAvailable());
+  assert.equal(await api.compactCodex(binding, target), undefined);
+  assert.equal(dialogs, 1);
+});
 
 test('M08-02 only the exact terminal closes its owner, including a late close after replacement', async t => {
   const old = fixture(t);

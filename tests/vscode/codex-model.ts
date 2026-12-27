@@ -24,7 +24,9 @@ export async function scriptedModel(signal: AbortSignal) {
         if (size > 1024 * 1024) throw Error();
         chunks.push(chunk);
       }
-      const { input } = JSON.parse(Buffer.concat(chunks).toString());
+      const body = Buffer.concat(chunks).toString();
+      if (process.env.EXTENSOR_TEST_COMPACT === '1') assert.doesNotMatch(body, /PRIVATE_ALGORITHM|PRIVATE_BACKEND|extensor-context/);
+      const { input } = JSON.parse(body);
       if (!Array.isArray(input)) throw Error();
       requests++;
       server.emit('responseReady', res, input.filter(i => i.type === 'function_call_output'));
@@ -65,6 +67,9 @@ export async function scriptedModel(signal: AbortSignal) {
       assert.ok(result, 'Codex did not report the requested tool result');
       const raw = typeof result.output === 'string' ? result.output : result.output.map(part => part.text).join('');
       return raw.replace(/^Wall time:[^\n]*\nOutput:\s*/, '').trim();
+    },
+    rejectRequest() {
+      response.writeHead(400, { 'Content-Type': 'application/json' }).end('{"error":{"message":"fixture rejection"}}');
     },
     finish() {
       emit({ type: 'message', role: 'assistant', id: 'msg_' + randomUUID(),

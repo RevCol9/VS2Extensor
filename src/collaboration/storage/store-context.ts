@@ -4,6 +4,7 @@ import {
   changed,
   integer,
   invalidInput,
+  notAuthorized,
   notFound,
   prerequisiteColumn,
   prerequisiteFields,
@@ -234,6 +235,10 @@ export function recordCompactionEvent(
     },
     () => {
       if (!ctx.exists('sessions', input.sessionId)) return notFound('Session not found.');
+
+      if (bindingId !== undefined && !ctx.database.prepare(
+        "SELECT 1 FROM sessions WHERE id = ? AND mode <> 'paused'"
+      ).get(input.sessionId)) return notAuthorized('Compaction target paused.');
 
       const existingEvent = ctx.database.prepare(`
         SELECT resulting_epoch, outcome FROM compaction_events
