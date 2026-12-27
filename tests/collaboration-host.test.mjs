@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1178,19 +1179,33 @@ test('M06-07 view teardown and root switches release only the current terminal c
 });
 
 /** @param {import('node:test').TestContext} t */
-async function setupPullStatus(t) {
-  const other = new CollaborationWorkerClient(WORKER_PATH);
+async function sourceWorker(t) {
+  const base = await mkdtemp(join(tmpdir(), 'extensor-pull-worker-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const entry = join(base, 'source.cjs');
+  const loader = createRequire(import.meta.url).resolve('tsx/cjs');
+  writeFileSync(entry, 'require(' + JSON.stringify(loader) + ');require(' +
+    JSON.stringify(resolve('src/worker/collaboration-worker.ts')) + ');');
+  return entry;
+}
+
+/** @param {import('node:test').TestContext} t
+ * @param {{workerPath?: string, restart?: HostDependencies['openPull']}} [options] */
+async function setupPullStatus(t, { workerPath = WORKER_PATH, restart } = {}) {
+  const other = new CollaborationWorkerClient(workerPath);
   t.after(() => other.dispose());
   /** @type {import('../src/collaboration/host/types').CollabPullStatusMessage[]} */
   const messages = [];
   /** @type {{ owner: string, bindingId: string, signal: AbortSignal, close: () => void, onClose: () => void,
-   *   connection: import('../src/collaboration/storage/worker-client').ProjectConnection }[]} */
+   *   current: () => Promise<boolean>, connection: import('../src/collaboration/storage/worker-client').ProjectConnection }[]} */
   const channels = [];
   const environmentId = 'local:win32';
   const env = await setupHost(t, {
-    multiRoot: true, environmentId, resolveRealPath: async path => path,
+    multiRoot: true, environmentId, resolveRealPath: async path => path, workerClient: new CollaborationWorkerClient(workerPath),
     onPullStatus(message) { messages.push(message); },
-    async openPull({ connection }, binding, signal, _current, onClose, owner) {
+    async openPull(active, binding, signal, current, onClose, owner) {
+      if (channels.length && restart) return restart(active, binding, signal, current, onClose, owner);
+      const { connection } = active;
       const key = { owner, bindingId: binding.id };
       const result = await connection.mutate('pull', { action: 'connect', ...key });
       if (!result.ok || result.data !== true) return false;
@@ -1201,7 +1216,7 @@ async function setupPullStatus(t) {
         onClose();
       };
       signal.addEventListener('abort', close, { once: true });
-      channels.push({ ...key, signal, close, onClose, connection });
+      channels.push({ ...key, signal, close, onClose, connection, current });
       return true;
     }
   });
@@ -1260,13 +1275,13 @@ async function setupPullStatus(t) {
     assert.ok(typeof data.pullVersion === 'number' && Number.isSafeInteger(data.pullVersion));
     return data.pullVersion;
   }
-  return { env, view, sessionId, peer, bind, send, start, status, messages };
+  return { env, view, sessionId, peer, bind, send, start, status, messages, channels };
 }
 
-/** @param {import('node:test').TestContext} t */
-async function setupModelHandoff(t) {
-  const { env, view, sessionId, peer, start } = await setupPullStatus(t);
-  const { connection, bindingId, owner } = await start();
+/** @param {import('node:test').TestContext} t @param {Parameters<typeof setupPullStatus>[1]} [options] */
+async function setupModelHandoff(t, options) {
+  const { env, view, sessionId, peer, start, messages } = await setupPullStatus(t, options);
+  const { connection, bindingId, owner, current, signal } = await start();
   const target = { groupId: 'g', membershipId: 'm' };
   assert.ok((await env.send(view, 'collab.saveProfile', { sessionId, name: '后处理', workNote: 'private-note' })).ok);
   assert.ok((await peer.mutate('createSession', {
@@ -1297,8 +1312,43 @@ async function setupModelHandoff(t) {
     return approved;
   }
   return { env, view, sessionId, peer, connection, channel: { bindingId, owner }, target, model, approve,
-    stateRevision: control.stateRevision };
+    stateRevision: control.stateRevision, current, signal, messages };
 }
+
+test('R05 #11 cancelled or unauthenticated restart preserves the live owner and its pending receipt', async t => {
+  let attempts = 0;
+  const { env, view, sessionId, connection, channel, approve, target, current, signal, messages } =
+    await setupModelHandoff(t, {
+      workerPath: await sourceWorker(t),
+      async restart(_active, _binding, _signal, _current, closed) {
+        await env.controller.recheckPulls();
+        if (++attempts === 2) closed(); // failed authentication, after the first modal cancellation
+        return false;
+      }
+    });
+  const grant = await approve([1]);
+  const budget = { ...channel, tokens: 4096, deadline: Date.now() + 30_000 };
+  const claim = await connection.mutate('pull', { ...budget, action: 'claim' });
+  assert.ok(claim.ok && claim.data && typeof claim.data === 'object');
+  const { planId } = claim.data;
+  const sent = await connection.mutate('pull', { ...budget, action: 'send', planId });
+  assert.ok(sent.ok && sent.data && typeof sent.data === 'object' && 'seqs' in sent.data);
+  const report = { ...channel, planId, seqs: sent.data.seqs };
+  const settled = await connection.mutate('pull', { ...report, action: 'settle', outcome: 'handedOff' });
+  assert.ok(settled.ok && settled.data === true);
+  for (let n = 1; n <= 2; n++) {
+    const result = await env.send(view, 'collab.openPull', { sessionId }, grant.stateRevision);
+    assert.equal(result.ok, false);
+    assert.equal(attempts, n);
+    assert.equal(signal.aborted, false);
+    assert.ok(await current());
+    assert.deepEqual(messages.map(m => m.pullStatus), ['connected']);
+  }
+  const ack = await connection.mutate('pull', { ...report, action: 'ack' });
+  assert.ok(ack.ok && ack.data === true);
+  const inbox = await connection.query('projectInbox', target);
+  assert.ok(inbox.ok && inbox.data.counts.received === 1);
+});
 
 test('M08-03 model history shows actual acknowledgements without granting the new format to postprocessing', async t => {
   const { env, view, sessionId, peer, connection, channel, model, approve } = await setupModelHandoff(t);

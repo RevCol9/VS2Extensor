@@ -417,7 +417,7 @@ export class CollaborationHostController {
     if (this.compactions.has(sessionId)) return unavailable();
     // Reserve the session before the first await. Supersede pending launches immediately,
     // but leave an established connection intact until its replacement is validated.
-    if (!this.pulls.connected(sessionId)) this.pulls.stop(sessionId);
+    this.pulls.cancelPending(sessionId);
     const start = Symbol();
     this.pullStarts.set(sessionId, start);
     const ownsStart = () => this.pullStarts.get(sessionId) === start;
@@ -435,8 +435,7 @@ export class CollaborationHostController {
         adapterId === 'codex' ? this.deps.openPull : undefined;
       if (!open || nativeAgentId !== null) return unavailable();
 
-      // From here the channel itself owns cancellation, including the native prompt and handshake.
-      this.pullStarts.delete(sessionId);
+      // Keep the reservation through the prompt and handshake so compaction cannot race the launch.
       const resultStatus = await this.pulls.open(sessionId, active, result.data, open,
         () => this.sameProject(active, version));
       if (resultStatus === 'cancelled') return cancelled();

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import { spawn } from 'node:child_process';
 import { getEventListeners } from 'node:events';
+import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 import { frameReader, matchesCodexThread, openPullChannel, toolList } from '../src/collaboration/adapters/context-mcp';
 import assert from 'node:assert/strict';
@@ -48,6 +49,45 @@ test('M08-02 failed launches close once without waiting for a handshake',
       abort.abort();
       assert.equal(onClose.mock.callCount(), 1);
       assert.equal(mutate.mock.callCount(), 0);
+    }
+  });
+
+test('R05 #11 Claude takes ownership only after the client passes initialize',
+  { skip: process.platform !== 'win32', timeout: 5000 }, async t => {
+    for (const version of ['wrong', '2.1.358']) {
+      const abort = new AbortController();
+      t.after(() => abort.abort());
+      /** @type {import('../src/collaboration/storage/store-pull').PullCommand[]} */
+      const commands = [];
+      const connected = await openPullChannel({
+        claudeRoot: 'D:/synthetic', bindingId: 'bound', threadId: 'root', owner: 'candidate',
+        signal: abort.signal, current: async () => true,
+        connection: {
+          isActive: () => true,
+          async mutate(_operation, command) {
+            commands.push(command);
+            return { ok: true, data: true, stateRevision: 1, replayed: false };
+          }
+        },
+        async launch(env) {
+          const peer = createConnection(env.EXTENSOR_PIPE);
+          t.after(() => { peer.destroy(); });
+          peer.write(JSON.stringify({ ticket: env.EXTENSOR_TICKET, pid: 42, claudeSession: 'root' }) + '\n');
+          peer.once('data', data => {
+            assert.equal(data.toString(), 'ready\n');
+            assert.deepEqual(commands, []);
+            peer.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
+              params: { protocolVersion: '2025-06-18', clientInfo: { name: 'claude-code', version } } }) + '\n');
+          });
+          return 42;
+        }
+      });
+      assert.equal(connected, version === '2.1.358');
+      abort.abort();
+      const key = { bindingId: 'bound', owner: 'candidate' };
+      assert.deepEqual(commands, connected ? [
+        { ...key, action: 'connect', adapterId: 'claude-code' }, { ...key, action: 'disconnect' }
+      ] : []);
     }
   });
 

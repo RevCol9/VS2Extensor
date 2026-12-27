@@ -97,7 +97,7 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
   const interrupted = new Set<() => void>();
   let peer: Socket | undefined;
   let closed = false;
-  let authenticated = false;
+  let connecting = false;
   let active = false;
   let finish!: (ok: boolean) => void;
   const ready = new Promise<boolean>(resolve => { finish = resolve; });
@@ -116,9 +116,16 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     // The Worker only accepts delivery reports while this owner is still connected.
     for (const interrupt of interrupted) interrupt();
     peer?.destroy();
-    if (authenticated && connection.isActive()) void mutate({ action: 'disconnect' }).catch(() => {});
+    if (connecting && connection.isActive()) void mutate({ action: 'disconnect' }).catch(() => {});
     finish(false);
     options.onClose?.();
+  }
+
+  async function connect() {
+    // Queue a matching disconnect even if the terminal closes before the Worker replies.
+    connecting = true;
+    const result = await mutate(proofs ? { action: 'connect', adapterId: 'claude-code' } : { action: 'connect' });
+    return result.ok && result.data === true;
   }
 
   function receiveProof(socket: Socket) {
@@ -202,7 +209,7 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
       close();
     }
   }
-  function dispatch(msg: RecordValue) {
+  async function dispatch(msg: RecordValue) {
     const { id, method, params } = msg;
     if (id === undefined) return;
     if (msg.jsonrpc !== '2.0' || !(Number.isSafeInteger(id) || typeof id === 'string' && id.length <= 128)) {
@@ -211,8 +218,13 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     if (method === 'initialize' && !initialized && record(params) &&
         typeof params.protocolVersion === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(params.protocolVersion)) {
       if (proofs) {
+        // Claude identifies its client only after the relay receives ready. Do not replace
+        // the previous owner on a bad version, a stalled initialize or a closed prompt.
         const info = params.clientInfo;
-        if (!record(info) || info.name !== 'claude-code' || info.version !== '2.1.358') return close();
+        if (!record(info) || info.name !== 'claude-code' || info.version !== '2.1.358' || busy) return close();
+        busy = true;
+        if (!await options.current() || !usable() || !await connect() || !usable()) return close();
+        busy = false;
         clearTimeout(timer);
         finish(true);
       }
@@ -274,16 +286,14 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
         let msg: unknown;
         try { if (line !== null) msg = JSON.parse(line); } catch { /* reject this frame */ }
         if (!record(msg)) return active ? reply(null, null, -32700) : close();
-        if (active) return dispatch(msg);
+        if (active) return void dispatch(msg).catch(close);
         if (waiting || msg.ticket !== ticket || !Number.isSafeInteger(msg.pid) ||
             (proofs ? msg.claudeSession !== options.threadId : 'claudeSession' in msg)) return close();
         waiting = true;
         const pid = msg.pid;
         void (async () => {
           if (await launched !== pid || !usable() || !await options.current() || !usable()) return close();
-          authenticated = true;
-          const result = await mutate(proofs ? { action: 'connect', adapterId: 'claude-code' } : { action: 'connect' });
-          if (!result.ok || result.data !== true || !usable()) return close();
+          if (!proofs && (!await connect() || !usable())) return close();
           active = true;
           socket.write('ready\n');
           if (!proofs) {
