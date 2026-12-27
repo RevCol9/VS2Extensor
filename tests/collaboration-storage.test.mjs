@@ -310,7 +310,12 @@ test('F03 handoff source, target and receipts share a WAL snapshot during withdr
     assert.equal(next.stateRevision, before + 3);
     assert.equal(next.data.handoffTarget?.membership?.membershipId, 'member-new');
     assert.deepEqual(next.data.handoffTarget?.receivedSeqs, []);
-    assert.deepEqual(next.data.revisions.map(r => [r.status, r.body]), [['withdrawn', ''], ['withdrawn', '']]);
+    // A cleared revision is excluded from handoff but retained as a personal restore reminder.
+    assert.deepEqual(next.data.revisions.map(r => [r.seq, r.status, r.body]), [[1, 'withdrawn', '']]);
+    const personal = assertResult(reader.getRestoreBundle('session-a'));
+    assert.equal(personal.stateRevision, next.stateRevision);
+    assert.deepEqual(personal.data.revisions.map(r => [r.seq, r.status, r.subject, r.body]),
+      [[1, 'withdrawn', 'api.one', ''], [2, 'withdrawn', '', '']]);
   } finally {
     reader.close();
     writer.close();
