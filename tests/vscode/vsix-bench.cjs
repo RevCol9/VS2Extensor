@@ -108,10 +108,16 @@ function createHarness(puppeteer, root, child) {
 
 /** @param {Harness['wait']} wait @param {Frame} frame @param {string} expected @param {string} label */
 async function waitText(wait, frame, expected, label, timeout = 20000) {
-  return wait(label || ('text: ' + expected), async () => {
-    const text = await frame.evaluate(() => document.body.innerText);
-    return text.includes(expected);
-  }, timeout);
+  let summary = '';
+  try {
+    await wait(label, async () => {
+      const text = await frame.evaluate(() => document.body.innerText);
+      summary = text.slice(0, 300);
+      return text.includes(expected);
+    }, timeout);
+  } catch (error) {
+    throw new Error(label + ' — last synthetic view: ' + summary, { cause: error });
+  }
 }
 
 /** @param {Frame} frame @param {string} label */
@@ -201,8 +207,24 @@ exports.measureSampleS = measureSampleS;
 function clickButton(selector) {
   const button = document.querySelector(selector);
   if (!(button instanceof HTMLButtonElement)) throw new Error('Missing button ' + selector);
+  if (button.disabled) throw new Error('Disabled button ' + selector);
   button.scrollIntoView({ block: 'center' });
   button.click();
+}
+
+/** @param {Harness['wait']} wait @param {Frame} frame @param {string} value */
+async function saveProfile(wait, frame, value) {
+  await frame.evaluate(editRules, value);
+  const start = performance.now();
+  await frame.evaluate(clickButton, '#collab-main form button[type="submit"]');
+  await wait('saved profile readback', () => frame.evaluate(expected => {
+    const rules = document.querySelector('#collab-main form textarea');
+    const save = document.querySelector('#collab-main form button[type="submit"]');
+    return rules instanceof HTMLTextAreaElement && rules.value === expected &&
+      save instanceof HTMLButtonElement && !save.disabled &&
+      document.querySelector('#notice-slot .banner-title')?.textContent === '已保存会话档案';
+  }, value));
+  return performance.now() - start;
 }
 
 /** @param {string} value */
@@ -328,15 +350,7 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
     await waitText(h.wait, frame, '私有会话规则', 'member detail opened');
     const saveSamples = [];
     for (let i = 0; i < 23; i++) {
-      await frame.evaluate(editRules, 'M04-11 bench save iteration ' + i);
-      const t0 = performance.now();
-      await frame.evaluate(clickButton, '#collab-main form button[type="submit"]');
-      await waitText(h.wait, frame, '已保存会话档案', 'save commit ' + i);
-      const elapsed = performance.now() - t0;
-      await h.wait('save form ready ' + i, () => frame.evaluate(() => {
-        const btn = document.querySelector('#collab-main form button[type="submit"]');
-        return btn instanceof HTMLButtonElement && !btn.disabled;
-      }));
+      const elapsed = await saveProfile(h.wait, frame, 'M04-11 bench save iteration ' + i);
       if (i >= 3) saveSamples.push(elapsed);
     }
     await frame.evaluate(clickButton, '#btn-page-back');
@@ -355,11 +369,7 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
     await waitText(h.wait, frame, '私有会话规则', 'concurrent open detail during heavy scan');
     const concurrentOpenDetailMs = +(performance.now() - concOpenStart).toFixed(2);
 
-    await frame.evaluate(editRules, 'Edited concurrently during 100k usage scan');
-    const concSaveStart = performance.now();
-    await frame.evaluate(clickButton, '#collab-main form button[type="submit"]');
-    await waitText(h.wait, frame, '已保存会话档案', 'concurrent save during heavy scan');
-    const concurrentSaveMs = +(performance.now() - concSaveStart).toFixed(2);
+    const concurrentSaveMs = +(await saveProfile(h.wait, frame, 'Edited concurrently during 100k usage scan')).toFixed(2);
     await frame.evaluate(clickButton, '#btn-page-back');
     await waitText(h.wait, frame, '组内会话', 'back after concurrent save');
 

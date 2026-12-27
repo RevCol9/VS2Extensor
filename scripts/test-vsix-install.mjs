@@ -1,3 +1,5 @@
+// node --import tsx/esm scripts/test-vsix-install.mjs "<Code.exe>" . "<package.vsix>"
+// Keep Puppeteer's CommonJS browser callbacks out of the TS transpiler.
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
