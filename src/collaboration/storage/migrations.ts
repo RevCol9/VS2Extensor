@@ -55,6 +55,7 @@ const revisionReferenceIndexes = {
 
 const claimsIndex = 'CREATE INDEX claims_plan ON context_claims(plan_id)';
 const dependenciesIndex = 'CREATE INDEX dependencies_by_required ON revision_dependencies(group_id, required_seq)';
+const pagedDependenciesIndex = 'CREATE INDEX dependencies_by_required ON revision_dependencies(group_id, required_seq, seq)';
 const bindingColumns = 'session_id, id, environment_id, adapter_id, installation_id, native_session_id, native_agent_id';
 const claimColumns = 'group_id, member_id, seq, binding_id, plan_id, owner, digest, lease_until_ms';
 
@@ -359,11 +360,17 @@ export const MIGRATIONS = Object.freeze<Migration[]>([
   },
   {
     version: 11,
-    schema: { tables: {
-      revision_labels: 'group_id, seq, category, favorite',
-      revision_tags: 'group_id, seq, position, tag'
-    } },
+    schema: {
+      tables: {
+        revision_labels: 'group_id, seq, category, favorite',
+        revision_tags: 'group_id, seq, position, tag'
+      },
+      indexes: { dependencies_by_required: pagedDependenciesIndex }
+    },
     up(database) {
+      // Keep the reverse lookup prefix and seek directly to the next dependent.
+      database.exec('DROP INDEX dependencies_by_required');
+      database.exec(pagedDependenciesIndex);
       database.exec(`
         CREATE TABLE revision_labels (
           group_id TEXT NOT NULL,

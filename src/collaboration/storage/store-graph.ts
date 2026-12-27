@@ -1,6 +1,6 @@
 import { integer, invalidInput, revisionStatus, storeFailure, text, type StoreContext } from './store-helpers';
 import type { MemberSummary, RevisionSummary, StorageResult } from './types';
-import { isOpaqueId, isPageSize, isSequence, isTimestamp } from './validation';
+import { isOpaqueId, isPageSize, isSequence, isTimestamp, limits } from './validation';
 
 export interface RevisionImpactQuery {
   groupId: string;
@@ -21,7 +21,7 @@ interface Page<T> {
 }
 
 type Entry = Pick<RevisionSummary, 'seq' | 'title' | 'topic'>;
-export type RevisionGraphPage = Page<Entry & Pick<RevisionSummary, 'status'>>;
+export type RevisionGraphPage = Page<Entry & Pick<RevisionSummary, 'status'> & { blocked?: true }>;
 export type RevisionImpactPage = Page<Entry & {
   memberCount: number;
   members: Pick<MemberSummary, 'name' | 'sessionId'>[];
@@ -55,7 +55,8 @@ export function isRevisionImpactQuery(value: unknown): value is RevisionImpactQu
 }
 
 function readPage<T extends Entry>(
-  ctx: StoreContext, query: RevisionImpactQuery, sql: string, project: (entry: Entry, row: Record<string, unknown>) => T
+  ctx: StoreContext, query: RevisionImpactQuery, sql: string, project: (entry: Entry, row: Record<string, unknown>) => T,
+  checkHidden?: () => boolean
 ): StorageResult<Page<T>> {
   const { groupId, seq, expectedStateRevision, afterSeq = 0, limit = 20 } = query;
   return ctx.read<Page<T>>(revision => {
@@ -63,10 +64,11 @@ function readPage<T extends Entry>(
     if (!ctx.database.prepare("SELECT 1 FROM revisions WHERE group_id = ? AND seq = ? AND body <> ''").get(groupId, seq)) {
       throw storeFailure('NOT_FOUND', 'Revision not found.');
     }
-    // Both queries collapse inaccessible links into one leading NULL, independent of the visible cursor.
-    const rows = ctx.database.prepare(sql).all({ groupId, seq, afterSeq, take: limit + 2 });
-    const unavailable = rows[0]?.seq === null;
-    if (unavailable) rows.shift();
+    // Impact folds hidden links into a leading NULL. Graph pages seek only visible rows.
+    const take = limit + (checkHidden ? 1 : 2);
+    const rows = ctx.database.prepare(sql).all({ groupId, seq, afterSeq, take });
+    const unavailable = checkHidden ? checkHidden() : rows[0]?.seq === null;
+    if (rows[0]?.seq === null) rows.shift();
     const items = rows.slice(0, limit).map(row => project({
       seq: integer(row.seq), title: text(row.title), topic: text(row.topic)
     }, row));
@@ -81,17 +83,47 @@ function readPage<T extends Entry>(
 // Without statistics SQLite can otherwise scan the whole group's covering index for every parent.
 const dependents = 'revision_dependencies d INDEXED BY dependencies_by_required';
 
+// A missing parent collapses to NULL and stops that branch. Include the dependent in the handoff limit.
+const blocked = `(
+  WITH RECURSIVE needed(seq) AS (
+    SELECT r.seq
+    UNION
+    SELECT p.seq FROM needed n
+    CROSS JOIN revision_dependencies dep ON dep.group_id = $groupId AND dep.seq = n.seq
+    LEFT JOIN revisions p ON p.group_id = dep.group_id AND p.seq = dep.required_seq
+      AND p.status = 'active' AND p.body <> ''
+    LIMIT ${limits.receipts + 1}
+  )
+  SELECT COUNT(*) > ${limits.receipts} OR COUNT(seq) <> COUNT(*) FROM needed
+)`;
+
+// The warning applies to every cursor. Keep only the last snapshot's bit, never hidden IDs or counts.
+const lastVisibility = new WeakMap<StoreContext, { key: string; unavailable: boolean }>();
+
 export function getRevisionGraph(ctx: StoreContext, query: RevisionGraphQuery): StorageResult<RevisionGraphPage> {
   if (!isRevisionGraphQuery(query)) return invalidInput('Invalid revision graph query.');
   const [edges, from, to] = query.direction === 'up'
     ? ['revision_dependencies d', 'seq', 'required_seq'] : [dependents, 'required_seq', 'seq'];
+  const visible = `revisions r ON r.group_id = d.group_id AND r.seq = d.${to} AND r.body <> ''`;
+  const anchor = `d.group_id = $groupId AND d.${from} = $seq`;
   return readPage(ctx, query, `
-    SELECT DISTINCT r.seq, r.title, r.topic, r.status
-    FROM ${edges}
-    LEFT JOIN revisions r ON r.group_id = d.group_id AND r.seq = d.${to} AND r.body <> ''
-    WHERE d.group_id = $groupId AND d.${from} = $seq AND (r.seq IS NULL OR r.seq > $afterSeq)
-    ORDER BY r.seq LIMIT $take
-  `, (entry, row) => ({ ...entry, status: revisionStatus(row.status) }));
+    SELECT r.seq, r.title, r.topic, r.status, CASE WHEN r.status = 'active' THEN ${blocked} END AS blocked
+    FROM ${edges} CROSS JOIN ${visible}
+    WHERE ${anchor} AND d.${to} > $afterSeq
+    ORDER BY d.${to} LIMIT $take
+  `, (entry, row) => ({
+    ...entry, status: revisionStatus(row.status), ...(row.blocked === 1 && { blocked: true as const })
+  }), () => {
+    const { groupId, seq, direction, expectedStateRevision } = query;
+    const key = `${expectedStateRevision}:${direction}:${seq}:${groupId}`;
+    const last = lastVisibility.get(ctx);
+    if (last?.key === key) return last.unavailable;
+    const unavailable = !!ctx.database.prepare(`
+      SELECT 1 FROM ${edges} LEFT JOIN ${visible} WHERE ${anchor} AND r.seq IS NULL LIMIT 1
+    `).get({ groupId, seq });
+    lastVisibility.set(ctx, { key, unavailable });
+    return unavailable;
+  });
 }
 
 // One live membership per session and one subscription per membership/topic make this set unique.

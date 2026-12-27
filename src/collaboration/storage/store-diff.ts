@@ -63,18 +63,18 @@ export function getRevisionDiff(ctx: StoreContext, query: RevisionDiffQuery): St
   const { groupId, seq, expectedStateRevision, compareSeq } = query;
   return ctx.read<RevisionDiff>(revision => {
     if (revision !== expectedStateRevision) throw storeFailure('CONFLICT', 'Project state changed.');
-    // A subject can restart after withdrawal. Follow only visible base links, stopping at the target.
+    // Drive both lookups from visible history. Otherwise SQLite can rescan the group for every base.
     const [current, previous] = ctx.database.prepare(`
       WITH RECURSIVE history(seq, subject, base_seq, target) AS (
         SELECT seq, subject, base_seq, coalesce($compareSeq, base_seq) FROM revisions
         WHERE group_id = $groupId AND seq = $seq AND body <> ''
         UNION ALL
         SELECT r.seq, r.subject, r.base_seq, h.target FROM history h
-        JOIN revisions r ON r.group_id = $groupId AND r.seq = h.base_seq AND r.subject = h.subject
+        CROSS JOIN revisions r ON r.group_id = $groupId AND r.seq = h.base_seq AND r.subject = h.subject
         WHERE h.base_seq >= h.target AND r.body <> ''
       )
       SELECT r.seq, r.title, r.body, h.target IS NOT NULL AS has_target
-      FROM history h JOIN revisions r ON r.group_id = $groupId AND r.seq = h.seq
+      FROM history h CROSS JOIN revisions r ON r.group_id = $groupId AND r.seq = h.seq
       WHERE h.seq IN ($seq, h.target) ORDER BY h.seq DESC
     `).all({ groupId, seq, compareSeq: compareSeq ?? null });
     if (!current || (compareSeq !== undefined && !previous)) throw storeFailure('NOT_FOUND', 'Revision not found.');

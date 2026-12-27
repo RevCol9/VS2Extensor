@@ -156,13 +156,24 @@ test('M09-03 switches direction, browses one layer at a time, restores the curso
   assert.equal(ui.pendingRequests.size, 0);
 });
 
-test('M09-04 pages only present impact rows and distinguishes the visible sample from the member total', async () => {
+test('M09-03 marks an active revision with a broken prerequisite chain as blocked', async () => {
   const ui = insightsUi();
-  const members = Array.from({ length: 5 }, (_, i) => ({ name: '成员' + i, sessionId: 'private-id-' + i }));
+  ui.click('btn-revision-graph');
+  const blocked = { ...item, seq: 3, status: 'active', blocked: true };
+  await ui.request('Graph', { direction: 'up' })({ graph: { items: [blocked] } });
+  assert.match(ui.text(), /后处理.*前置失效/);
+  assert.doesNotMatch(ui.text(), /生效中/);
+});
+
+test('M09-04 distinguishes same-name sessions in a paged sample and keeps the member total', async () => {
+  const ui = insightsUi();
+  const members = Array.from({ length: 5 }, (_, i) => ({
+    name: '成员' + (i === 1 ? 0 : i), sessionId: 'private-id-' + String(i).padStart(6, '0')
+  }));
   const impact = { items: [{ seq: 12, title: '回归测试', topic: 'test', memberCount: 7, members }], nextSeq: 12 };
   ui.click('btn-revision-impact');
   await ui.request('Impact')({ impact });
-  assert.match(ui.text(), /直接基版.*不会修改依赖或回执.*回归测试.*待核实 7 人.*成员0.*成员4/);
+  assert.match(ui.text(), /直接基版.*不会修改依赖或回执.*回归测试.*待核实 7 人.*成员0 #000000、成员0 #000001.*成员4 #000004 等/);
   assert.doesNotMatch(ui.text(), /private-id/);
   ui.persistUiState();
   ui.click('btn-next-impact');

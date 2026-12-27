@@ -52,7 +52,8 @@ export const COLLAB_INSIGHTS_PAGES_SCRIPT = `
       }
       return (data.nextSeq === undefined || seq(data.nextSeq)) && Array.isArray(data.items) && data.items.every(item => {
         if (typeof item?.topic !== 'string') return false;
-        if (mode === 'graph') return entry(item, ['topic', 'status']) &&
+        if (mode === 'graph') return entry(item, ['topic', 'status', 'blocked']) &&
+          (item.blocked === undefined || (item.blocked === true && item.status === 'active')) &&
           ['active', 'review', 'replaced', 'withdrawn'].includes(item.status) &&
           (view.direction === 'up' ? item.seq < view.seq : item.seq > view.seq);
         return entry(item, ['topic', 'memberCount', 'members']) && Number.isSafeInteger(item.memberCount) &&
@@ -202,8 +203,9 @@ export const COLLAB_INSIGHTS_PAGES_SCRIPT = `
         head.append(insightDetail(page, item));
         row.append(head, element('div', 'row-sub', topicLabel(item.topic)));
         if (graph) {
-          const active = item.status === 'active';
-          head.append(element('span', active ? 'tag ok' : 'tag critical', revisionStatusLabel(item.status)));
+          const active = item.status === 'active' && !item.blocked;
+          head.append(element('span', active ? 'tag ok' : 'tag critical',
+            item.blocked ? '前置失效' : revisionStatusLabel(item.status)));
           const nav = element('div', 'btn-row');
           nav.append(revisionButton('graph-focus-' + item.seq, '以 v' + item.seq + ' 为中心', () => {
             page.trail.push({ seq, direction, cursors });
@@ -212,7 +214,7 @@ export const COLLAB_INSIGHTS_PAGES_SCRIPT = `
           row.append(nav);
         } else {
           head.append(element('span', 'tag' + (item.memberCount ? ' critical' : ''), '待核实 ' + item.memberCount + ' 人'));
-          const names = item.members.map(member => member.name);
+          const names = item.members.map(member => member.name + ' #' + shortId(member.sessionId));
           if (names.length) row.append(element('div', 'row-sub timeline-source',
             names.join('、') + (item.memberCount > names.length ? ' 等' : '')));
         }

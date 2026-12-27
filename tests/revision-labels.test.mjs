@@ -48,8 +48,11 @@ test('M09-05 v11 verifies and rolls back both tables, preserving v10 state and h
   assert.ok(!broken.ok && broken.migrationPhase === 'verify' && broken.code === 'SCHEMA_UNKNOWN');
   assert.equal(readUserVersion(db), 10);
   assert.ok(runMigrations(db, projectId, { migrations: v10 }).ok);
+  const reverseKeys = () => db.prepare("PRAGMA index_info('dependencies_by_required')").all().map(row => row.name);
+  assert.deepEqual(reverseKeys(), ['group_id', 'required_seq']);
   assert.deepEqual(runMigrations(db, projectId, { migrations: MIGRATIONS.slice(0, 11) }),
     { ok: true, version: 11, stateRevision: 7, upgraded: true });
+  assert.deepEqual(reverseKeys(), ['group_id', 'required_seq', 'seq']);
   assert.equal(db.prepare('SELECT body FROM revisions').get()?.body, 'Body');
   assert.equal(db.prepare('SELECT 1 FROM revision_labels').get(), undefined);
   assert.throws(() => db.exec("INSERT INTO revision_labels VALUES ('other', 1, '', 1)"), /FOREIGN KEY/);

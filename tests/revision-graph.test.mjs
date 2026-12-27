@@ -54,11 +54,49 @@ test('M09-03 shows only direct visible edges in this group, including historical
     { seq: 2, title: '阈值', topic: 'api', status: 'withdrawn' }
   ] });
   const down = ok(getRevisionGraph(ctx, { ...query, direction: 'down', limit: 1 })).data;
-  assert.deepEqual(down, { items: [{ seq: 4, title: '校验', topic: 'api', status: 'active' }], nextSeq: 4 });
+  assert.deepEqual(down, { items: [{ seq: 4, title: '校验', topic: 'api', status: 'active', blocked: true }], nextSeq: 4 });
   assert.deepEqual(ok(getRevisionGraph(ctx, { ...query, direction: 'down', afterSeq: down.nextSeq })).data,
     { items: [{ seq: 6, title: '待审', topic: 'api', status: 'review' }] });
   assert.deepEqual(ok(getRevisionGraph(ctx, { ...query, seq: 7, direction: 'down' })).data, { items: [] });
   assert.deepEqual(ok(getRevisionImpact(ctx, query)).data.items.map(r => r.seq), [4, 5]);
+});
+
+test('M09-03 checks active ancestors through a diamond, stopping at erased links and the legacy handoff limit', t => {
+  const { db, ctx, store } = setup(t, 0, 102);
+  db.exec(`
+    INSERT INTO revision_dependencies SELECT group_id, seq, seq - 1 FROM revisions WHERE seq > 1;
+    INSERT INTO revision_dependencies VALUES ('main', 100, 1);
+  `);
+  const up = { ...anchor, direction: /** @type {const} */ ('up') };
+  assert.equal(ok(getRevisionGraph(ctx, { ...up, seq: 101 })).data.items[0].blocked, undefined);
+  assert.equal(ok(getRevisionGraph(ctx, { ...up, seq: 102 })).data.items[0].blocked, true);
+  const { stateRevision } = ok(store.deleteRevisionContent({ groupId: 'main', requestId: 'erase', seq: 1 }));
+  const current = { ...up, expectedStateRevision: stateRevision };
+  assert.deepEqual(ok(getRevisionGraph(ctx, { ...current, seq: 4 })).data, {
+    items: [{ seq: 3, title: 'Revision 3', topic: 'api', status: 'active', blocked: true }]
+  });
+  assert.deepEqual(ok(getRevisionGraph(ctx, { ...current, seq: 2 })).data, { items: [], unavailable: true });
+});
+
+test('M09-03 keeps one hidden warning across visible cursors and invalidates it after a clear', t => {
+  const { db, ctx, store } = setup(t, 0, 8);
+  db.exec('INSERT INTO revision_dependencies SELECT group_id, seq, 1 FROM revisions WHERE seq > 1');
+  const query = { ...anchor, direction: /** @type {const} */ ('down'), limit: 2 };
+  assert.equal(ok(getRevisionGraph(ctx, query)).data.unavailable, undefined);
+  for (const seq of [2, 5, 8]) {
+    query.expectedStateRevision = ok(store.deleteRevisionContent({ groupId: 'main', requestId: 'e' + seq, seq })).stateRevision;
+  }
+  const { calls } = traceStatements(db);
+  const first = ok(getRevisionGraph(ctx, query)).data;
+  assert.deepEqual(first.items.map(item => item.seq), [3, 4]);
+  assert.equal(first.nextSeq, 4);
+  assert.equal(first.unavailable, true);
+  const last = ok(getRevisionGraph(ctx, { ...query, afterSeq: first.nextSeq })).data;
+  assert.deepEqual(last.items.map(item => item.seq), [6, 7]);
+  assert.equal(last.nextSeq, undefined);
+  assert.equal(last.unavailable, true);
+  assert.deepEqual(ok(getRevisionGraph(ctx, { ...query, afterSeq: 7 })).data, { items: [], unavailable: true });
+  assert.equal(calls.filter(sql => sql.includes('r.seq IS NULL')).length, 1);
 });
 
 test('M09-04 merges the anchor and direct base branches, deduplicates diamonds and uses current subscribers', t => {
@@ -119,7 +157,7 @@ test('M09-03/04 block erased and missing paths, hide their identities and reject
   `);
   const current = { ...query, expectedStateRevision };
   assert.deepEqual(ok(getRevisionGraph(ctx, { ...current, direction: 'down' })).data, {
-    items: [{ seq: 4, title: '独立分支', topic: 'api', status: 'active' }], unavailable: true
+    items: [{ seq: 4, title: '独立分支', topic: 'api', status: 'active', blocked: true }], unavailable: true
   });
   assert.deepEqual(ok(getRevisionImpact(ctx, current)).data, {
     items: [{ seq: 4, title: '独立分支', topic: 'api', memberCount: 0, members: [] }], unavailable: true
@@ -185,6 +223,10 @@ test('M09-03/04 page large fan-outs with bounded reads and at most five distinct
     assert.equal(new Set(item.members.map(m => m.sessionId)).size, 5);
   }
   assert.ok(calls.length <= 12);
-  const recursive = plans().find(plan => plan.includes('RECURSIVE STEP'));
+  const queries = plans();
+  const graph = queries.find(plan => plan.includes('SCAN needed'))?.join('\n') ?? '';
+  assert.match(graph, /dependencies_by_required .*required_seq=\? AND seq>\?/);
+  assert.doesNotMatch(graph, /USE TEMP B-TREE FOR (DISTINCT|ORDER BY)/);
+  const recursive = queries.find(plan => plan.includes('SCAN parent'));
   assert.match(recursive?.join('\n') ?? '', /dependencies_by_required .*required_seq=\?/);
 });

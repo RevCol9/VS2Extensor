@@ -12,10 +12,10 @@ function success(result) {
 }
 
 /** @param {import('node:test').TestContext} t */
-function setup(t) {
+function setup(t, revisions = 3) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  seed(db, { name: 'diff', members: 1, revisions: 3, active: 3 });
+  seed(db, { name: 'diff', members: 1, revisions, active: revisions });
   const store = new CollaborationStore(db, projectId, ':memory:');
   const ctx = store['ctx'];
   let expectedStateRevision = 0;
@@ -64,6 +64,21 @@ test('M09-02 compares visible history and only direct prerequisites in one read-
   assert.deepEqual(success(diff(4)).data, {
     after: before, added: [{ seq: 1, title: 'Revision 1' }, { seq: 3, title: 'Revision 3' }], removed: []
   });
+});
+
+test('M09-02 both lookups seek by revision sequence across a long replacement history', t => {
+  const { db, diff } = setup(t, 1800);
+  db.exec(`
+    UPDATE revisions SET status = 'replaced' WHERE seq < 1800;
+    UPDATE revisions SET subject = 'boxes', base_seq = NULLIF(seq - 1, 0);
+    PRAGMA query_only = ON;
+  `);
+  const { plans } = traceStatements(db);
+  const { before, after } = success(diff(1800, 1)).data;
+  assert.equal(before?.seq, 1);
+  assert.equal(after.seq, 1800);
+  const history = plans().find(plan => plan.includes('RECURSIVE STEP'));
+  assert.equal(history?.filter(step => /^SEARCH r .*\bseq=\?/.test(String(step))).length, 2, history?.join('\n'));
 });
 
 test('M09-02 erasure hides prerequisite identities, blocks traversal and invalidates prior results', t => {
