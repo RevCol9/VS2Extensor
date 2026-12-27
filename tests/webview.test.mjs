@@ -241,7 +241,7 @@ test('M06-04 critical approval is opt-in per revision and only sends preview ref
   const preview = { groupId: 'G', membershipId: 'A', targetAgent: 'Codex', previewId: 'preview-1', seqs: [1, 2],
     approval: { bindingSuffix: '12345678', criticalSeqs: [1, 2] } };
   const inbox = inboxResponse('A').data.inbox;
-  state.stack.push({ page: { groupId: 'G', receiver: { membershipId: 'A', inbox, selectedSeqs: new Set([1, 2]), preview } } });
+  state.stack.push({ page: { groupId: 'G', receiver: { membershipId: 'A', sessionId: 'A', inbox, selectedSeqs: new Set([1, 2]), preview } } });
   renderWorkspace();
   const grant = nodes.get('btn-approve-context');
   await grant();
@@ -512,6 +512,46 @@ test('M04-R3 pending pages retain selections and discard them on revision drift'
   await stale;
   assert.equal(page.receiver.inbox.items.length, 1);
   assert.equal(page.receiver.revision, 8);
+});
+
+test('R03 a submitted receipt survives new checkbox state but never confirms the new selection', async () => {
+  for (const review of [false, true]) {
+    const { state, nodes, requests, renderWorkspace, notices } = sessionUi();
+    state.stack.push({ page: { groupId: 'G', kind: 'syncChecklist' } });
+    renderWorkspace();
+    const initial = inboxResponse('A');
+    initial.data.inbox.items.unshift({ seq: 2, risk: 'normal', state: 'approval' });
+    initial.data.inbox.counts.total = 2;
+    requests[0].resolve(initial);
+    await setImmediate();
+    nodes.get('input:change')();
+    if (review) {
+      const preview = nodes.get('btn-gen-preview')();
+      requests.at(-1)?.resolve({ ok: true, data: { groupId: 'G', membershipId: 'A', seqs: [1], stateRevision: 7 } });
+      await preview;
+    }
+    const confirming = nodes.get(review ? 'btn-confirm-receipt' : 'btn-quick-confirm')();
+    const receipt = requests[requests.length - 1];
+    nodes.get('btn-select-normal')();
+    assert.deepEqual([...state.stack[0].page.receiver.selectedSeqs], [1, 2]);
+    assert.equal(nodes.has('btn-confirm-receipt'), false);
+    assert.equal(receipt.type, 'collab.confirmReceipt');
+    assert.deepEqual([...receipt.payload.seqs], [1]);
+    receipt.resolve({ ok: true, stateRevision: 8 });
+    await confirming;
+    const refresh = requests[requests.length - 1];
+    assert.equal(refresh.type, 'collab.getSession');
+    assert.equal(refresh.payload.pendingOnly, true);
+    const fresh = inboxResponse('A');
+    fresh.data.inbox.items[0].seq = 2;
+    refresh.resolve({ ...fresh, stateRevision: 8 });
+    await setImmediate();
+    const receiver = state.stack[0].page.receiver;
+    assert.equal(receiver.revision, 8);
+    assert.equal(receiver.selectedSeqs.size, 0);
+    assert.equal(receiver.inbox.items[0].seq, 2);
+    assert.match(notices.at(-1) ?? '', /已记录手工接收回执/);
+  }
 });
 
 test('M04-R3 delayed pending page cannot transfer selections to another receiver', async () => {
@@ -1534,7 +1574,7 @@ test('M08-06 handoff identifies the bound Claude Code root and keeps manual copy
     const { state, nodes, requests, renderWorkspace, hints } = sessionUi();
     const preview = { previewId: 'p1', targetName: '测试', targetRole: '核验', targetAgent, seqs: [1],
       approval: { bindingSuffix: '12345678', criticalSeqs: [] } };
-    state.stack.push({ page: { groupId: 'G', receiver: { membershipId: 'A', inbox: inboxResponse('A').data.inbox,
+    state.stack.push({ page: { groupId: 'G', receiver: { membershipId: 'A', sessionId: 'A', inbox: inboxResponse('A').data.inbox,
       selectedSeqs: new Set([1]), preview } } });
     renderWorkspace();
     assert.equal(nodes.has('btn-approve-context'), targetAgent === 'Claude Code');
@@ -1663,6 +1703,54 @@ test('M08-07 saved desktop and CLI sessions guide manual copy and explicit recei
     await setImmediate();
     assert.match(ui.text(), /暂无待收修订.*已接收 · 手工核实/);
     assert.doesNotMatch(ui.text(), /核实与交接/);
+    assert.equal(ui.pendingRequests.size, 0);
+  }
+});
+
+test('R03 refreshing agy CLI rechecks receipts, cleared bodies and same-revision delivery evidence', async () => {
+  const member = { ...pendingMember, agent: 'agy CLI' };
+  const { sessionId, membershipId, agent } = member;
+  for (const change of ['received', 'cleared', 'evidence', 'unchanged']) {
+    const ui = await pendingUi([pendingPeer, member]);
+    const { detail, inbox } = pendingSession().data;
+    detail.session.agent = agent;
+    const query = { sessionId, pendingOnly: true };
+    const item = inbox.items[0];
+    ui.pushPage({ kind: 'syncChecklist', groupId: 'A', initialMemberId: membershipId });
+    ui.request('getSession', query)({ ok: true, stateRevision: 7, data: { detail, inbox: { ...inbox, items: [item] } } });
+    await setImmediate();
+    ui.click('btn-select-normal');
+    const target = { groupId: 'A', membershipId, seqs: [3] };
+    const generating = ui.click('btn-gen-preview');
+    ui.request('preview', target)({ ok: true, stateRevision: 7, data: { ...target, stateRevision: 7, targetAgent: agent,
+      text: '仅在有效预览中显示的正文', previewId: 'p', expiresAtMs: Date.now() + 60000 } });
+    await generating;
+    assert.match(ui.text(), /仅在有效预览中显示的正文/);
+    const copy = ui.events.get('btn-copy-handoff');
+    const removed = change === 'received' || change === 'cleared';
+    const stateRevision = removed ? 8 : 7;
+    const counts = removed ? { ...inbox.counts, approval: 0, received: change === 'received' ? 2 : 1,
+      total: change === 'received' ? 2 : 1 } : inbox.counts;
+    const data = ui.snapshot('A');
+    Object.assign(data.activeGroup, { members: [{ ...member, counts }], counts });
+    const refresh = ui.refreshCollaboration();
+    ui.takeRequest('collab.snapshot').resolve({ ok: true, stateRevision, data });
+    await refresh;
+    assert.doesNotMatch(ui.text(), /仅在有效预览中显示的正文/);
+    const items = removed ? [] : [change === 'evidence' ? { ...item, evidence: 'handedOff' } : item];
+    ui.request('getSession', query)({ ok: true, stateRevision, data: { detail, inbox: { membershipId, counts, items } } });
+    await setImmediate();
+    const receiver = ui.state.stack.at(-1).page.receiver;
+    assert.equal(receiver.revision, stateRevision);
+    assert.equal(receiver.selectedSeqs.size, change === 'unchanged' ? 1 : 0);
+    assert.equal(ui.elements.has('btn-copy-handoff'), change === 'unchanged');
+    if (change !== 'unchanged') assert.doesNotMatch(ui.text(), /仅在有效预览中显示的正文/);
+    if (removed) {
+      assert.match(ui.text(), /0 项未接收/);
+      assert.doesNotMatch(ui.text(), /1 项未接收|检测约定/);
+    }
+    if (change === 'evidence') assert.match(ui.text(), /传输过的更新/);
+    await copy();
     assert.equal(ui.pendingRequests.size, 0);
   }
 });

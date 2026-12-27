@@ -330,15 +330,39 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       return page.targetMember ? [page.targetMember] : state.activeGroup?.members || [];
     }
 
-    function currentReceiver(page, receiver) {
-      return state.stack.at(-1)?.page === page && page.receiver === receiver &&
-        state.activeGroup?.group.id === page.groupId &&
-        checklistMembers(page).some(m => m.membershipId === receiver.membershipId);
+    function checklistMember(page, receiver) {
+      return checklistMembers(page).find(m => m.membershipId === receiver.membershipId &&
+        m.sessionId === receiver.sessionId && m.agent === receiver.agent);
     }
 
-    async function loadMemberInboxForChecklist(page, member, append = false, includeReceived = false) {
+    function currentReceiver(page, receiver) {
+      return state.stack.at(-1)?.page === page && page.receiver === receiver &&
+        state.activeGroup?.group.id === page.groupId && checklistMember(page, receiver);
+    }
+
+    function refreshChecklist(page) {
+      const receiver = page.receiver;
+      const member = receiver && checklistMember(page, receiver);
+      if (!member) {
+        page.receiver = undefined;
+        return renderWorkspace();
+      }
+      if (receiver.revision !== state.stateRevision) page.targetSeq = undefined;
+      void loadMemberInboxForChecklist(page, member, false, receiver.includeReceived, receiver);
+    }
+
+    function sameDeliveries(previous, inbox) {
+      return previous.items.length === inbox.items.length && inbox.items.every((item, i) => {
+        const old = previous.items[i];
+        return old.seq === item.seq && old.state === item.state && old.evidence === item.evidence &&
+          old.approvalExpiresAtMs === item.approvalExpiresAtMs;
+      });
+    }
+
+    async function loadMemberInboxForChecklist(page, member, append = false, includeReceived = false, reviewed) {
       const previous = page.receiver;
-      const receiver = append ? previous : { membershipId: member.membershipId, selectedSeqs: new Set(), includeReceived };
+      const receiver = append ? previous : { membershipId: member.membershipId, sessionId: member.sessionId,
+        agent: member.agent, selectedSeqs: new Set(), includeReceived, receipt: reviewed?.receipt };
       // Seek directly to the requested revision. Selection and receipt remain explicit.
       const targetSeq = !append && page.targetSeq;
       const beforeSeq = append ? receiver.inbox.nextCursor : targetSeq ? targetSeq + 1 : undefined;
@@ -358,7 +382,8 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         setNotice('warn', '清单已更新', '已重新加载，请重新勾选待接收修订。');
         return loadMemberInboxForChecklist(page, member);
       }
-      if (!res.ok || !matchesInbox(res.data, member.sessionId, page.groupId, receiver.membershipId) ||
+      if (!res.ok || !Number.isSafeInteger(res.stateRevision) || res.stateRevision < state.stateRevision ||
+          !matchesInbox(res.data, member.sessionId, page.groupId, receiver.membershipId) ||
           (member.agent && res.data.detail.session.agent !== member.agent) ||
           (targetSeq && (res.data.inbox.items[0]?.seq !== targetSeq || res.stateRevision !== state.stateRevision))) {
         if (!append) receiver.failed = true;
@@ -368,27 +393,41 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         receiver.inbox = append ? { ...inbox, items: mergePage(receiver.inbox.items, inbox.items, 'seq') } : inbox;
         receiver.mode = res.data.detail.session.mode;
         receiver.revision = res.stateRevision;
+        // Delivery evidence can change without advancing the project revision.
+        if (reviewed?.revision === receiver.revision && reviewed.mode === receiver.mode &&
+            sameDeliveries(reviewed.inbox, inbox)) {
+          receiver.selectedSeqs = reviewed.selectedSeqs;
+          if (reviewed.preview?.stateRevision === receiver.revision && reviewed.preview.expiresAtMs > Date.now()) {
+            receiver.preview = reviewed.preview;
+            receiver.copied = reviewed.copied;
+          }
+        }
       }
       renderWorkspace();
     }
 
     function bindReceipt(button, page, receiver, preview) {
       let requestId = nextRequestId('rcpt');
+      if (receiver.receipt) button.disabled = true;
       button.addEventListener('click', async () => {
-        if (!currentReceiver(page, receiver) || (preview && preview !== receiver.preview)) return;
+        if (button.disabled || receiver.receipt || !currentReceiver(page, receiver) || (preview && preview !== receiver.preview)) return;
         const seqs = preview ? preview.seqs : Array.from(receiver.selectedSeqs).sort((a, b) => a - b);
+        // A selection change replaces the preview, but keeps this submitted receipt.
+        const receipt = receiver.receipt = {};
         button.disabled = true;
         const res = await sendCollab('collab.confirmReceipt', {
           groupId: page.groupId, membershipId: receiver.membershipId, seqs
         }, { requestId, expectedStateRevision: preview?.stateRevision ?? receiver.revision });
-        if (!currentReceiver(page, receiver)) return;
+        if (page.receiver?.receipt !== receipt || !currentReceiver(page, page.receiver)) return;
+        delete page.receiver.receipt;
         if (!res.ok) {
           button.disabled = false;
           if (res.error?.outcome !== 'unknown') requestId = nextRequestId('rcpt');
           setNotice('error', '核实接收失败', res.error?.message || '');
+          if (!button.isConnected) renderWorkspace();
           return;
         }
-        state.stateRevision = res.stateRevision;
+        state.stateRevision = Math.max(state.stateRevision, res.stateRevision);
         setNotice('ok', '已记录手工接收回执', '已确认 ' + seqs.map(s => 'v' + s).join(', ') + '（不代表已完成适配或测试通过）。');
         const member = checklistMembers(page).find(m => m.membershipId === receiver.membershipId);
         page.targetSeq = undefined;
@@ -464,6 +503,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
     function renderSyncChecklistPage(page, focusHeading) {
       collabMain.append(pageHeader('同步清单与手工交接', focusHeading));
       const members = checklistMembers(page);
+      if (page.receiver && !checklistMember(page, page.receiver)) page.receiver = undefined;
       if (state.activeGroup?.group.id !== page.groupId || !members.length) {
         collabMain.append(element('div', 'banner', '当前组内没有活跃成员。'));
         return;
@@ -472,9 +512,6 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const activeReceivers = members.filter(m => m.mode !== 'paused');
       const pausedReceivers = members.filter(m => m.mode === 'paused');
 
-      if (page.receiver && !members.some(m => m.membershipId === page.receiver.membershipId)) {
-        page.receiver = undefined;
-      }
       if (!page.receiver) {
         const preferred = page.initialMemberId
           ? members.find(m => m.membershipId === page.initialMemberId)

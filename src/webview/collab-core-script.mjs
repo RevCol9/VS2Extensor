@@ -266,6 +266,7 @@ export const COLLAB_CORE_SCRIPT = `
       // Delivery evidence and expiring grants can change without a new project revision.
       const current = state.stack.at(-1)?.page;
       if (current?.kind === 'pending') current.pending = undefined;
+      if (current?.kind === 'syncChecklist') current.receiver = undefined;
       state.stack.push({ page, scrollY: window.scrollY, triggerId: triggerEl?.id || '' });
       renderWorkspace(true);
     }
@@ -379,6 +380,7 @@ export const COLLAB_CORE_SCRIPT = `
         renderContextBar();
         const page = state.stack.at(-1)?.page;
         if (page?.kind === 'pending') void loadPendingPage(page, page.version === state.stateRevision ? page.cursors : []);
+        if (page?.kind === 'syncChecklist') refreshChecklist(page);
         if (page?.kind === 'sessionDetail' && page.inbox && !page.restoreReload) void refreshSessionInbox(page);
         return;
       }
@@ -493,8 +495,11 @@ export const COLLAB_CORE_SCRIPT = `
       }, { expectedStateRevision: baseline });
       if (serial !== snapshotSerial) return;
       if (rootId && res.nextViewId) currentViewId = res.nextViewId;
-      if (options?.keepReceiver) {
-        res = await restoreReceiverPage(res, options.keepReceiver, serial);
+      const checklist = state.stack.at(-1)?.page;
+      const keepReceiver = options?.keepReceiver ?? (checklist?.kind === 'syncChecklist' &&
+        !checklist.targetMember && !isOverviewPaging(options) && checklist.receiver?.membershipId);
+      if (keepReceiver) {
+        res = await restoreReceiverPage(res, keepReceiver, serial);
         if (serial !== snapshotSerial) return;
       }
       state.switching = false;
@@ -522,6 +527,7 @@ export const COLLAB_CORE_SCRIPT = `
         if (switching) return refreshCollaboration();
         const page = state.stack.at(-1)?.page;
         if (page?.kind === 'pending') return invalidatePending(page);
+        if (page?.kind === 'syncChecklist') page.receiver = undefined;
         if (!hasDraft()) renderWorkspace();
         return;
       }
@@ -536,6 +542,10 @@ export const COLLAB_CORE_SCRIPT = `
       if (page?.kind === 'pending') {
         page.pending = undefined;
         return renderWorkspace();
+      }
+      if (page?.kind === 'syncChecklist' && (!options?.skipRevisions ||
+          (page.receiver?.revision !== undefined && page.receiver.revision !== res.stateRevision))) {
+        return refreshChecklist(page);
       }
       if (page?.kind === 'sessionDetail' && page.inbox && !page.restoreReload && !options?.skipRevisions) {
         void refreshSessionInbox(page);
