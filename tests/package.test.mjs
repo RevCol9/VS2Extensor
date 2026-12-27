@@ -6,8 +6,8 @@ import { dirname, join } from 'node:path';
 import { listFiles, PackageManager } from '@vscode/vsce';
 
 const allowed = [
-  'package.json', 'README.md', 'SECURITY.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
-  'vendor/agy-core/LICENSE', 'media/activity.svg', 'dist/extension.cjs', 'dist/scan-worker.cjs',
+  'package.json', 'README.md', 'CHANGELOG.md', 'SECURITY.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
+  'vendor/agy-core/LICENSE', 'media/activity.svg', 'media/icon.png', 'dist/extension.cjs', 'dist/scan-worker.cjs',
   'dist/collaboration-worker.cjs', 'dist/pairing-worker.cjs', 'dist/context-mcp.cjs'
 ].sort();
 

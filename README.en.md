@@ -6,7 +6,7 @@
 
 <div align="center">
 
-[简体中文](README.md) · **English** | [Quick start](#quick-start) · [Guide](guides/en.md) · [Roadmap](ROADMAP.md)
+[简体中文](README.md) · **English** | [Quick start](#quick-start) · [Guide](guides/en.md)
 
 </div>
 
@@ -20,7 +20,9 @@ The [revision timeline](media/readme/timeline.png) for this sample project shows
 
 ## Quick start
 
-Use **VS Code 1.101 or later**. If you already have a VSIX, choose **Extensions → … → Install from VSIX**. Building from source also requires **Node.js 22.13+**, npm, and the `code` command on your path.
+Use **VS Code 1.101 or later**. Search for `@id:revcol.extensor` in the Extensions view, or choose **… → Install from VSIX** to install a local package.
+
+Building from source requires **Node.js 22.13+**, npm, and the `code` command on your path.
 
 ```bash
 git clone https://github.com/RevCol9/VS2Extensor.git
@@ -76,7 +78,7 @@ Extensor does not proxy model traffic or inject text into open chat windows. Che
 
 ## Contributing
 
-The current package version is **0.1.0**. Next on the [roadmap](ROADMAP.md#v050) is full-text search for shared memory. To fix a bug, start with a failing test and synthetic data. For a new adapter, describe how you can verify session identity and enforce access limits.
+[Pull requests](https://github.com/RevCol9/VS2Extensor/pulls) are welcome.
 
 [Contributing guide](CONTRIBUTING.md) · [Issues](https://github.com/RevCol9/VS2Extensor/issues) · [CI](https://github.com/RevCol9/VS2Extensor/actions/workflows/ci.yml) · [Changelog](CHANGELOG.md)
 

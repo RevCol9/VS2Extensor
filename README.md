@@ -6,7 +6,7 @@
 
 <div align="center">
 
-**简体中文** · [English](README.en.md) ｜ [快速开始](#快速开始) · [指南](guides/zh-CN.md) · [路线图](ROADMAP.md)
+**简体中文** · [English](README.en.md) ｜ [快速开始](#快速开始) · [指南](guides/zh-CN.md)
 
 </div>
 
@@ -20,7 +20,9 @@
 
 ## 快速开始
 
-使用 **VS Code 1.101 或更高版本**。已有 VSIX 时，在扩展视图选择 **… → 从 VSIX 安装**。从源码安装还需要 **Node.js 22.13+**、npm 和可用的 `code` 命令。
+使用 **VS Code 1.101 或更高版本**。在扩展视图中搜索 `@id:revcol.extensor`，或通过 **… → 从 VSIX 安装** 选择本地安装包。
+
+从源码安装需要 **Node.js 22.13+**、npm 和可用的 `code` 命令。
 
 ```bash
 git clone https://github.com/RevCol9/VS2Extensor.git
@@ -74,7 +76,7 @@ Extensor 不代理模型流量，也不会向打开的聊天窗口注入内容�
 
 ## 参与开发
 
-当前包版本为 **0.1.0**，下一项是[共享记忆全文搜索](ROADMAP.md#v050)。想修复问题，可以先用合成数据写一个失败用例。想接入新工具，请先说明能验证哪些会话身份和授权边界。
+欢迎提交 [Pull Request](https://github.com/RevCol9/VS2Extensor/pulls)，一起改进 Extensor。
 
 [贡献指南](CONTRIBUTING.md) · [提交问题](https://github.com/RevCol9/VS2Extensor/issues) · [持续集成](https://github.com/RevCol9/VS2Extensor/actions/workflows/ci.yml) · [变更记录](CHANGELOG.md)
 

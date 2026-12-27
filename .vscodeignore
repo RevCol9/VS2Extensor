@@ -1,11 +1,13 @@
 **
 !package.json
 !README.md
+!CHANGELOG.md
 !SECURITY.md
 !LICENSE
 !THIRD_PARTY_NOTICES.md
 !vendor/agy-core/LICENSE
 !media/activity.svg
+!media/icon.png
 !dist/extension.cjs
 !dist/scan-worker.cjs
 !dist/collaboration-worker.cjs

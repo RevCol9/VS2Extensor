@@ -1,12 +1,16 @@
 {
   "name": "extensor",
   "displayName": "Extensor",
-  "description": "面向本地 AI 编程 Agent 的多会话协作与用量统计面板。",
+  "description": "在 Codex、Claude Code 和 Antigravity 会话间共享项目记忆、核对交接回执、恢复上下文，按项目查看 Token 用量。",
   "version": "0.1.0",
   "publisher": "revcol",
   "repository": {
     "type": "git",
     "url": "https://github.com/RevCol9/VS2Extensor.git"
+  },
+  "homepage": "https://github.com/RevCol9/VS2Extensor#readme",
+  "bugs": {
+    "url": "https://github.com/RevCol9/VS2Extensor/issues"
   },
   "author": "revcol",
   "license": "MIT",
@@ -16,16 +20,24 @@
     "vscode": "^1.101.0",
     "node": ">=22.13.0"
   },
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#f7f4e9",
+    "theme": "light"
+  },
   "categories": [
     "Other",
     "Visualization"
   ],
   "keywords": [
-    "antigravity",
     "codex",
-    "usage",
-    "tokens",
-    "dashboard"
+    "claude code",
+    "antigravity",
+    "agy",
+    "ai agents",
+    "shared memory",
+    "context handoff",
+    "token usage"
   ],
   "extensionKind": [
     "workspace"

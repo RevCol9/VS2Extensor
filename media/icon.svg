@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>Extensor</title>
+  <g stroke="#22221f" stroke-width="9" stroke-linejoin="round">
+    <rect x="17" y="21" width="226" height="224" rx="34" fill="#22221f"/>
+    <rect x="12" y="10" width="226" height="224" rx="32" fill="#fffaf0"/>
+    <rect x="33" y="31" width="184" height="139" rx="26" fill="#c4bdac" stroke-width="6"/>
+    <rect x="43" y="41" width="164" height="119" rx="22" fill="#22221f"/>
+    <path d="M78 128v-31m31 31V79m31 49V65m31 63v-22" stroke="#ff6235" stroke-width="17" stroke-linecap="round"/>
+    <rect x="36" y="186" width="29" height="29" rx="5" stroke-width="6" fill="#ff562e"/>
+    <path d="M94 197h116" stroke-width="12"/>
+  </g>
+  <circle cx="206" cy="215" r="4" fill="#ff562e"/>
+</svg>
