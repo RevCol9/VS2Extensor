@@ -1,3 +1,5 @@
+import { estimateUtf8Tokens, requiredBreakdown } from '../context/breakdown';
+import type { DeliverableBatch } from '../storage/types';
 import type { ProjectConnection } from '../storage/worker-client';
 import { failureResponse, isWorkerTransportFailure, mapFailure, parseRefArray, successResponse } from './errors';
 import { formatHandoffPayload } from './sanitize';
@@ -24,6 +26,20 @@ interface StoredPreview {
 export interface PreviewContext {
   readonly projectId: string;
   readonly connection: ProjectConnection;
+}
+
+function handoffBreakdown(batch: DeliverableBatch, revision: number, bytes: number) {
+  // Use the same formatter for the fixed envelope and the prerequisite subset.
+  // Untrusted bodies may themselves contain headings or apparent version markers.
+  const envelope = formatHandoffPayload({ ...batch, revisions: [], knownPrerequisiteSeqs: undefined }, revision).byteLength;
+  const required = new Set(batch.revisions.flatMap(item => item.requiresSeqs ?? []));
+  const revisions = batch.revisions.filter(item => required.has(item.seq));
+  const withPrerequisites = revisions.length || batch.knownPrerequisiteSeqs?.length
+    ? formatHandoffPayload({ ...batch, revisions }, revision).byteLength : envelope;
+  return requiredBreakdown(bytes, [
+    { kind: 'prerequisite', bytes: withPrerequisites - envelope },
+    { kind: 'agreement', bytes: bytes - withPrerequisites }
+  ]);
 }
 
 export class PreviewStore {
@@ -57,6 +73,7 @@ export class PreviewStore {
       });
     }
     const formatted = formatHandoffPayload(result.data, result.stateRevision);
+    const breakdown = handoffBreakdown(result.data, result.stateRevision, formatted.byteLength);
     const latest = await ctx.connection.query('getStateRevision');
     if (!latest.ok) return mapFailure(request, latest);
     if (!ctx.connection.isActive() || latest.stateRevision !== result.stateRevision) {
@@ -98,6 +115,8 @@ export class PreviewStore {
       text: formatted.text,
       redactions: formatted.redactions,
       byteLength: formatted.byteLength,
+      estimatedTokens: estimateUtf8Tokens(formatted.byteLength),
+      breakdown,
       expiresAtMs,
       stateRevision: result.stateRevision
     });

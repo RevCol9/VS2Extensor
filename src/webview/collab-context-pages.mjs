@@ -252,6 +252,44 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       renderWorkspace();
     }
 
+    function renderContextBudget(container, preview) {
+      const overflow = preview.status === 'CONTEXT_REQUIRED_OVERFLOW';
+      if (preview.breakdown?.length) {
+        const names = {
+          frame: preview.seqs ? '交接说明与目标' : '参考框架与标题',
+          warning: '失效与阻塞提醒', role: '角色与规则', task: '任务与未关闭阻塞',
+          prerequisite: '共享前置（已去重）', agreement: '其余约定',
+          optional: '可选参考', omissions: '省略说明'
+        };
+        const cost = (tokens, bytes) => '约 ' + tokens + ' Token · ' + bytes + ' B';
+        const total = overflow ? cost(preview.requiredTokens, preview.requiredBytes)
+          : cost(preview.estimatedTokens, preview.byteLength);
+        const details = element('details');
+        details.open = overflow;
+        details.append(element('summary', 'row-title', '上下文预算 · ' + (overflow ? '必需内容 ' : '') + total));
+        const limits = [];
+        if (preview.effectiveTokenBudget !== undefined) limits.push(preview.effectiveTokenBudget + ' Token');
+        if (preview.effectiveByteBudget !== undefined) limits.push(preview.effectiveByteBudget + ' B');
+        const method = preview.estimationMethod === 'custom-tokenizer' ? '按分词器估算' : '按 UTF-8 字节估算';
+        details.append(element('div', 'field-hint', method + (limits.length ? ' · 上限 ' + limits.join(' / ') : '')));
+        for (const part of preview.breakdown) {
+          const row = element('div', 'row-head');
+          const required = part.kind !== 'optional' && part.kind !== 'omissions';
+          row.append(element('span', undefined, (required ? '必需 · ' : '') + names[part.kind]),
+            element('span', 'field-hint', cost(part.estimatedTokens, part.byteLength)));
+          details.append(row);
+        }
+        container.append(details);
+      }
+      if (preview.omissions?.length) {
+        const reasons = element('details');
+        reasons.open = preview.omissions.length <= 3;
+        reasons.append(element('summary', 'row-title', '未纳入的原因 · ' + preview.omissions.length + ' 项'));
+        for (const item of preview.omissions) reasons.append(element('div', 'field-hint', item.message));
+        container.append(reasons);
+      }
+    }
+
     function renderRestorePreviewPage(page, focusHeading) {
       collabMain.append(pageHeader('手动恢复预览 · ' + page.sessionName, focusHeading));
 
@@ -320,6 +358,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         tags.append(element('span', 'tag critical', '已脱敏 ' + pv.redactions + ' 处凭证'));
       }
       metaBody.append(tags);
+      renderContextBudget(metaBody, pv);
       metaBody.append(element('div', 'field-hint', '摘要指纹：' + pv.digest.slice(0, 16) + ' · 状态版本 r' + pv.stateRevision));
       metaCard.append(metaBody);
       collabMain.append(metaCard);
@@ -429,21 +468,6 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         }
         textSec.append(textBody);
         collabMain.append(textSec);
-      }
-
-      if (pv.omissions && pv.omissions.length > 0) {
-        const omSec = section('未纳入的原因', pv.omissions.length + ' 项');
-        const list = element('div', 'row-list');
-        for (const item of pv.omissions) {
-          const row = element('div', 'static-row');
-          row.append(
-            element('div', 'row-title', item.ref + ' · ' + item.reason),
-            element('div', 'field-hint', item.message)
-          );
-          list.append(row);
-        }
-        omSec.append(list);
-        collabMain.append(omSec);
       }
     }
 
@@ -649,13 +673,13 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
       if (page.preview) {
         const pv = page.preview;
         if (pv.scopePage) return renderScopePicker(page, generate);
-        const pSec = section('受限接续预览 · 目标 ' + pv.targetName + ' (' + pv.targetAgent + ')', pv.byteLength + ' B');
+        const pSec = section('受限接续预览 · 目标 ' + pv.targetName + ' (' + pv.targetAgent + ')',
+          pv.status === 'ready' ? pv.byteLength + ' B' : '超出预算');
         pSec.id = 'handoff-preview';
         const pBody = element('div', 'card-body');
-        pBody.append(
-          element('div', 'field-hint', '目标职责：' + pv.targetRole + ' · 指纹 ' + pv.digest.slice(0, 16)),
-          element('pre', 'pre-box', pv.text)
-        );
+        pBody.append(element('div', 'field-hint', '目标职责：' + pv.targetRole + ' · 指纹 ' + pv.digest.slice(0, 16)));
+        renderContextBudget(pBody, pv);
+        if (pv.status === 'ready') pBody.append(element('pre', 'pre-box', pv.text));
         const btnRow = element('div', 'btn-row');
         const execBtn = element('button', 'primary-button', page.targetMode === 'new' ? '创建独立目标并复制' : '确认接续并复制');
         execBtn.id = 'btn-exec-handoff';

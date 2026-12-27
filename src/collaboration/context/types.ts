@@ -163,6 +163,13 @@ export interface OrderedContextResult {
 
 export type BudgetEstimationMethod = 'custom-tokenizer' | 'utf8-bytes-heuristic';
 
+/** Aggregate costs only. Never forward rendered blocks, labels or candidate identifiers. */
+export interface ContextBudgetPart {
+  kind: 'frame' | 'role' | 'task' | 'warning' | 'prerequisite' | 'agreement' | 'optional' | 'omissions';
+  byteLength: number;
+  estimatedTokens: number;
+}
+
 export interface ContextPlanResult {
   status: 'ready' | 'CONTEXT_REQUIRED_OVERFLOW';
   purpose: ContextPurpose;
@@ -175,6 +182,8 @@ export interface ContextPlanResult {
   effectiveTokenBudget?: number;
   effectiveByteBudget?: number;
   estimationMethod: BudgetEstimationMethod;
+  /** Costs of the final package, or just the required package when copying is blocked. */
+  breakdown: ContextBudgetPart[];
   redactions: number;
   includedSeqs: number[];
   includedRestoreSeqs: number[];

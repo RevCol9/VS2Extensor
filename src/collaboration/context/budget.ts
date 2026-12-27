@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { sanitizeUntrustedSegment } from '../host/sanitize';
+import { estimateUtf8Tokens, requiredBreakdown } from './breakdown';
 import { classifyContextCandidates, missingReplacement, orderContextWithDependencies } from './select';
 import type {
   BudgetEstimationMethod,
@@ -25,11 +26,6 @@ const OPTIONAL_DROP_ORDER: Readonly<Record<OptionalBlockKind, number>> = Object.
   'open-blocker': 5
 });
 
-function estimateTokensFallback(text: string): number {
-  const bytes = Buffer.byteLength(text, 'utf8');
-  return Math.ceil(bytes / 3.2);
-}
-
 function resolveEffectiveTokenBudget(input: ContextPlanInput): number | undefined {
   const limits = [
     input.budget?.userTokenLimit,
@@ -49,7 +45,7 @@ interface RenderedBlock {
   text: string;
   bytes: number;
   tokens: number;
-  kind: 'header' | 'warning' | 'role' | 'task' | 'agreement' | 'optional' | 'omissions';
+  kind: 'warning' | 'role' | 'task' | 'agreement' | 'prerequisite' | 'optional';
   optionalItem?: OptionalContextItem;
   seq?: number;
 }
@@ -83,11 +79,13 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
     message: sanitizeNoticeText(o.message)
   }));
 
-  const hasCustomCounter = typeof input.budget?.tokenCounter === 'function';
+  const tokenCounter = input.budget?.tokenCounter;
+  const hasCustomCounter = typeof tokenCounter === 'function';
   const estimationMethod: BudgetEstimationMethod = hasCustomCounter
     ? 'custom-tokenizer'
     : 'utf8-bytes-heuristic';
-  const countTokens = (id: string, text: string, explicitOverride?: number): number => {
+  const estimate = (text: string, bytes: number) => hasCustomCounter ? Math.ceil(tokenCounter(text)) : estimateUtf8Tokens(bytes);
+  const countTokens = (id: string, text: string, bytes: number, explicitOverride?: number): number => {
     if (explicitOverride !== undefined && Number.isFinite(explicitOverride) && explicitOverride >= 0) {
       return Math.ceil(explicitOverride);
     }
@@ -95,7 +93,7 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
     if (mapOverride !== undefined && Number.isFinite(mapOverride) && mapOverride >= 0) {
       return Math.ceil(mapOverride);
     }
-    return hasCustomCounter ? Math.ceil(input.budget!.tokenCounter!(text)) : estimateTokensFallback(text);
+    return estimate(text, bytes);
   };
 
   const makeBlock = (
@@ -103,15 +101,15 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
     kind: RenderedBlock['kind'],
     text: string,
     extra?: { optionalItem?: OptionalContextItem; seq?: number; explicitTokens?: number }
-  ): RenderedBlock => ({
-    id,
-    kind,
-    text,
-    bytes: Buffer.byteLength(text, 'utf8'),
-    tokens: countTokens(id, text, extra?.explicitTokens),
-    ...(extra?.optionalItem ? { optionalItem: extra.optionalItem } : {}),
-    ...(extra?.seq !== undefined ? { seq: extra.seq } : {})
-  });
+  ): RenderedBlock => {
+    const bytes = Buffer.byteLength(text, 'utf8');
+    return {
+      id, kind, text, bytes,
+      tokens: countTokens(id, text, bytes, extra?.explicitTokens),
+      ...(extra?.optionalItem ? { optionalItem: extra.optionalItem } : {}),
+      ...(extra?.seq !== undefined ? { seq: extra.seq } : {})
+    };
+  };
 
   // 1. Frame + fixed instruction + session role (essential)
   const purposeLabel = input.purpose === 'restore'
@@ -179,6 +177,9 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
   const taskBlock = makeBlock('task', 'task', taskLines.join('\n'));
 
   // 4. Required agreements (topologically ordered, deduplicated with provenance per M05-02.2)
+  const prerequisites = new Set(orderedResult.ordered.flatMap(({ revision }) => [
+    ...(revision.requiresSeqs ?? []), ...(input.directPrerequisites?.[revision.seq] ?? [])
+  ]));
   const agreementBlocks: RenderedBlock[] = orderedResult.ordered.map(item => {
     const rev = item.revision;
     const provLabels = item.provenance.map(p => (p === 'restore' ? '仍有效约定' : '已获准新增')).join(' + ');
@@ -189,7 +190,7 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
       ...(rev.requiresSeqs?.length ? ['- 前置修订: ' + rev.requiresSeqs.map(seq => 'v' + seq).join('、')] : []),
       clean(rev.body)
     ].join('\n');
-    return makeBlock(`rev:${rev.seq}`, 'agreement', text, { seq: rev.seq });
+    return makeBlock(`rev:${rev.seq}`, prerequisites.has(rev.seq) ? 'prerequisite' : 'agreement', text, { seq: rev.seq });
   });
 
   // 5. Optional blocks (sorted so highest-retention items are considered first, lowest-retention dropped first)
@@ -229,9 +230,12 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
   const hasOverrides = Boolean(input.blockTokenOverrides && Object.keys(input.blockTokenOverrides).length > 0) ||
     (input.optionalBlocks ?? []).some(o => o.explicitTokens !== undefined);
 
+  const requiredBlocks = [...warningBlocks, ...(sharedOnly ? [] : [roleBlock, taskBlock]), ...agreementBlocks];
   const requiredTokens = hasOverrides
-    ? [...warningBlocks, ...(sharedOnly ? [] : [roleBlock, taskBlock]), ...agreementBlocks].reduce((sum, b) => sum + b.tokens, 0)
-    : (hasCustomCounter ? Math.ceil(input.budget!.tokenCounter!(requiredText)) : estimateTokensFallback(requiredText));
+    ? requiredBlocks.reduce((sum, b) => sum + b.tokens, 0)
+    : estimate(requiredText, requiredBytes);
+  const breakdown = requiredBreakdown(requiredBytes, requiredBlocks,
+    hasOverrides || hasCustomCounter ? requiredTokens : undefined);
 
   const effectiveTokenBudget = resolveEffectiveTokenBudget(input);
   const effectiveByteBudget = resolveEffectiveByteBudget(input);
@@ -267,6 +271,7 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
       text: '',
       digest,
       byteLength: 0,
+      breakdown,
       requiredBytes,
       estimatedTokens: 0,
       requiredTokens,
@@ -301,7 +306,7 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
     const candidateBytes = Buffer.byteLength(candidateText, 'utf8');
     const candidateTokens = hasOverrides
       ? runningTokens + opt.tokens
-      : (hasCustomCounter ? Math.ceil(input.budget!.tokenCounter!(candidateText)) : estimateTokensFallback(candidateText));
+      : estimate(candidateText, candidateBytes);
 
     const overTokens = effectiveTokenBudget !== undefined && candidateTokens > effectiveTokenBudget;
     const overBytes = effectiveByteBudget !== undefined && candidateBytes > effectiveByteBudget;
@@ -329,6 +334,10 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
   ];
 
   let finalText = joinSections(finalSections);
+  let finalBytes = Buffer.byteLength(finalText, 'utf8');
+  if (includedOptionals.length) {
+    breakdown.push({ kind: 'optional', byteLength: finalBytes - requiredBytes, estimatedTokens: runningTokens - requiredTokens });
+  }
   if (omissions.length > 0) {
     const omissionSection = [
       '## 未纳入的原因',
@@ -338,16 +347,18 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
     const withOmissionsBytes = Buffer.byteLength(withOmissions, 'utf8');
     const withOmissionsTokens = hasOverrides
       ? runningTokens
-      : (hasCustomCounter ? Math.ceil(input.budget!.tokenCounter!(withOmissions)) : estimateTokensFallback(withOmissions));
+      : estimate(withOmissions, withOmissionsBytes);
     const fitsBytes = effectiveByteBudget === undefined || withOmissionsBytes <= effectiveByteBudget;
     const fitsTokens = effectiveTokenBudget === undefined || withOmissionsTokens <= effectiveTokenBudget;
     if (fitsBytes && fitsTokens) {
+      breakdown.push({ kind: 'omissions', byteLength: withOmissionsBytes - finalBytes,
+        estimatedTokens: withOmissionsTokens - runningTokens });
       finalText = withOmissions;
+      finalBytes = withOmissionsBytes;
       runningTokens = withOmissionsTokens;
     }
   }
 
-  const finalBytes = Buffer.byteLength(finalText, 'utf8');
   const includedSeqs = orderedResult.ordered.map(item => item.revision.seq);
   const includedRestoreSeqs = orderedResult.ordered
     .filter(item => item.provenance.includes('restore'))
@@ -371,6 +382,7 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
     text: finalText,
     digest,
     byteLength: finalBytes,
+    breakdown,
     requiredBytes,
     estimatedTokens: runningTokens,
     requiredTokens,
