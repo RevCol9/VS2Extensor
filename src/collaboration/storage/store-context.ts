@@ -1,5 +1,6 @@
 import { ageOpenBlockers, MAX_OPEN_BLOCKERS } from '../context';
 import { commandTime, resultRef, type CommandTime } from './command';
+import { localClaudeRoot } from './store-bindings';
 import {
   changed,
   integer,
@@ -178,9 +179,11 @@ export function getSessionPage(
     const member = detail.membership;
     const inbox = member && readInbox(ctx, member.groupId, member.membershipId, beforeSeq, limit, pendingOnly);
     if (member && inbox && !pendingOnly) inbox.pendingCounts = readPendingCounts(ctx, member);
-    const binding = detail.session.agent === 'Codex' && ctx.database.prepare(
-      'SELECT id, substr(native_session_id, -8) AS suffix, pull_owner FROM bindings WHERE session_id = ?'
-    ).get(sessionId);
+    const binding = ctx.database.prepare(`
+      SELECT b.id, substr(b.native_session_id, -8) AS suffix, b.pull_owner
+      FROM bindings b JOIN sessions s ON s.id = b.session_id
+      WHERE b.session_id = ? AND ((s.agent = 'Codex' AND b.adapter_id = 'codex') OR ${localClaudeRoot})
+    `).get(sessionId);
     const page: SessionPage = {
       detail, ...(inbox ? { inbox } : {}), contextState: readContextStateInternal(ctx, sessionId),
       ...(binding ? { bindingSuffix: text(binding.suffix) } : {})

@@ -1,6 +1,7 @@
 import { validateRevisionIntent } from '../domain/revisions';
 import type { Risk } from '../domain/types';
 import { commandTime, resultRef, type CommandTime } from './command';
+import { approvalBinding } from './store-bindings';
 import {
   changed,
   inboxState,
@@ -754,7 +755,7 @@ export function readDeliverableBatch(
     FROM memberships m
     JOIN groups g ON g.id = m.group_id
     JOIN sessions s ON s.id = m.session_id
-    LEFT JOIN bindings b ON b.session_id = m.session_id
+    LEFT JOIN bindings b ON b.session_id = m.session_id AND ${approvalBinding}
     WHERE m.group_id = ? AND m.id = ? AND m.left_ms IS NULL
   `).get(groupId, membershipId);
   if (!target) throw storeFailure('NOT_AUTHORIZED', 'Active membership not found.');

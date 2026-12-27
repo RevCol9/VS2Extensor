@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { buildContextPlan } from '../context/budget';
 import { pullDependencyGroups, readAuthorized, type VerifiedTarget } from './store-approvals';
+import { localClaudeRoot } from './store-bindings';
 import { integer, mode, storeFailure, text, type StoreContext } from './store-helpers';
 import { isOpaqueId, isTimestamp, limits, normalizeSequences } from './validation';
 
@@ -16,7 +17,8 @@ type Settlement = { planId: string; seqs: number[] } & (
 
 export type PullAction =
   | Settlement
-  | { action: 'connect' | 'disconnect' }
+  | { action: 'connect'; adapterId?: 'claude-code' }
+  | { action: 'disconnect' }
   | { action: 'claim'; tokens: number; deadline: number }
   | { action: 'send'; tokens: number; deadline: number; planId: string };
 
@@ -25,7 +27,8 @@ export type PullCommand = Channel & PullAction;
 export function isPullCommand(value: Record<string, unknown>): value is PullCommand & Record<string, unknown> {
   if (!isOpaqueId(value.bindingId) || !isOpaqueId(value.owner)) return false;
   const size = Object.keys(value).length;
-  if (value.action === 'connect' || value.action === 'disconnect') return size === 3;
+  if (value.action === 'connect') return size === 3 || size === 4 && value.adapterId === 'claude-code';
+  if (value.action === 'disconnect') return size === 3;
   if (value.action === 'ack' || value.action === 'settle') {
     if (!isOpaqueId(value.planId) || !Array.isArray(value.seqs) || !normalizeSequences(value.seqs)) return false;
     return value.action === 'ack' ? size === 5 : size === 6 &&
@@ -39,12 +42,14 @@ export function isPullCommand(value: Record<string, unknown>): value is PullComm
 // The connection and current membership were resolved inside the same write transaction.
 // A receipt proves an earlier delivery, not permission to read that revision again.
 function settle({ database: db }: StoreContext, groupId: string, memberId: string,
-  input: Channel & Settlement): true | null {
+  input: Channel & Settlement, adapterId: string): true | null {
   const { seqs, planId, owner, bindingId } = input;
   const scope = `group_id = ? AND member_id = ? AND binding_id = ? AND owner = ? AND plan_id = ?
     AND lease_until_ms IS NULL AND seq IN (${seqs.map(() => '?').join(',')})`;
   const args = [groupId, memberId, bindingId, owner, planId, ...seqs];
-  const matched = db.prepare(`SELECT count(*) AS n FROM context_claims WHERE ${scope}
+  // Explicit revocation removes the Claude grant. Expiry alone does not erase delivery evidence.
+  const grant = adapterId === 'claude-code' ? 'JOIN approvals USING (group_id, member_id, seq, binding_id)' : '';
+  const matched = db.prepare(`SELECT count(*) AS n FROM context_claims ${grant} WHERE ${scope}
     ${input.action === 'ack' ? "AND outcome IS NOT 'failed'" : ''}`).get(...args);
   if (matched?.n !== seqs.length) return null;
 
@@ -140,23 +145,25 @@ export function runPull(ctx: StoreContext, projectId: string, revision: number, 
     return null;
   }
   const row = db.prepare(`
-    SELECT b.session_id, b.environment_id, b.pull_owner, m.group_id, m.id AS member_id,
-      s.mode, COALESCE(e.epoch, 0) AS epoch
+    SELECT b.session_id, b.environment_id, b.adapter_id, b.pull_owner, m.group_id, m.id AS member_id,
+      s.agent, s.mode, COALESCE(e.epoch, 0) AS epoch
     FROM bindings b
     JOIN sessions s ON s.id = b.session_id
     JOIN memberships m ON m.session_id = s.id AND m.left_ms IS NULL
     LEFT JOIN session_epochs e ON e.session_id = s.id
-    WHERE b.id = ? AND b.adapter_id = 'codex' AND b.native_agent_id = ''
-      AND b.environment_id = ? AND s.agent = 'Codex' AND s.mode <> 'paused'
+    WHERE b.id = ? AND s.mode <> 'paused' AND (
+      (b.adapter_id = 'codex' AND s.agent = 'Codex' AND b.native_agent_id = '' AND b.environment_id = ?)
+      OR ${localClaudeRoot})
   `).get(bindingId, 'local:' + process.platform);
   if (!row) return null;
   if (input.action === 'connect') {
+    if (row.adapter_id !== (input.adapterId ?? 'codex')) return null;
     db.prepare('UPDATE bindings SET pull_owner = ? WHERE id = ?').run(owner, bindingId);
     return true;
   }
   if (row.pull_owner !== owner) return null;
   if (input.action === 'ack' || input.action === 'settle') {
-    return settle(ctx, text(row.group_id), text(row.member_id), input);
+    return settle(ctx, text(row.group_id), text(row.member_id), input, text(row.adapter_id));
   }
   if (!('tokens' in input) || Date.now() >= input.deadline) return null;
   const actor: VerifiedTarget = {
@@ -175,7 +182,7 @@ export function runPull(ctx: StoreContext, projectId: string, revision: number, 
     const plan = buildContextPlan({
       purpose: 'target-context', hasPullChannel: true,
       target: {
-        projectId, groupId, membershipId, sessionId: actor.sessionId, agent: 'Codex', role: '', rules: '',
+        projectId, groupId, membershipId, sessionId: actor.sessionId, agent: text(row.agent), role: '', rules: '',
         sessionName: '', trusted: true, bindingMatches: true, projectMatches: true, groupMatches: true,
         membershipActive: true, permissions: actor.permissions, mode: mode(row.mode),
         contextEpoch: integer(row.epoch), stateRevision: revision, policyVersion: 'target-context:v1'

@@ -5,6 +5,11 @@ import { isOpaqueId, isPageSize, isTimestamp } from './validation';
 
 const agents = { codex: 'Codex', 'claude-code': 'Claude Code', 'antigravity-app': 'Antigravity', agy: 'Antigravity' };
 
+// A verified root is stored as ''. Keep the existing approval rules for other adapters.
+export const localClaudeRoot = `(b.adapter_id = 'claude-code' AND s.agent = 'Claude Code'
+  AND b.native_agent_id = '' AND b.environment_id = 'local:${process.platform}')`;
+export const approvalBinding = `((b.adapter_id <> 'claude-code' AND s.agent <> 'Claude Code') OR ${localClaudeRoot})`;
+
 export interface NativeSource {
   environmentId: string;
   adapterId: string;

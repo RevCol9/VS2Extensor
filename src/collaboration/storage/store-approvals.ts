@@ -2,6 +2,7 @@ import { authorizeAccess } from '../domain/access';
 import type { AccessPermissions, AccessPurpose } from '../domain/types';
 import { formatHandoffPayload, sanitizeUntrustedSegment } from '../host/sanitize';
 import { commandHash, resultRef } from './command';
+import { approvalBinding } from './store-bindings';
 import { readDeliverableBatch } from './store-revisions';
 import { changed, integer, invalidInput, mode, notAuthorized, prerequisiteColumn, prerequisiteFields, text, type StoreContext } from './store-helpers';
 import { isOpaqueId, isSequence, isTimestamp, limits, normalizeSequences } from './validation';
@@ -141,7 +142,7 @@ function approvalScope(actor: VerifiedTarget, pull?: PullSnapshot) {
     CROSS JOIN revisions r ON r.group_id = a.group_id AND r.seq = a.seq
     JOIN subscriptions t ON t.group_id = m.group_id AND t.member_id = m.id AND t.topic = r.topic
     WHERE a.group_id = ? AND a.member_id = ? AND a.binding_id = ? AND b.session_id = ?
-      AND b.environment_id = ? AND m.left_ms IS NULL AND a.expires_ms > ?
+      AND b.environment_id = ? AND ${approvalBinding} AND m.left_ms IS NULL AND a.expires_ms > ?
       AND r.status = 'active' AND (r.author_member IS NULL OR r.author_member <> m.id)
       ${pending}
   `;
