@@ -33,6 +33,12 @@ type OperationCommand =
   | { type: 'mutate'; args: MutationArgs; requestId: string };
 type QueuedCommand = LifecycleCommand | OperationCommand;
 
+function isPullCleanup(command: QueuedCommand) {
+  if (command.type !== 'mutate' || command.args[0] !== 'pull') return false;
+  const action = command.args[1]?.action;
+  return action === 'settle' || action === 'disconnect';
+}
+
 interface PendingRequest {
   request: CallIdentity & QueuedCommand;
   resolve(value: Result): void;
@@ -78,7 +84,7 @@ export class CollaborationWorkerClient {
     if (this.worker && this.active?.timedOut) {
       this.retire(this.worker);
     }
-    const generation = this.invalidate();
+    const generation = this.invalidate(cancelled(), !!this.worker);
     const promise = this.connect(dataRoot, projectId, generation, timeoutMs).finally(() => {
       if (this.opening?.promise === promise) this.opening = undefined;
     });
@@ -122,7 +128,7 @@ export class CollaborationWorkerClient {
     if (this.disposing) return Promise.resolve(closed());
     const worker = this.worker;
     const timedOutActive = Boolean(this.active?.timedOut);
-    const generation = this.invalidate();
+    const generation = this.invalidate(cancelled(), !!worker && !timedOutActive);
     if (!worker) {
       return this.retiring
         ? this.retiring.then(() => ({ ok: true, data: null, stateRevision: 0, replayed: false }))
@@ -170,8 +176,14 @@ export class CollaborationWorkerClient {
     if (this.disposing) return Promise.resolve(closed());
     if (generation !== this.generation) return Promise.resolve(cancelled());
     if (!this.worker) return Promise.resolve(failed('Worker is unavailable.'));
-    if (this.pending.size >= MAX_PENDING) {
-      return Promise.resolve({ ok: false, code: 'WORKER_BUSY', message: 'Worker queue is full.' });
+    const lifecycle = command.type === 'open' || command.type === 'close';
+    if (!lifecycle && this.pending.size >= MAX_PENDING) {
+      const busy: WorkerCallFailure = { ok: false, code: 'WORKER_BUSY', message: 'Worker queue is full.' };
+      // Keep the queue bounded, but do not strand an owner behind a backlog of ordinary requests.
+      const queued = isPullCleanup(command) && [...this.pending.values()].reverse().find(({ request }) =>
+        request.callId !== this.active?.callId && !isPullCleanup(request));
+      if (!queued) return Promise.resolve(busy);
+      this.rejectCall(queued.request.callId, busy);
     }
     const callId = ++this.nextCallId;
     const started = Date.now();
@@ -200,15 +212,17 @@ export class CollaborationWorkerClient {
         const active = this.active;
         const wasActive = active?.callId === callId;
         this.rejectCall(callId, timedOut());
+        // A lifecycle command can be queued behind cleanup. Its original deadline still
+        // bounds the entire shutdown, including a missing reply from an old owner.
+        if (lifecycle && this.worker && generation === this.generation) {
+          this.retire(this.worker);
+          this.invalidate(timedOut());
+          return;
+        }
         if (!wasActive || !active || this.active !== active) return;
         const worker = this.worker;
         if (!worker) return;
         // A late reply releases the in-flight slot within the grace window; otherwise retire the wedged worker.
-        if (command.type === 'open' || command.type === 'close') {
-          this.retire(worker);
-          this.invalidate(timedOut());
-          return;
-        }
         active.timedOut = true;
         active.graceTimer = setTimeout(() => {
           if (this.worker !== worker || this.active !== active) return;
@@ -265,7 +279,7 @@ export class CollaborationWorkerClient {
         disconnect(invalidResponse(), true);
         return;
       }
-      if (response.generation !== this.generation || response.callId !== this.active?.callId) return;
+      if (response.generation !== this.active?.generation || response.callId !== this.active.callId) return;
       const { result } = response;
       if (typeof result?.ok !== 'boolean' || (result.ok
         ? !Number.isSafeInteger(result.stateRevision) || typeof result.replayed !== 'boolean' || !('data' in result)
@@ -292,12 +306,17 @@ export class CollaborationWorkerClient {
     worker.once('exit', code => disconnect(failed(`Worker exited with code ${code}.`)));
   }
 
-  private invalidate(reason = cancelled()): number {
+  private invalidate(reason: WorkerCallFailure, drainPull = false): number {
     this.opening = undefined;
-    // Reject pending requests before clearing this.active so only the in-flight mutation gets outcome: 'unknown'.
-    for (const id of this.pending.keys()) this.rejectCall(id, reason);
-    if (this.active?.graceTimer) clearTimeout(this.active.graceTimer);
-    this.active = undefined;
+    // Revoke the handle synchronously. Only owner-scoped delivery reports and disconnects
+    // may finish in the old generation, in order, before the next open/close reaches SQLite.
+    for (const [id, pending] of this.pending) {
+      if (!drainPull || !isPullCleanup(pending.request)) this.rejectCall(id, reason);
+    }
+    if (this.active && !this.pending.has(this.active.callId)) {
+      if (this.active.graceTimer) clearTimeout(this.active.graceTimer);
+      this.active = undefined;
+    }
     const generation = ++this.generation;
     this.lifetime?.abort();
     this.lifetime = undefined;

@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { resolveProjectIdentity } from '../src/collaboration/domain/identity';
 import { CollaborationHostController } from '../src/collaboration/host/controller';
@@ -1763,6 +1764,101 @@ test('M08-02 an invalidated worker immediately withdraws local connection eviden
   channel.onClose();
   await status('unknown');
   assert.deepEqual(messages.map(m => m.pullStatus), ['connected', 'unknown']);
+});
+
+for (const mode of ['switch', 'busy', 'takeover', 'dispose']) {
+  test('R05 #12 drains both pull owners before closing storage: ' + mode, { timeout: 10000 }, async t => {
+    const { env, view, sessionId, peer, start, channels } = await setupPullStatus(t, { workerPath: await sourceWorker(t) });
+    const first = await start();
+    const { connection } = first;
+    const secondId = 'second';
+    assert.ok((await peer.mutate('createSession', { id: secondId, agent: 'Codex', name: 'B', role: 'dev' })).ok);
+    const joined = await peer.mutate('joinGroup', {
+      sessionId: secondId, membershipId: 'mb', groupId: 'g', topics: ['api'], joinedAtMs: 1
+    });
+    assert.ok(joined.ok);
+    const bound = await peer.mutate('bindSession', { sessionId: secondId, expectedStateRevision: joined.stateRevision,
+      source: { adapterId: 'codex', environmentId: 'local:' + process.platform, installationId: 'install',
+        nativeSessionId: 'other-thread', nativeAgentId: null } });
+    assert.ok(bound.ok);
+    assert.ok((await env.send(view, 'collab.openPull', { sessionId: secondId }, bound.stateRevision)).ok);
+    assert.equal(channels.length, 2);
+    const bindingIds = channels.map(c => c.bindingId);
+    const takeover = mode === 'takeover';
+    if (takeover) {
+      const claimed = await peer.mutate('pull', { action: 'connect', bindingId: first.bindingId, owner: 'new-window' });
+      assert.ok(claimed.ok && claimed.data === true);
+    }
+    // Keep one request in flight and a normal write queued. Neither may delay revocation
+    // or give the queued write permission to cross the lifecycle boundary.
+    const busy = mode !== 'switch' && connection.query('getStateRevision');
+    const stale = busy && connection.mutate('createGroup', { id: 'stale', name: 'must not run' });
+    const closing = mode === 'dispose' ? env.controller.dispose() : env.selectRoot(view, 'root-1');
+    assert.ok(channels.every(c => c.signal.aborted));
+    assert.ok(!connection.isActive() && connection.invalidated.aborted);
+    assert.deepEqual(await Promise.all(channels.map(c => c.current())), [false, false]);
+    if (busy && stale) {
+      const results = await Promise.all([busy, stale]);
+      assert.ok(results.every(r => !r.ok && r.code === 'WORKER_CANCELLED'));
+    }
+    const away = await closing;
+    const owners = await peer.query('getPullOwners', { bindingIds });
+    assert.ok(owners.ok);
+    const byId = new Map(owners.data.map(row => [row.id, row.owner]));
+    assert.deepEqual(bindingIds.map(id => byId.get(id)), [takeover ? 'new-window' : '', '']);
+    const groups = await peer.query('listGroups');
+    assert.ok(groups.ok && !groups.data.some(g => g.id === 'stale'));
+    if (away) {
+      const back = await env.selectRoot(away, 'root-0');
+      for (const id of [sessionId, secondId]) {
+        const page = await env.send(back, 'collab.getSession', { sessionId: id });
+        assert.ok(page.ok && page.data && 'detail' in page.data);
+        assert.equal(page.data.pullStatus, takeover && id === sessionId ? 'unknown' : 'bound');
+      }
+    }
+  });
+}
+
+test('R05 #12 a full queue drains settlement before disconnect and cancels an unstarted takeover', async t => {
+  const { env, connection, channel, approve, peer } = await setupModelHandoff(t, { workerPath: await sourceWorker(t) });
+  await approve([1]);
+  const budget = { ...channel, tokens: 4096, deadline: Date.now() + 30_000 };
+  const claim = await connection.mutate('pull', { ...budget, action: 'claim' });
+  assert.ok(claim.ok && claim.data && typeof claim.data === 'object');
+  const { planId } = claim.data;
+  const sent = await connection.mutate('pull', { ...budget, action: 'send', planId });
+  assert.ok(sent.ok && sent.data && typeof sent.data === 'object' && 'seqs' in sent.data);
+  const active = connection.query('getStateRevision');
+  const takeover = connection.mutate('pull', { ...channel, owner: 'stale', action: 'connect' });
+  const reads = Array.from({ length: 128 }, () => connection.query('getStateRevision'));
+  const report = connection.mutate('pull', { ...channel, planId, seqs: sent.data.seqs,
+    action: 'settle', outcome: 'handedOff' });
+  const closing = env.controller.dispose();
+  const result = await report;
+  assert.ok(result.ok && result.data === true);
+  const rejected = await Promise.all([active, takeover, ...reads]);
+  assert.ok(rejected.every(r => !r.ok && (r.code === 'WORKER_CANCELLED' || r.code === 'WORKER_BUSY')));
+  assert.ok(rejected.some(r => !r.ok && r.code === 'WORKER_BUSY'));
+  await closing;
+  const owners = await peer.query('getPullOwners', { bindingIds: [channel.bindingId] });
+  assert.ok(owners.ok && owners.data[0].owner === '');
+});
+
+test('R05 #12 a blocked disconnect cannot extend the close deadline', { timeout: 5000 }, async t => {
+  const { env, start } = await setupPullStatus(t, { workerPath: await sourceWorker(t) });
+  const { connection, owner, bindingId } = await start();
+  const lock = new DatabaseSync(connection.databasePath);
+  try {
+    lock.exec('BEGIN IMMEDIATE');
+    const disconnect = connection.mutate('pull', { action: 'disconnect', bindingId, owner });
+    const closing = env.workerClient.close(50);
+    assert.equal(connection.isActive(), false);
+    const [closed, cleanup] = await Promise.all([closing, disconnect]);
+    assert.ok(!closed.ok && closed.code === 'WORKER_TIMEOUT');
+    assert.ok(!cleanup.ok && cleanup.code === 'WORKER_TIMEOUT' && cleanup.outcome === 'unknown');
+  } finally {
+    lock.close();
+  }
 });
 
 test('M08-02 switching projects discards authentication even if the old owner persists', async t => {
