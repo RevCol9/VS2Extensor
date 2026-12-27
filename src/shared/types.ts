@@ -90,6 +90,7 @@ export type ExtensionToWebviewMessage =
   | { type: 'usageReset' }
   | LoadingMessage
   | SnapshotMessage
+  | { protocol: 1; type: 'collab.refresh'; viewId: string }
   | CollabInitMessage
   | CollabPullStatusMessage
   | CollabResponseMessage;

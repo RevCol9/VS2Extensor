@@ -11,8 +11,11 @@ const { outputFiles } = buildSync({
   external: ['vscode'], format: 'cjs', write: false, logLevel: 'silent'
 });
 
-/** @param {import('node:test').TestContext} t */
-function host(t) {
+/**
+ * @param {import('node:test').TestContext} t
+ * @param {{describeContextSync(): object, handleRawMessage(message: any): Promise<object>}} [collaboration]
+ */
+function host(t, collaboration) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const disposable = { dispose() {} };
   /** @type {Record<string, Function>} */
@@ -32,6 +35,7 @@ function host(t) {
       registerWebviewViewProvider: (/** @type {string} */ id, /** @type {any} */ p) => {
         callbacks.resolve = p.resolveWebviewView.bind(p);
         p.scanWorker.scan = scan;
+        if (collaboration) Object.assign(p.collab, collaboration);
         return disposable;
       }
     },
@@ -80,16 +84,124 @@ function host(t) {
   const view = {
     visible: true, onDidChangeVisibility: listen('visible'), onDidDispose: listen('dispose'),
     webview: {
+      html: '',
       onDidReceiveMessage: listen('message'),
       postMessage(/** @type {{type:string,scope:string}} */ message) {
         messages.push(message);
         if (message.type === 'snapshot') snapshots.push(message.scope);
+        callbacks.receive?.({ data: message });
       }
     }
   };
   callbacks.resolve(view);
-  callbacks.message({ type: 'ready' });
+  if (!collaboration) callbacks.message({ type: 'ready' });
   return { callbacks, view, status, scans, snapshots, messages };
+}
+
+// Run the complete sidebar script against the registered provider, including both message directions.
+function sidebar() {
+  const nodes = new Map();
+  class Node {
+    id = '';
+    textContent = '';
+    value = '';
+    disabled = false;
+    classList = { add() {}, remove() {} };
+    listeners = new Map();
+    /** @type {Node[]} */
+    childNodes = [];
+    get firstChild() { return this.childNodes[0]; }
+    /** @returns {string} */
+    get text() { return [this.textContent, ...this.childNodes.map(child => child.text)].join(' '); }
+    setAttribute() {}
+    focus() {}
+    /** @param {Node[]} children */
+    append(...children) {
+      this.childNodes.push(...children);
+      for (const child of children) if (child.id) nodes.set(child.id, child);
+    }
+    replaceChildren() { this.childNodes.length = 0; }
+    /** @param {string} event @param {Function} handler */
+    addEventListener(event, handler) { this.listeners.set(event, handler); }
+    click() {
+      assert.equal(this.disabled, false);
+      this.listeners.get('click')();
+    }
+  }
+  /** @param {string} id @returns {Node} */
+  function getElementById(id) {
+    if (!nodes.has(id)) nodes.set(id, new Node());
+    return nodes.get(id);
+  }
+  return { getElementById, createElement: () => new Node(), querySelector: () => null, querySelectorAll: () => [] };
+}
+
+for (const entry of ['extensor.refresh', 'webview']) {
+  test('R03 ' + entry + ' refreshes receipts during an automatic scan and preserves unsaved input', async t => {
+    const context = { status: 'ready', selectedRootId: 'root', roots: [] };
+    const group = { id: 'group', name: 'Synthetic' };
+    let received = 0;
+    let requests = 0;
+    const { callbacks, view, scans, messages } = host(t, {
+      describeContextSync: () => context,
+      async handleRawMessage({ type, protocol, requestId, viewId }) {
+        assert.equal(type, 'collab.snapshot');
+        return { type: 'collab.response', protocol, requestId, viewId, ok: true, stateRevision: ++requests,
+          data: { context, groups: [group], independentSessions: [], activeGroup: {
+            group, members: [], recentRevisions: [], memberCount: 0, activeRevisionCount: 1,
+            counts: { total: 1, received, approval: 1 - received, ready: 0, paused: 0 }
+          } } };
+      }
+    });
+    const document = sidebar();
+    const get = document.getElementById;
+    const script = view.webview.html.match(/<script\b[^>]*>([\s\S]*?)<\/script>/)?.[1];
+    assert.ok(script);
+    runInNewContext(script, {
+      document, crypto, setTimeout, clearTimeout,
+      window: { addEventListener(/** @type {string} */ type, /** @type {Function} */ fn) {
+        if (type === 'message') callbacks.receive = fn;
+      } },
+      acquireVsCodeApi: () => ({ postMessage: callbacks.message, getState() {}, setState() {} })
+    });
+    await setImmediate();
+    assert.match(get('collab-stats-slot').text, /0 \/ 1 已确认接收/);
+    assert.match(get('collab-main').text, /1 项待确认/);
+    const run = () => entry === 'webview' ? get('refresh').click() : callbacks[entry]();
+    received = 1;
+    run();
+    await setImmediate();
+    assert.equal(requests, 2);
+    assert.match(get('collab-stats-slot').text, /1 \/ 1 已确认接收/);
+    assert.match(get('collab-main').text, /当前无待收项/);
+    assert.deepEqual(scans, ['all']);
+    const failure = { ok: false, code: 'WORKER_TIMEOUT', message: 'timeout' };
+    callbacks.finish(failure);
+    await setImmediate();
+    assert.deepEqual(scans, ['all', 'all!']);
+    assert.equal(get('refresh').disabled, true);
+    callbacks.finish(failure);
+    await setImmediate();
+    get('btn-new-group-top').click();
+    const input = () => get('collab-main').childNodes[1].firstChild.firstChild.childNodes[1];
+    const draft = input();
+    draft.value = '未保存的组名';
+    draft.listeners.get('input')();
+    received = 0;
+    run();
+    await setImmediate();
+    assert.equal(requests, 3);
+    assert.match(get('collab-stats-slot').text, /0 \/ 1 已确认接收/);
+    assert.equal(input(), draft);
+    assert.equal(draft.value, '未保存的组名');
+    assert.deepEqual(scans, ['all', 'all!', 'all!']);
+    callbacks.receive({ data: { protocol: 1, type: 'collab.refresh', viewId: 'stale' } });
+    view.visible = false;
+    callbacks.visible();
+    void callbacks['extensor.refresh']();
+    assert.equal(messages.filter(m => m.type === 'collab.refresh').length, 2);
+    assert.equal(requests, 3);
+  });
 }
 
 test('S02 the status bar and sidebar share stale totals, but never carry them across a scope switch', async t => {

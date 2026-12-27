@@ -129,7 +129,7 @@ class UsageViewProvider implements vscode.Disposable {
           this.postCollabInit();
           this.refreshIfReady();
         } else if (message?.type === 'refresh') {
-          void this.refresh(true);
+          if (this.webviewReady && view.visible) void this.refreshAll();
         } else if (message?.type === 'openSettings') {
           void vscode.commands.executeCommand(
             'workbench.action.openSettings',
@@ -268,7 +268,16 @@ class UsageViewProvider implements vscode.Disposable {
     return isUsageScopeMode(configured) ? configured : 'current';
   }
 
-  async refresh(force = false): Promise<void> {
+  refreshAll(): Promise<void> {
+    const viewId = this.collab.viewId;
+    if (!this.disposed && this.webviewReady && this.view?.visible && viewId) {
+      const message: ExtensionToWebviewMessage = { protocol: 1, type: 'collab.refresh', viewId };
+      void this.view.webview.postMessage(message);
+    }
+    return this.refresh(true);
+  }
+
+  private async refresh(force = false): Promise<void> {
     clearTimeout(this.fileTimer);
     await this.refreshQueue.request({ revision: this.revision, force }, async request => {
       if (request.revision === this.revision) await this.performRefresh(request.force);
@@ -310,7 +319,7 @@ class UsageViewProvider implements vscode.Disposable {
     clearTimeout(this.fileTimer);
     const revision = this.revision;
     this.scanningRevision = revision;
-    if (view?.visible) {
+    if (view?.visible && this.webviewReady) {
       const message: ExtensionToWebviewMessage = { type: 'loading', force };
       void view.webview.postMessage(message);
     }
@@ -446,7 +455,7 @@ export function activate(context: vscode.ExtensionContext, options: { diagnostic
   const provider = new UsageViewProvider(context, diagnostics);
   const disposables: vscode.Disposable[] = [
     vscode.window.registerWebviewViewProvider(VIEW_ID, provider),
-    vscode.commands.registerCommand('extensor.refresh', () => provider.refresh(true)),
+    vscode.commands.registerCommand('extensor.refresh', () => provider.refreshAll()),
     vscode.commands.registerCommand('extensor.openDashboard', async () => {
       await vscode.commands.executeCommand('workbench.view.extension.extensor');
     }),

@@ -99,10 +99,7 @@ export function getWebviewHtml(nonce) {
     ${USAGE_CLIENT_SCRIPT}
 
     document.getElementById('settings').addEventListener('click', () => vscode.postMessage({ type: 'openSettings' }));
-    refresh.addEventListener('click', () => {
-      vscode.postMessage({ type: 'refresh' });
-      if (currentViewId) void refreshCollaboration();
-    });
+    refresh.addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
     for (const button of scopeButtons) {
       button.addEventListener('click', () => vscode.postMessage({ type: 'setScope', scope: button.dataset.scope }));
     }
@@ -134,9 +131,13 @@ export function getWebviewHtml(nonce) {
         selectedUsageDay = '';
         scopeMeta.textContent = scopeMeta.title = '';
         footer.textContent = footer.title = '';
-        return setLoading(true);
       }
-      if (message.type === 'loading') return setLoading(true);
+      if (message.type === 'loading' || message.type === 'usageReset') {
+        setLoading(true);
+        // Automatic usage scans must leave manual collaboration refresh available.
+        refresh.disabled = message.type === 'loading' && message.force;
+        return;
+      }
       if (message.type === 'snapshot') {
         lastPayload = message;
         setLoading(false);
@@ -150,6 +151,7 @@ export function getWebviewHtml(nonce) {
       if (message.protocol !== 1) return;
       if (message.type === 'collab.init') return initCollaboration(message);
       if (!currentViewId || message.viewId !== currentViewId) return;
+      if (message.type === 'collab.refresh') return refreshCollaboration({ preserveEditing: true });
       if (message.type === 'collab.pullStatus') return applyPullStatus(message);
       if (message.type === 'collab.response') {
         const waiter = pendingRequests.get(message.requestId);
