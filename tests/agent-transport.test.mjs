@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { spawn } from 'node:child_process';
+import { getEventListeners } from 'node:events';
 import { createInterface } from 'node:readline';
 import { frameReader, matchesCodexThread, openPullChannel, toolList } from '../src/collaboration/adapters/context-mcp';
 import assert from 'node:assert/strict';
@@ -23,6 +24,32 @@ test('M06-07 CLI metadata must identify one root across all envelopes', () => {
     assert.equal(matchesCodexThread({ ...meta, ...other }, 'A'), false);
   }
 });
+
+test('M08-02 failed launches close once without waiting for a handshake',
+  { skip: process.platform !== 'win32', timeout: 3000 }, async t => {
+    /** @type {Parameters<typeof openPullChannel>[0]['launch'][]} */
+    const launches = [
+      () => { throw Error('creation failed'); },
+      async () => { throw Error('PID lookup failed'); },
+      async () => undefined,
+      async (_env, close) => { close(); throw Error('late rejection'); }
+    ];
+    for (const launch of launches) {
+      const abort = new AbortController();
+      t.after(() => abort.abort());
+      const onClose = t.mock.fn();
+      const mutate = t.mock.fn(async () => { throw Error('unexpected mutation'); });
+      const connected = await openPullChannel({
+        bindingId: 'bound', threadId: 'root', current: async () => true, signal: abort.signal,
+        connection: { isActive: () => true, mutate }, launch, onClose
+      });
+      assert.equal(connected, false);
+      assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
+      abort.abort();
+      assert.equal(onClose.mock.callCount(), 1);
+      assert.equal(mutate.mock.callCount(), 0);
+    }
+  });
 
 test('M06-05 Windows relay checks launcher, thread, strict arguments, and disconnect before sending',
   { skip: process.platform !== 'win32', timeout: 15000 }, async t => {
@@ -87,7 +114,7 @@ test('M06-05 Windows relay checks launcher, thread, strict arguments, and discon
       for (const extra of [{ _meta: { threadId: 'other' } }, { _meta: { threadId: 'expected-thread', agentId: 'child' } }]) {
         assert.deepEqual((await request('tools/call', { ...target, ...extra })).result.content, []);
       }
-      for (const args of [{ sessionId: 'fake' }, { tokens: 10000 }, { trusted: true }]) {
+      for (const args of [{ sessionId: 'fake' }, { owner: 'fake' }, { tokens: 10000 }, { trusted: true }]) {
         assert.equal((await request('tools/call', { ...target, arguments: args })).error.code, -32602);
       }
       assert.deepEqual(actions, ['connect']);
@@ -114,6 +141,7 @@ test('M06-05 Windows relay checks launcher, thread, strict arguments, and discon
       assert.equal((await request('tools/call', ack)).result.content[0].text, 'Acknowledged');
       const common = { bindingId: 'bound', planId: 'plan' };
       const owner = /** @type {{owner: string}} */ (reports[0]).owner;
+      assert.match(owner, /^[a-f0-9-]{36}$/);
       assert.deepEqual(reports, [
         { action: 'settle', ...common, owner, outcome: 'handedOff', seqs: [1, 2] },
         { action: 'ack', ...common, owner, seqs: [2] }

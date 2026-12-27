@@ -73,10 +73,11 @@ interface PullOptions {
   };
   bindingId: string;
   threadId: string;
+  owner?: string;
   signal: AbortSignal;
   current(): Promise<boolean>;
   onClose?(): void;
-  launch(env: { EXTENSOR_PIPE: string; EXTENSOR_TICKET: string }): Promise<number | undefined>;
+  launch(env: { EXTENSOR_PIPE: string; EXTENSOR_TICKET: string }, close: () => void): Promise<number | undefined>;
 }
 
 // One short-lived listener per explicit launch. It accepts one inherited capability,
@@ -86,8 +87,9 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
   if (signal.aborted || process.platform !== 'win32') return false;
   const pipe = '\\\\.\\pipe\\extensor-' + randomUUID();
   const ticket = randomUUID();
-  const owner = randomUUID();
+  const owner = options.owner ?? randomUUID();
   const server = createServer();
+  const interrupted = new Set<() => void>();
   let peer: Socket | undefined;
   let closed = false;
   let authenticated = false;
@@ -96,7 +98,7 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
   const ready = new Promise<boolean>(resolve => { finish = resolve; });
   const timer = setTimeout(close, 30_000);
   const usable = () => !closed && !signal.aborted && connection.isActive() && !!peer && !peer.destroyed;
-  const mutate = (command: PullAction) =>
+  const mutate = async (command: PullAction) =>
     connection.mutate('pull', { bindingId, owner, ...command }, randomUUID(), 4000);
 
   function close() {
@@ -105,6 +107,8 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     clearTimeout(timer);
     signal.removeEventListener('abort', close);
     if (server.listening) server.close();
+    // The Worker only accepts delivery reports while this owner is still connected.
+    for (const interrupt of interrupted) interrupt();
     peer?.destroy();
     if (authenticated && connection.isActive()) void mutate({ action: 'disconnect' }).catch(() => {});
     finish(false);
@@ -126,18 +130,24 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     if (!record(claim.data) || !isOpaqueId(claim.data.planId)) return reply(id, empty);
     const { planId } = claim.data;
     const sent = await mutate({ action: 'send', tokens, planId, deadline });
-    if (!sent.ok || !record(sent.data) || !('seqs' in sent.data) || !('text' in sent.data) ||
+    if (closed || !sent.ok || !record(sent.data) || !('seqs' in sent.data) || !('text' in sent.data) ||
         sent.data.planId !== planId || typeof sent.data.text !== 'string' ||
         !Array.isArray(sent.data.seqs) || !normalizeSequences(sent.data.seqs)) return reply(id, empty);
     const { seqs, text } = sent.data;
+    let writing = false;
+    const interrupt = () => report(writing ? 'unknown' : 'failed');
     const report = (outcome: 'handedOff' | 'failed' | 'unknown') => {
+      if (!interrupted.delete(interrupt) || !connection.isActive()) return;
       // Lost reports leave the committed sending marker visible as unknown.
       void mutate({ action: 'settle', planId, seqs, outcome }).catch(() => {});
     };
-    if (!usable() || !await options.current() || !usable() || Date.now() >= deadline) {
-      report('failed');
-      return reply(id, empty);
+    interrupted.add(interrupt);
+    try {
+      writing = usable() && await options.current() && usable() && Date.now() < deadline;
+    } finally {
+      if (!writing) report('failed');
     }
+    if (!writing) return reply(id, empty);
     reply(id, { content: [{ type: 'text', text }], _meta: { planId, seqs } }, undefined, report);
   }
 
@@ -204,12 +214,19 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     void pending.catch(() => reply(id, null, -32000)).finally(() => { busy = false; });
   }
 
+  async function launch() {
+    try {
+      const pid = await options.launch({ EXTENSOR_PIPE: pipe, EXTENSOR_TICKET: ticket }, close);
+      if (pid) return pid;
+    } catch { /* Terminal creation or PID lookup failed. */ }
+    close();
+  }
+
   signal.addEventListener('abort', close, { once: true });
   server.on('error', close);
   server.listen(pipe, () => {
     if (closed) { server.close(); return; }
-    const launched = options.launch({ EXTENSOR_PIPE: pipe, EXTENSOR_TICKET: ticket }).catch(() => undefined);
-    void launched.then(pid => { if (!pid) close(); });
+    const launched = launch();
     server.on('connection', socket => {
       if (peer || closed) { socket.destroy(); return; }
       peer = socket;

@@ -37,7 +37,8 @@ export function codexTerminalOptions(executable: string, root: string, home: str
 }
 
 export async function startCodexTerminal(relay: string, active: ActiveProjectBinding,
-  binding: NativeSource & { id: string }, signal: AbortSignal, current: () => Promise<boolean>, onClose: () => void) {
+  binding: NativeSource & { id: string }, signal: AbortSignal, current: () => Promise<boolean>, onClose: () => void,
+  owner?: string) {
   const executable = localCodex();
   if (!executable || binding.environmentId !== 'local:win32' || binding.adapterId !== 'codex' || binding.nativeAgentId !== null ||
       !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(binding.nativeSessionId)) return false;
@@ -57,13 +58,23 @@ export async function startCodexTerminal(relay: string, active: ActiveProjectBin
   }, action);
   if (choice !== action || signal.aborted || !await current() || signal.aborted) return false;
   const root = active.rootFsPath;
+  let listener: vscode.Disposable | undefined;
   return openPullChannel({
-    connection: active.connection, bindingId: binding.id, threadId: binding.nativeSessionId, signal, current, onClose,
-    async launch(env) {
+    connection: active.connection, bindingId: binding.id, threadId: binding.nativeSessionId, owner, signal, current,
+    onClose() {
+      listener?.dispose();
+      onClose();
+    },
+    async launch(env, close) {
       const terminal = vscode.window.createTerminal(
         codexTerminalOptions(executable, root, home, relay, binding.nativeSessionId, env));
+      const pid = Promise.resolve(terminal.processId).catch(() => undefined);
+      if (signal.aborted || terminal.exitStatus) return;
+      listener = vscode.window.onDidCloseTerminal(closed => {
+        if (closed === terminal) close();
+      });
       terminal.show();
-      return terminal.processId;
+      return pid;
     }
   });
 }

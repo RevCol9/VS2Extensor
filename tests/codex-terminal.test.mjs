@@ -1,0 +1,203 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { EventEmitter, once } from 'node:events';
+import { createRequire } from 'node:module';
+import { setImmediate as tick } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
+import { buildSync } from 'esbuild';
+
+// Exercise the terminal and channel together, without VS Code, a real installation or OS pipes.
+const { outputFiles } = buildSync({
+  entryPoints: ['src/collaboration/host/codex-terminal.ts'], platform: 'node', bundle: true, write: false,
+  external: ['vscode', '../adapters/codex-file'], format: 'cjs'
+});
+const require = createRequire(import.meta.url);
+const home = 'synthetic-home';
+const binding = {
+  id: 'bound', adapterId: 'codex', environmentId: 'local:win32', nativeSessionId: randomUUID(), nativeAgentId: null,
+  installationId: createHash('sha256').update(JSON.stringify(['user', home])).digest('hex')
+};
+
+/** @param {import('node:test').TestContext} t */
+function fixture(t, terminals = new EventEmitter()) {
+  const abort = new AbortController();
+  t.after(() => abort.abort());
+  const onClose = t.mock.fn();
+  const terminal = { name: 'Extensor · Codex', processId: Promise.resolve(42), show: t.mock.fn(), dispose: t.mock.fn() };
+  let ticket = '';
+  let launchOptions = '';
+  const vscode = {
+    env: {}, workspace: { isTrusted: true },
+    extensions: { getExtension: () => ({ extensionPath: 'extension', extensionUri: { scheme: 'file' } }) },
+    window: {
+      showWarningMessage: () => '打开 Codex 终端',
+      createTerminal(/** @type {{env: {EXTENSOR_TICKET: string}}} */ options) {
+        ticket = options.env.EXTENSOR_TICKET;
+        launchOptions = JSON.stringify(options);
+        return terminal;
+      },
+      onDidCloseTerminal(/** @type {(terminal: object) => void} */ listener) {
+        terminals.on('close', listener);
+        return { dispose: () => terminals.off('close', listener) };
+      }
+    }
+  };
+  const server = Object.assign(new EventEmitter(), {
+    listening: false,
+    listen(/** @type {string} */ _pipe, /** @type {() => void} */ ready) { this.listening = true; ready(); },
+    close() { this.listening = false; }
+  });
+  /** @type {string[]} */
+  const writes = [];
+  const socket = Object.assign(new EventEmitter(), {
+    destroyed: false, writableLength: 0,
+    destroy() { this.destroyed = true; socket.emit('close'); },
+    write(/** @type {string} */ frame, /** @type {() => void} */ done) {
+      writes.push(frame);
+      if (done) socket.once('flush', done);
+    }
+  });
+  const module = { exports: /** @type {typeof import('../src/collaboration/host/codex-terminal')} */ ({}) };
+  runInNewContext(outputFiles[0].text, {
+    module, Buffer, setTimeout, clearTimeout,
+    process: { platform: 'win32', arch: 'x64', env: { CODEX_HOME: home }, execPath: 'node' },
+    require: (/** @type {string} */ key) => key === 'vscode' ? vscode
+      : key === '../adapters/codex-file' ? { currentUser: () => 'user', canonical: String }
+      : key === 'node:fs/promises' ? { realpath: String }
+      : key === 'node:net' ? { createServer: () => server } : require(key)
+  });
+  /** @type {import('../src/collaboration/storage/store-pull').PullCommand[]} */
+  const commands = [];
+  /** @type {Parameters<typeof import('../src/collaboration/adapters/context-mcp').openPullChannel>[0]['connection']} */
+  const connection = {
+    isActive: () => true,
+    async mutate(_operation, input) {
+      commands.push(input);
+      const data = input.action === 'claim' ? { planId: 'plan' }
+        : input.action === 'send' ? { planId: 'plan', text: 'shared', seqs: [1] } : true;
+      return { ok: true, stateRevision: 1, replayed: false, data };
+    }
+  };
+  const active = /** @type {import('../src/collaboration/host/handlers').ActiveProjectBinding} */ ({
+    rootFsPath: 'project', connection
+  });
+  const receive = (/** @type {object} */ frame) => socket.emit('data', Buffer.from(JSON.stringify(frame) + '\n'));
+  return {
+    terminal, terminals, server, socket, abort, commands, writes, onClose, connection,
+    get launchOptions() { return launchOptions; },
+    /** @param {string} owner */
+    open(owner, current = async () => true) {
+      return module.exports.startCodexTerminal('relay', active, binding, abort.signal, current, onClose, owner);
+    },
+    async handshake() {
+      await tick();
+      assert.equal(terminal.show.mock.callCount(), 1);
+      assert.ok(server.listening && ticket);
+      server.emit('connection', socket);
+      receive({ ticket, pid: 42, owner: 'forged' });
+    },
+    pull() {
+      receive({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } });
+      receive({ jsonrpc: '2.0', id: 2, method: 'tools/call',
+        params: { name: 'get_context', _meta: { threadId: binding.nativeSessionId } } });
+    }
+  };
+}
+
+test('M08-02 only the exact terminal closes its owner, including a late close after replacement', async t => {
+  const old = fixture(t);
+  const next = fixture(t, old.terminals);
+  for (const [h, owner] of /** @type {const} */ ([[old, 'first'], [next, 'second']])) {
+    const ready = h.open(owner);
+    await h.handshake();
+    assert.equal(await ready, true);
+    assert.deepEqual(h.commands.map(c => c.owner), [owner]);
+    assert.ok(!h.launchOptions.includes(owner));
+  }
+  old.terminals.emit('close', { ...old.terminal });
+  assert.equal(old.terminals.listenerCount('close'), 2);
+  old.terminals.emit('close', old.terminal);
+  old.abort.abort();
+  old.terminals.emit('close', old.terminal);
+  assert.equal(old.onClose.mock.callCount(), 1);
+  assert.equal(old.terminals.listenerCount('close'), 1);
+  assert.deepEqual(old.commands.map(c => [c.action, c.owner]), [['connect', 'first'], ['disconnect', 'first']]);
+  assert.ok(old.socket.destroyed && !next.socket.destroyed);
+  assert.equal(next.onClose.mock.callCount(), 0);
+  next.abort.abort();
+  assert.equal(next.terminals.listenerCount('close'), 0);
+  assert.equal(next.terminal.dispose.mock.callCount(), 0);
+  assert.equal(next.onClose.mock.callCount(), 1);
+});
+
+test('M08-02 closing during PID lookup releases the pipe and ignores a late rejection', { timeout: 3000 }, async t => {
+  const h = fixture(t);
+  h.terminal.processId = once(h.terminals, 'pid').then(() => 42);
+  const ready = h.open('pending');
+  await h.handshake();
+  h.terminals.emit('close', h.terminal);
+  assert.equal(await ready, false);
+  h.terminals.emit('error', Error('terminal exited'));
+  await tick();
+  assert.ok(!h.server.listening && h.socket.destroyed);
+  assert.equal(h.terminals.listenerCount('close'), 0);
+  assert.equal(h.onClose.mock.callCount(), 1);
+  assert.deepEqual(h.commands, []);
+});
+
+test('M08-02 PID failure before a peer connects releases the listener and terminal subscription', async t => {
+  const h = fixture(t);
+  h.terminal.processId = once(h.terminals, 'pid').then(() => 42);
+  const ready = h.open('pending');
+  await tick();
+  assert.ok(h.server.listening);
+  h.terminals.emit('error', Error('no process'));
+  assert.equal(await ready, false);
+  assert.ok(!h.server.listening);
+  assert.equal(h.terminals.listenerCount('close'), 0);
+  assert.equal(h.onClose.mock.callCount(), 1);
+});
+
+test('M08-02 a late connect result cannot revive a closed terminal', { timeout: 3000 }, async t => {
+  const h = fixture(t);
+  const mutate = h.connection.mutate;
+  h.connection.mutate = async (...args) => {
+    const result = await mutate(...args);
+    if (args[1].action === 'connect') await once(h.socket, 'resume');
+    return result;
+  };
+  const ready = h.open('pending');
+  await h.handshake();
+  await tick();
+  h.terminals.emit('close', h.terminal);
+  assert.equal(await ready, false);
+  h.socket.emit('resume');
+  await tick();
+  assert.deepEqual(h.commands.map(c => c.action), ['connect', 'disconnect']);
+  assert.deepEqual(h.writes, []);
+  assert.equal(h.onClose.mock.callCount(), 1);
+});
+
+test('M08-02 interrupted deliveries settle once before disconnect and ignore late completions', async t => {
+  for (const writing of [false, true]) {
+    const h = fixture(t);
+    const ready = h.open('host', async () => {
+      if (!writing && h.commands.at(-1)?.action === 'send') await once(h.socket, 'resume');
+      return true;
+    });
+    await h.handshake();
+    assert.equal(await ready, true);
+    h.pull();
+    await tick();
+    h.terminals.emit('close', h.terminal);
+    h.socket.emit('resume');
+    h.socket.emit('flush');
+    await tick();
+    assert.equal(h.writes.join('').includes('shared'), writing);
+    assert.deepEqual(h.commands.map(c => c.action === 'settle' ? c.outcome : c.action),
+      ['connect', 'claim', 'send', writing ? 'unknown' : 'failed', 'disconnect']);
+    assert.ok(h.commands.every(c => c.owner === 'host'));
+    assert.equal(h.onClose.mock.callCount(), 1);
+  }
+});
