@@ -171,6 +171,25 @@ export const WEBVIEW_STYLES = `
     .row-title { font-size: 12px; font-weight: 600; min-width: 0; word-break: break-word; overflow-wrap: anywhere; }
     .row-sub { color: var(--vscode-descriptionForeground); font-size: 11px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; min-width: 0; }
     .timeline-source { display: block; overflow-wrap: anywhere; }
+    .pending-filters {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px;
+      padding: 6px;
+      border-bottom: 1px solid var(--vscode-widget-border);
+    }
+    .pending-filters button { padding: 3px 4px; font-variant-numeric: tabular-nums; }
+    @media (min-width: 390px) {
+      .pending-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    .pending-filters [aria-pressed="true"] {
+      color: var(--vscode-button-foreground);
+      background: var(--vscode-button-background);
+      border-color: var(--vscode-contrastActiveBorder, transparent);
+    }
+    .pending-row .link-button { padding: 0; text-align: left; }
+    .pending-row .row-title { color: var(--vscode-foreground); font-size: 12px; }
+    .pending-row .secondary-button { min-height: 24px; padding: 2px 6px; }
     .tag {
       display: inline-flex;
       align-items: center;

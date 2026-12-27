@@ -336,7 +336,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       if (typeof sessionId !== 'string' || !sessionId) return;
       const opening = state.openingSession;
       if (opening?.sessionId === sessionId) mergePullStatus(opening, message);
-      const page = state.stack.find(entry => entry.page.kind === 'sessionDetail' &&
+      const page = state.stack.findLast(entry => entry.page.kind === 'sessionDetail' &&
         entry.page.detail.session.id === sessionId)?.page;
       if (!page?.bindingSuffix && !page?.bindingChange) return;
       if (page.bindingChange?.revoked || !mergePullStatus(page, message)) return;
@@ -345,15 +345,24 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       if (badge) paintPullStatus(badge, page.pullStatus);
     }
 
-    async function openSessionDetail(sessionId, triggerEl) {
+    async function openSessionDetail(sessionId, triggerEl, membershipId) {
       const origin = state.stack.at(-1);
+      const pending = origin?.page.kind === 'pending' && origin.page;
       // Only the latest click can open a page. Keep at most its newest event until then.
       const opening = state.openingSession = { sessionId };
+      if (pending) pending.opening = opening;
       const res = await sendCollab('collab.getSession', { sessionId });
       if (state.openingSession !== opening) return;
       state.openingSession = undefined;
       if (state.stack.at(-1) !== origin || (triggerEl && !triggerEl.isConnected)) return;
       const page = sessionDetailPage(res, sessionId, opening);
+      if (pending) {
+        if (pending.opening !== opening || pending.groupId !== state.activeGroupId) return;
+        if (!page || page.revision !== pending.version || page.revision !== state.stateRevision ||
+            !matchesInbox(res.data, sessionId, pending.groupId, membershipId)) {
+          return invalidatePending(pending, res.ok && res.stateRevision !== pending.version);
+        }
+      }
       if (!page) {
         setNotice('error', '读取会话详情失败', res.error?.message || '');
         return;
@@ -386,7 +395,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       return page;
     }
 
-    async function reloadRestoreParent(page) {
+    async function reloadSessionDetail(page) {
       if (page.restoreReload !== 'pending' || state.stack.at(-1)?.page !== page) return;
       page.restoreReload = 'loading';
       const sessionId = page.detail.session.id;
@@ -397,7 +406,9 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         return;
       }
       const refreshed = sessionDetailPage(res, sessionId, page);
-      if (!refreshed || res.stateRevision < state.stateRevision) {
+      const membership = page.detail.membership;
+      if (!refreshed || res.stateRevision < state.stateRevision || (page.inbox?.pendingCounts &&
+          !matchesInbox(res.data, sessionId, membership.groupId, membership.membershipId))) {
         page.restoreReload = 'failed';
         renderWorkspace();
         return;
@@ -406,7 +417,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       entry.page = refreshed;
       state.stateRevision = res.stateRevision;
       renderWorkspace();
-      document.getElementById('btn-open-restore')?.focus();
+      document.getElementById(page.returnTo ?? 'btn-open-restore')?.focus();
     }
 
     function renderSessionDetailPage(page, focusHeading) {
@@ -415,7 +426,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       if (page.restoreReload) {
         if (page.restoreReload !== 'failed') {
           collabMain.append(element('div', 'loading', '正在读取最新会话详情…'));
-          void reloadRestoreParent(page);
+          void reloadSessionDetail(page);
         } else {
           const warning = element('div', 'banner warn', '未能读取最新会话详情，请重试或返回会话列表。');
           const retry = element('button', 'secondary-button', '重新读取详情');
@@ -834,6 +845,25 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         data.detail.membership.membershipId === membershipId && data.inbox?.membershipId === membershipId;
     }
 
+    // Refresh evidence and full counts independently of the editable form and its save baseline.
+    async function refreshSessionInbox(page) {
+      const { session, membership } = page.detail;
+      const inbox = page.inbox;
+      const request = page.inboxRequest = {};
+      const res = await sendCollab('collab.getSession', { sessionId: session.id });
+      if (state.stack.at(-1)?.page !== page || page.inbox !== inbox || page.inboxRequest !== request) return;
+      if (!res.ok || res.stateRevision < Math.max(page.revision, state.stateRevision) ||
+          !matchesInbox(res.data, session.id, membership.groupId, membership.membershipId)) {
+        delete inbox.pendingCounts;
+        setNotice('warn', '未能更新接收记录', '请保留草稿，重新打开会话核对。');
+      } else {
+        const fresh = res.data.inbox;
+        page.inbox = res.stateRevision === page.revision && inbox.items.length > fresh.items.length
+          ? { ...fresh, items: mergePage(inbox.items, fresh.items, 'seq'), nextCursor: inbox.nextCursor } : fresh;
+      }
+      document.getElementById('session-inbox')?.replaceWith(renderSessionInboxCard(page));
+    }
+
     async function refreshReceiptParent(parent, member) {
       const res = await sendCollab('collab.getSession', { sessionId: member.sessionId });
       if (!state.stack.some(entry => entry.page === parent)) return;
@@ -848,17 +878,32 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       if (visible) renderWorkspace();
     }
 
+    function pendingTotal(counts) {
+      return counts.approval + counts.verify + counts.blocked;
+    }
+
     function renderSessionInboxCard(page) {
       const { session, membership } = page.detail;
       const inbox = page.inbox;
       const inboxSec = section('接收记录', inbox.counts.received + '/' + inbox.counts.total + ' 已接收');
+      inboxSec.id = 'session-inbox';
+      if (membership.groupId === state.activeGroup?.group.id && membership.membershipId === inbox.membershipId) {
+        const label = inbox.pendingCounts ? '待办 ' + pendingTotal(inbox.pendingCounts) + ' 项' : '查看待办';
+        inboxSec.firstChild.append(revisionButton('btn-session-pending', label, button => pushPage({
+          kind: 'pending', groupId: membership.groupId, membershipId: membership.membershipId,
+          sessionId: session.id, name: session.name
+        }, button), 'link-button'));
+        if (inbox.pendingCounts) {
+          const { approval, verify, blocked } = inbox.pendingCounts;
+          inboxSec.append(element('div', 'card-body field-hint',
+            '待批准 ' + approval + ' · 待核实 ' + verify + ' · 前置失效 ' + blocked));
+        }
+      }
       if (inbox.counts.total > inbox.counts.received && session.mode !== 'paused') {
         const previewBtn = element('button', 'link-button', '核实与交接');
         previewBtn.type = 'button';
-        previewBtn.addEventListener('click', () => pushPage({
-          kind: 'syncChecklist',
-          groupId: membership.groupId,
-          initialMemberId: membership.membershipId
+        previewBtn.addEventListener('click', () => openMemberChecklist(membership.groupId, {
+          membershipId: membership.membershipId, sessionId: session.id, name: session.name, agent: session.agent
         }, previewBtn));
         inboxSec.firstChild.append(previewBtn);
       }
@@ -896,11 +941,14 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
               if (!res.ok || page.revision !== revision) {
                 return setNotice('warn', '请重新核对读取许可', res.error?.message || '会话已变化。');
               }
-              // Update only the affected row. Re-rendering the profile would discard unsaved fields.
+              const recount = Boolean(inbox.pendingCounts);
+              delete inbox.pendingCounts;
               delete item.approvalExpiresAtMs;
-              page.revision = state.stateRevision = res.stateRevision;
+              page.revision = res.stateRevision;
+              state.stateRevision = Math.max(state.stateRevision, page.revision);
               inboxSec.replaceWith(renderSessionInboxCard(page));
               setNotice('ok', '已撤销 v' + item.seq + ' 读取许可', '原接收记录保持不变。');
+              if (recount) await refreshSessionInbox(page);
             });
             list.append(revoke);
           }

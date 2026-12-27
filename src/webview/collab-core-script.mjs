@@ -249,6 +249,9 @@ export const COLLAB_CORE_SCRIPT = `
 
     function pushPage(page, triggerEl) {
       if (hasDraft()) return requestNavigation(() => pushPage(page, triggerEl));
+      // Delivery evidence and expiring grants can change without a new project revision.
+      const current = state.stack.at(-1)?.page;
+      if (current?.kind === 'pending') current.pending = undefined;
       state.stack.push({ page, scrollY: window.scrollY, triggerId: triggerEl?.id || '' });
       renderWorkspace(true);
     }
@@ -263,6 +266,12 @@ export const COLLAB_CORE_SCRIPT = `
       const popped = state.stack.pop();
       state.draftDirty = false;
       state.pendingSwitch = null;
+      const parent = state.stack.at(-1)?.page;
+      if (parent?.kind === 'pending') parent.returnTo = popped.triggerId;
+      if (parent?.kind === 'sessionDetail' && (current.kind === 'pending' || parent.inbox?.pendingCounts) && !parent.restoreReload) {
+        parent.restoreReload = 'pending';
+        parent.returnTo = popped.triggerId;
+      }
       renderWorkspace();
       if (popped) {
         window.scrollTo(0, popped.scrollY || 0);
@@ -352,6 +361,9 @@ export const COLLAB_CORE_SCRIPT = `
           (state.switching || (context.status === 'ready' && context.selectedRootId === state.context.selectedRootId))) {
         state.context = context;
         renderContextBar();
+        const page = state.stack.at(-1)?.page;
+        if (page?.kind === 'pending') void loadPendingPage(page, page.version === state.stateRevision ? page.cursors : []);
+        if (page?.kind === 'sessionDetail' && page.inbox?.pendingCounts && !page.restoreReload) void refreshSessionInbox(page);
         return;
       }
       currentViewId = message.viewId;
@@ -492,16 +504,26 @@ export const COLLAB_CORE_SCRIPT = `
           context.selectedRootId === state.context.selectedRootId)) {
         setNotice('error', '协作状态读取失败', res.error?.message || context?.error?.message || '请重试。');
         if (switching) return refreshCollaboration();
+        const page = state.stack.at(-1)?.page;
+        if (page?.kind === 'pending') return invalidatePending(page);
         if (!hasDraft()) renderWorkspace();
         return;
       }
       const sameGroup = state.activeGroupId === res.data.activeGroup?.group.id;
+      if (sameGroup && context.status === 'ready' && res.stateRevision < state.stateRevision) return;
       applySnapshotData(res.data, options, res.stateRevision);
       state.stateRevision = res.stateRevision;
       if (baseline !== undefined && baseline !== res.stateRevision && context.status === 'ready') {
         setNotice('warn', '协作数据已更新', '已从第一页重新加载协作组、成员和独立会话。');
       }
       const page = state.stack.at(-1)?.page;
+      if (page?.kind === 'pending') {
+        page.pending = undefined;
+        return renderWorkspace();
+      }
+      if (page?.kind === 'sessionDetail' && page.inbox?.pendingCounts && !page.restoreReload && !options?.skipRevisions) {
+        void refreshSessionInbox(page);
+      }
       if (page?.kind === 'manageGroup' && page.revision !== state.overviewRevision) {
         // Revoke even a confirmation waiting for the draft-discard prompt.
         if (!page.stale) state.pendingSwitch = null;
@@ -822,6 +844,7 @@ export const COLLAB_CORE_SCRIPT = `
       if (page.kind === 'manageGroup') return renderManageGroupPage(page, focusHeading);
       if (page.kind === 'createSession') return renderCreateSessionPage(page, focusHeading);
       if (page.kind === 'sessionDetail') return renderSessionDetailPage(page, focusHeading);
+      if (page.kind === 'pending') return renderPendingPage(page, focusHeading);
       if (page.kind === 'publish') return renderPublishPage(page, focusHeading);
       if (page.kind === 'syncChecklist') return renderSyncChecklistPage(page, focusHeading);
       if (page.kind === 'revisionTimeline') return renderRevisionTimelinePage(page, focusHeading);

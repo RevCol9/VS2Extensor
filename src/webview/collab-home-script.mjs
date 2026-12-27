@@ -53,7 +53,9 @@ export const COLLAB_HOME_SCRIPT = `
           syncBtn.addEventListener('click', () => pushPage({ kind: 'syncChecklist', groupId: overview.group.id }, syncBtn));
           heroActions.append(syncBtn);
         }
-        const pubBtn = element('button', pendingActionable > 0 ? 'secondary-button' : 'primary-button full', '发布更新');
+        heroActions.append(revisionButton('btn-open-pending', '组内待办',
+          button => pushPage({ kind: 'pending', groupId: overview.group.id }, button)));
+        const pubBtn = element('button', pendingActionable > 0 ? 'secondary-button' : 'primary-button', '发布更新');
         pubBtn.id = 'btn-hero-publish';
         pubBtn.type = 'button';
         pubBtn.addEventListener('click', () => pushPage({ kind: 'publish', groupId: overview.group.id }, pubBtn));
@@ -172,6 +174,117 @@ export const COLLAB_HOME_SCRIPT = `
           indSec.append(moreWrap);
         }
         collabMain.append(indSec);
+      }
+    }
+
+    const pendingKinds = { all: '全部', approval: '待批准', verify: '待核实', blocked: '前置失效' };
+    const pendingReasons = {
+      unavailable: '前置不可用', overflow: '前置超限', handedOff: '已交给通道',
+      unknown: '发送结果未知', failed: '发送失败', authorized: '已授权 · 未发送'
+    };
+
+    function invalidatePending(page, conflict) {
+      page.cursors = [];
+      page.pending = { error: '待办已变化或不可用，请更新后重试。' };
+      renderWorkspace();
+      // Recover a stale baseline once. Repeated conflicts must not cause a refresh loop.
+      if (conflict && !page.recovering) {
+        page.recovering = true;
+        void refreshCollaboration();
+      }
+    }
+
+    async function loadPendingPage(page, cursors = [], filter = page.filter || 'all') {
+      const { groupId, membershipId, sessionId } = page;
+      if (state.stack.at(-1)?.page !== page || state.activeGroupId !== groupId) return;
+      const first = !page.pending;
+      const request = page.pending = {};
+      const version = page.version = state.stateRevision;
+      page.cursors = cursors;
+      page.filter = filter;
+      if (!first) renderWorkspace(true);
+      const after = cursors.at(-1);
+      const res = await sendCollab('collab.getPendingPage', {
+        groupId, ...(membershipId && { membershipId }), ...(filter !== 'all' && { kind: filter }), ...(after && { after })
+      }, { expectedStateRevision: version });
+      if (page.pending !== request || state.stack.at(-1)?.page !== page || groupId !== state.activeGroupId) return;
+      const data = res.data?.pending;
+      if (!res.ok || res.stateRevision !== version || state.stateRevision !== version || !data ||
+          data.items.some(item => (membershipId && (item.membershipId !== membershipId || item.sessionId !== sessionId)) ||
+            (filter !== 'all' && item.kind !== filter))) {
+        return invalidatePending(page, res.error?.code === 'CONFLICT' || (res.ok && res.stateRevision !== version));
+      }
+      request.data = data;
+      page.recovering = false;
+      renderWorkspace();
+      if (page.returnTo) {
+        document.getElementById(page.returnTo)?.focus();
+        page.returnTo = undefined;
+      }
+    }
+
+    function renderPendingPage(page, focusHeading) {
+      const header = pageHeader('待办事项', focusHeading);
+      collabMain.append(header);
+      if (page.groupId !== state.activeGroupId) {
+        page.pending = undefined;
+        collabMain.append(element('div', 'banner warn', '协作组已切换，请返回。'));
+        return;
+      }
+      if (page.version !== state.stateRevision) page.pending = undefined;
+      if (!page.pending) void loadPendingPage(page, page.version === state.stateRevision ? page.cursors : []);
+      const { data, error } = page.pending;
+      header.append(revisionButton('btn-refresh-pending', '更新', () => {
+        page.recovering = false;
+        return error ? refreshCollaboration() : loadPendingPage(page);
+      }, 'link-button'));
+      const scope = page.membershipId ? page.name + ' #' + shortId(page.sessionId) : '全组';
+      const list = section(scope, state.activeGroup.group.name);
+      const filters = element('div', 'pending-filters');
+      for (const [filter, label] of Object.entries(pendingKinds)) {
+        const count = data && (filter === 'all' ? pendingTotal(data.counts) : data.counts[filter]);
+        const button = revisionButton('pending-kind-' + filter, data ? label + ' ' + count : label,
+          () => loadPendingPage(page, [], filter));
+        button.setAttribute('aria-pressed', String(page.filter === filter));
+        filters.append(button);
+      }
+      list.append(filters);
+      collabMain.append(list);
+      if (!data) {
+        list.append(element('div', error ? 'banner warn' : 'loading', error || '正在读取待办…'));
+        return;
+      }
+      if (!data.items.length) {
+        list.append(element('div', 'card-body field-hint', page.cursors.length
+          ? '本页已无待办，可返回上一页。' : page.filter === 'all' ? '当前范围暂无待办。' : '这一类暂无待办。'));
+      }
+      for (const item of data.items) {
+        const { seq, membershipId, sessionId, kind } = item;
+        const id = membershipId + '-' + seq;
+        const row = element('div', 'static-row pending-row');
+        const head = element('div', 'row-head');
+        head.append(
+          revisionButton('pending-revision-' + id, 'v' + seq + ' · ' + item.title,
+            button => openRevisionDetail(page.groupId, seq, button), 'link-button row-title'),
+          element('span', 'tag' + (kind === 'blocked' ? ' critical' : ''), pendingKinds[kind])
+        );
+        const actions = element('div', 'row-head');
+        actions.append(revisionButton('pending-session-' + id, revisionSessionLabel(item),
+          button => openSessionDetail(sessionId, button, membershipId), 'link-button'));
+        if (kind !== 'blocked') {
+          actions.append(revisionButton('pending-handoff-' + id, kind === 'approval' ? '去交接' : '去核实',
+            button => openMemberChecklist(page.groupId, item, button, seq)));
+        }
+        row.append(head);
+        if (item.reason) row.append(element('div', 'row-sub',
+          pendingReasons[item.reason] + (item.received ? ' · 已接收 · 回执保留' : '')));
+        row.append(actions);
+        list.append(row);
+      }
+      if (page.cursors.length || data.nextCursor) {
+        const nav = element('div', 'card-body');
+        nav.append(revisionPager('pending', page.cursors, data.nextCursor, next => loadPendingPage(page, next)));
+        list.append(nav);
       }
     }
 
