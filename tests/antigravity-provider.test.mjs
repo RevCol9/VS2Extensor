@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
@@ -159,14 +159,24 @@ test('R1 redacts prior archive errors while preserving usage and failure status'
   assert.doesNotMatch(await readFile(archive, 'utf8'), /secret/);
 });
 
-/** @param {string} directory @param {string} name @param {number} tokens */
-async function seedUsage(directory, name, tokens) {
+/** @param {string} directory @param {string} name @param {number} tokens @param {number} [timestampMs] */
+async function seedUsage(directory, name, tokens, timestampMs) {
   const conversations = join(directory, 'conversations');
   await mkdir(conversations, { recursive: true });
   const db = new DatabaseSync(join(conversations, name + '.db'));
   try {
     db.exec('CREATE TABLE steps(idx, metadata); CREATE TABLE gen_metadata(idx, data);');
-    db.prepare('INSERT INTO gen_metadata VALUES (1, ?)').run(Buffer.from([10, 4, 34, 2, 16, tokens]));
+    const data = [10, 4, 34, 2, 16, tokens];
+    if (timestampMs) {
+      // A dated step also exercises the vendor's on-disk usage archive.
+      const seconds = [];
+      for (let n = Math.floor(timestampMs / 1000); n; n = Math.floor(n / 128)) {
+        seconds.push((n & 127) | (n >= 128 ? 128 : 0));
+      }
+      db.prepare('INSERT INTO steps VALUES (1, ?)').run(Buffer.from([10, seconds.length + 1, 8, ...seconds]));
+      data.push(16, 1);
+    }
+    db.prepare('INSERT INTO gen_metadata VALUES (1, ?)').run(Buffer.from(data));
   } finally {
     db.close();
   }
@@ -274,6 +284,195 @@ test('F11 a CLI-only Worker snapshot updates, survives an outage and clears on d
   const disabled = await scan(false);
   assert.ok(!disabled.ok && disabled.code === 'DATA_DIRECTORY_NOT_FOUND');
   assert.equal((await scan()).ok, false);
+});
+
+/** @param {import('node:test').TestContext} t */
+async function dualUsage(t) {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-dual-'));
+  const dataDirectory = join(root, 'antigravity');
+  const cli = join(root, 'antigravity-cli');
+  const client = new ScanWorkerClient(join(process.cwd(), 'dist', 'scan-worker.cjs'));
+  const previous = process.env.ANTIGRAVITY_CLI_DATA_DIR;
+  delete process.env.ANTIGRAVITY_CLI_DATA_DIR;
+  t.after(async () => {
+    client.dispose();
+    if (previous === undefined) delete process.env.ANTIGRAVITY_CLI_DATA_DIR;
+    else process.env.ANTIGRAVITY_CLI_DATA_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  /** @param {import('../src/worker/types').WorkerScanOptions} [options] */
+  async function scan(options) {
+    const result = await client.scan({
+      dataDirectory, includeClaude: false, includeCodex: false, scope: 'all', ...options
+    });
+    if (!result.ok) assert.fail(result.message);
+    assert.deepEqual(result.providers.map(p => p.providerId), ['antigravity']);
+    assert.equal(result.providers[0].recordCount, result.data.totalRequests);
+    return result;
+  }
+  await seedUsage(dataDirectory, 'desktop', 5);
+  await seedUsage(cli, 'cli', 7);
+  return { dataDirectory, cli, scan };
+}
+
+test('S02 a vanished desktop keeps its last success while CLI usage advances and recovers independently', async t => {
+  const { dataDirectory, cli, scan } = await dualUsage(t);
+  const first = await scan();
+  assert.equal(first.data.totalTokens, 12);
+  const desktop = join(dataDirectory, 'conversations');
+  await rename(desktop, desktop + '-offline');
+  const offline = await scan();
+  assert.equal(offline.data.totalTokens, 12);
+  assert.equal(offline.providers[0].status, 'warning');
+  assert.ok(offline.providers[0].stale);
+  assert.equal(offline.providers[0].lastSuccessAtMs, first.providers[0].lastSuccessAtMs);
+  assert.match(offline.providers[0].message ?? '', /desktop/);
+  assert.deepEqual(offline.providerWarnings, [offline.providers[0].message]);
+  await seedUsage(cli, 'second', 9);
+  const updated = await scan({ force: true });
+  assert.equal(updated.data.totalTokens, 21);
+  assert.equal(updated.totalRecords, 3);
+  assert.equal(updated.unattributedRecords, 3);
+  await rename(desktop + '-offline', desktop);
+  const recovered = await scan();
+  assert.equal(recovered.data.totalTokens, 21);
+  assert.equal(recovered.providers[0].status, 'ok');
+  assert.ok(!recovered.providers[0].stale);
+  await writeFile(join(desktop, 'broken.db'), 'invalid');
+  await seedUsage(dataDirectory, 'partial', 41);
+  await seedUsage(cli, 'third', 11);
+  const partial = await scan();
+  assert.equal(partial.data.totalTokens, 32);
+  assert.equal(partial.providers[0].lastSuccessAtMs, recovered.providers[0].lastSuccessAtMs);
+  assert.ok(partial.providers[0].stale);
+  assert.deepEqual(partial.data.sources.map(row => [row.id, row.tokens]).sort(), [['app', 5], ['cli', 27]]);
+  await rm(cli, { recursive: true });
+  const both = await scan();
+  assert.equal(both.data.totalTokens, 32);
+  assert.ok(both.providers[0].stale);
+  assert.match(both.providers[0].message ?? '', /desktop.*agy CLI/);
+  assert.equal(both.providers[0].lastSuccessAtMs, recovered.providers[0].lastSuccessAtMs);
+  await rm(join(desktop, 'broken.db'));
+  const cliOffline = await scan();
+  assert.equal(cliOffline.data.totalTokens, 73);
+  assert.match(cliOffline.providers[0].message ?? '', /agy CLI/);
+  assert.equal(cliOffline.providers[0].lastSuccessAtMs, partial.data.generatedAt);
+  await mkdir(join(cli, 'conversations'), { recursive: true });
+  const empty = await scan();
+  assert.equal(empty.data.totalTokens, 46);
+  assert.ok(!empty.providers[0].stale);
+});
+
+test('S02 a complete empty source clears history even when its sibling is unreadable', async t => {
+  const { dataDirectory, cli, scan } = await dualUsage(t);
+  await scan();
+  await rm(join(dataDirectory, 'conversations', 'desktop.db'));
+  await writeFile(join(cli, 'conversations', 'cli.db'), 'invalid');
+  const empty = await scan({ force: true });
+  assert.equal(empty.data.totalTokens, 7);
+  assert.equal(empty.providers[0].status, 'warning');
+  assert.ok(empty.providers[0].stale);
+  assert.match(empty.providers[0].message ?? '', /agy CLI/);
+  await rm(dataDirectory, { recursive: true });
+  const disabled = await scan({ includeCli: false });
+  assert.equal(disabled.data.totalTokens, 0);
+  assert.ok(disabled.providers[0].stale);
+  await seedUsage(dataDirectory, 'restored', 13);
+  const restored = await scan();
+  assert.equal(restored.data.totalTokens, 13);
+  assert.ok(!restored.providers[0].stale);
+  await rm(cli, { recursive: true });
+  assert.equal((await scan()).providers[0].status, 'ok');
+});
+
+test('S02 returning empty directories clear dated usage despite on-disk archives', async t => {
+  const { dataDirectory, cli, scan } = await dualUsage(t);
+  await seedUsage(dataDirectory, 'dated-app', 13, Date.now());
+  await seedUsage(cli, 'dated-cli', 17, Date.now());
+  const first = await scan();
+  assert.equal(first.data.totalTokens, 42);
+  assert.equal(first.data.ranges?.['7d'].totalTokens, 30);
+  const desktop = join(dataDirectory, 'conversations');
+  const terminal = join(cli, 'conversations');
+  await rename(desktop, desktop + '-offline');
+  await rename(terminal, terminal + '-offline');
+  const offline = await scan();
+  assert.equal(offline.data.totalTokens, 42);
+  assert.ok(offline.providers[0].stale);
+  await mkdir(desktop);
+  assert.equal((await scan()).data.totalTokens, 24);
+  await mkdir(terminal);
+  const empty = await scan({ force: true });
+  assert.equal(empty.data.totalRequests, 0);
+  assert.equal(empty.totalRecords, 0);
+  assert.equal(empty.providers[0].status, 'ok');
+  assert.ok(!empty.providers[0].stale);
+});
+
+test('S02 CLI history follows its own directory, switch and scope, and never doubles a shared root', async t => {
+  const { dataDirectory, cli, scan } = await dualUsage(t);
+  await scan();
+  await rm(join(cli, 'conversations'), { recursive: true });
+  await seedUsage(dataDirectory, 'second', 11);
+  const stale = await scan();
+  assert.equal(stale.data.totalTokens, 23);
+  assert.ok(stale.providers[0].stale);
+  const disabled = await scan({ includeCli: false });
+  assert.equal(disabled.data.totalTokens, 16);
+  assert.equal(disabled.providers[0].status, 'ok');
+  assert.equal((await scan()).data.totalTokens, 16);
+  await seedUsage(cli, 'next', 9);
+  assert.equal((await scan()).data.totalTokens, 25);
+  process.env.ANTIGRAVITY_CLI_DATA_DIR = dataDirectory;
+  const shared = await scan();
+  assert.equal(shared.data.totalTokens, 16);
+  assert.deepEqual(shared.data.sources.map(row => row.id), ['app']);
+  assert.ok(!shared.providers[0].stale);
+  process.env.ANTIGRAVITY_CLI_DATA_DIR = cli;
+  await rm(cli, { recursive: true });
+  assert.equal((await scan()).data.totalTokens, 16);
+  await seedUsage(cli, 'next', 9);
+  await scan();
+  await rm(cli, { recursive: true });
+  const scoped = await scan({ scope: 'current', workspaceFolders: [dataDirectory] });
+  assert.equal(scoped.totalRecords, 2);
+  assert.equal(scoped.data.totalTokens, 0);
+  assert.ok(!scoped.providers[0].stale);
+  assert.equal((await scan()).data.totalTokens, 16);
+});
+
+test('S02 a CLI alias of the desktop drops the previous independent CLI history', async t => {
+  const { dataDirectory, cli, scan } = await dualUsage(t);
+  await scan();
+  await rm(cli, { recursive: true });
+  await symlink(dataDirectory, cli, 'junction');
+  const shared = await scan();
+  assert.equal(shared.data.totalTokens, 5);
+  assert.equal(shared.providers[0].status, 'ok');
+  await unlink(cli);
+  const desktop = await scan();
+  assert.equal(desktop.data.totalTokens, 5);
+  assert.ok(!desktop.providers[0].stale);
+});
+
+test('S02 the first partial scan saves only its healthy source across outages and directory changes', async t => {
+  const { dataDirectory, cli, scan } = await dualUsage(t);
+  process.env.ANTIGRAVITY_CLI_DATA_DIR = cli;
+  await writeFile(join(dataDirectory, 'conversations', 'broken.db'), 'invalid');
+  const partial = await scan();
+  assert.equal(partial.data.totalTokens, 12);
+  assert.equal(partial.providers[0].status, 'warning');
+  assert.ok(!partial.providers[0].stale);
+  await rm(cli, { recursive: true });
+  await rm(dataDirectory, { recursive: true });
+  const both = await scan();
+  assert.equal(both.data.totalTokens, 7);
+  assert.equal(both.providers[0].status, 'error');
+  assert.ok(both.providers[0].stale);
+  assert.equal(both.providers[0].lastSuccessAtMs, partial.data.generatedAt);
+  const moved = await scan({ dataDirectory: dataDirectory + '-other' });
+  assert.equal(moved.data.totalTokens, 7);
+  assert.ok(moved.providers[0].stale);
 });
 
 test('reports a stable error code when the data directory is missing', async () => {

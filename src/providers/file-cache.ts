@@ -4,15 +4,13 @@ import { join, posix, win32 } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import { atomicWriteFile, safeCacheDirectory } from '../../vendor/agy-core/atomic-fs.mjs';
-import type { ProviderPayload } from './types';
+import type { ProviderDescriptor, ProviderPayload } from './types';
 import { asRecord, type UsageRecord } from '../model/usage';
 
 const CACHE_VERSION = 3;
 
 export interface SessionProviderOptions {
   dataDirectory: string;
-  // The scan can show live siblings alongside records from the last complete file cache.
-  onFileFallback?: () => void;
 }
 
 export function projectName(path: string, fallback: string): string {
@@ -126,10 +124,10 @@ function saveFileCache(
 }
 
 export async function scanSessionFiles(
-  { dataDirectory, onFileFallback }: SessionProviderOptions,
+  { dataDirectory }: SessionProviderOptions,
   subdirectory: string,
   cacheName: string,
-  label: string,
+  { id, label }: Pick<ProviderDescriptor, 'id' | 'label'>,
   force: boolean,
   parse: (file: string) => Promise<{ records: UsageRecord[]; integrity: Integrity }>,
   parserVersion: number
@@ -205,9 +203,10 @@ export async function scanSessionFiles(
     if (!next.size && !records.length) {
       return { ok: false, code: 'SCAN_FAILED', error: `${label} session data could not be read.` };
     }
-    if (!failed && cached?.found) onFileFallback?.();
+    const mixed = !failed && cached?.found;
     const warning = `${failed + incomplete} ${label} session file(s) or directories could not be fully read.`;
-    return { ok: true, records, warning };
+    return { ok: true, records, warning,
+      ...(mixed ? { sources: [{ agent: id, label, status: 'cached' }] } : {}) };
   }
   if (cacheSafe && (dirty || next.size !== cached?.entries.size) && safeCacheDirectory(dataDirectory)) {
     saveFileCache(cachePath, next, parserVersion);

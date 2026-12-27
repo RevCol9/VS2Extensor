@@ -35,16 +35,19 @@ export class ProviderRegistry {
       const startedAtMs = Date.now();
       try {
         const payload = await provider.scan(context);
-        const durationMs = Date.now() - startedAtMs;
+        const metadata = {
+          providerId: provider.descriptor.id,
+          label: provider.descriptor.label,
+          startedAtMs,
+          durationMs: Date.now() - startedAtMs,
+          ...(payload.sources ? { sources: payload.sources } : {})
+        };
 
         if (payload.ok) {
           for (const record of payload.records) records.push(record);
           results.push({
             ok: true,
-            providerId: provider.descriptor.id,
-            label: provider.descriptor.label,
-            startedAtMs,
-            durationMs,
+            ...metadata,
             records: payload.records,
             ...(payload.path ? { path: payload.path } : {}),
             ...(payload.warning ? { warning: payload.warning } : {})
@@ -52,10 +55,7 @@ export class ProviderRegistry {
         } else {
           results.push({
             ok: false,
-            providerId: provider.descriptor.id,
-            label: provider.descriptor.label,
-            startedAtMs,
-            durationMs,
+            ...metadata,
             error: payload.error || 'Provider scan failed.',
             ...(payload.code ? { code: payload.code } : {})
           });

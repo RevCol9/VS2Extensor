@@ -14,9 +14,16 @@ export interface ProviderContext {
   signal?: AbortSignal;
 }
 
+export interface ProviderSource {
+  agent: string;
+  label: string;
+  status: 'complete' | 'cached' | 'missing' | 'failed' | 'duplicate';
+}
+
 export interface ProviderSuccessPayload {
   ok: true;
   records: readonly UsageRecord[];
+  sources?: readonly ProviderSource[];
   path?: string;
   warning?: string;
 }
@@ -25,6 +32,7 @@ export interface ProviderFailurePayload {
   ok: false;
   error: string;
   code?: string;
+  sources?: readonly ProviderSource[];
 }
 
 export type ProviderPayload = ProviderSuccessPayload | ProviderFailurePayload;
@@ -38,11 +46,7 @@ interface ProviderResultBase {
 
 export interface ProviderSuccess extends ProviderResultBase, ProviderSuccessPayload {}
 
-export interface ProviderFailure extends ProviderResultBase {
-  ok: false;
-  error: string;
-  code?: string;
-}
+export interface ProviderFailure extends ProviderResultBase, ProviderFailurePayload {}
 
 export type ProviderResult = ProviderSuccess | ProviderFailure;
 

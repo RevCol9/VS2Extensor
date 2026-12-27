@@ -844,9 +844,11 @@ export function usageDashboard(appDataDir, options = {}) {
   };
 
   let failedReads = 0, readableDatabases = 0;
-  let missingDesktop = false, cliDirectoryRead = false;
+  const sourceReads = {};
+  let cliDirectoryRead = false;
   for (const entry of dataSources) {
     const { dataDir, source, readOnly } = entry;
+    const trackSource = dataDir === primaryDir || source === 'cli';
     const parsedIds = new Set();
     const liveEvents = [];
     const convDir = join(dataDir, 'conversations');
@@ -861,17 +863,19 @@ export function usageDashboard(appDataDir, options = {}) {
       entries = readdirSync(convDir);
       if (source === 'cli') cliDirectoryRead = true;
     } catch (error) {
-      // A CLI-only installation has no desktop conversations. Defer only
-      // that ENOENT until the CLI directory has actually been enumerated.
-      if (error.code === 'ENOENT' && dataDir === primaryDir) {
-        missingDesktop = true;
+      // Only the caller knows whether an absent installation was previously
+      // readable. Never treat a missing directory as an empty enumeration.
+      if (error.code === 'ENOENT' && trackSource) {
+        sourceReads[source] = 'missing';
         continue;
       }
       if (error.code !== 'ENOENT' || source === 'app') {
+        if (trackSource) sourceReads[source] = 'failed';
         failedReads++;
         continue;
       }
     }
+    const failuresBefore = failedReads;
     if (cacheSafe) loadDbEventsCache(dataDir, convDir, source, cacheDir);
     const files = entries.filter(name => DB_FILE_NAME_RE.test(name));
     const cacheableFiles = [];
@@ -952,6 +956,7 @@ export function usageDashboard(appDataDir, options = {}) {
         if (!unique.has(normalizedEvent.id)) unique.set(normalizedEvent.id, normalizedEvent);
       }
     }
+    if (trackSource) sourceReads[source] = failedReads === failuresBefore ? 'complete' : 'failed';
     const dirPrefix = convDir.endsWith(sep) ? convDir : convDir + sep;
     let dirDeleted = false;
     const removedEvents = [];
@@ -990,9 +995,12 @@ export function usageDashboard(appDataDir, options = {}) {
     const normalizedDirArchived = isExternalAcpSource(source)
       ? dirArchived.map(evt => applyExternalEventAttribution(evt, entry, { allowEmail: allowExternalEmail }))
       : dirArchived;
-    appendEvents(archivedEvents, normalizedDirArchived);
     const dbCachePath = join(cacheDir, 'db-events-cache.json');
     const dbCacheExists = existsSync(dbCachePath);
+    // An indexed source that now enumerates zero databases is empty. Keep
+    // its archive intact and still support standalone archives without an index.
+    const emptySource = trackSource && !files.length && (dirDeleted || dbCacheExists);
+    if (!emptySource) appendEvents(archivedEvents, normalizedDirArchived);
     const mustSyncDbCache = force || files.length === 0 || !dbCacheExists || staleDiskCacheDirs.has(dataDir);
     const flushDue = dirParsedCount >= 10 || nowMs - (diskFlushAt.get(dataDir) || 0) >= DB_CACHE_FLUSH_INTERVAL_MS;
     if (allowWrite && diskDirtyDirs.has(dataDir) && (files.length > 0 || dbCacheExists) && (mustSyncDbCache || flushDue)) {
@@ -1028,8 +1036,8 @@ export function usageDashboard(appDataDir, options = {}) {
     const day = days.get(key); day.requests++; day.tokens += r.inputTokens + r.cacheReadTokens + r.outputTokens;
   }
   const errors = requests.flatMap(r => [...(r.error ? [r] : []), ...requestRetryErrors(r).map((error, index) => ({ ...r, id: `${r.id}:retry:${index}`, status: 'error', error }))]);
-  const cliOnly = missingDesktop && cliDirectoryRead;
-  if (missingDesktop && !cliOnly) failedReads++;
-  const value = { cliOnly, failedReads, readableDatabases, requests, totalRequests: requests.length, errors, totalErrors: errors.length, days: [...days.values()], updatedAtMs: Date.now() };
+  const cliOnly = sourceReads.app === 'missing' && cliDirectoryRead;
+  if (sourceReads.app === 'missing' && !cliOnly) failedReads++;
+  const value = { cliOnly, sourceReads, failedReads, readableDatabases, requests, totalRequests: requests.length, errors, totalErrors: errors.length, days: [...days.values()], updatedAtMs: Date.now() };
   cache = { dir: cacheKey, at: Date.now(), value }; return value;
 }

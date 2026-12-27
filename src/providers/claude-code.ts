@@ -87,7 +87,7 @@ export class ClaudeCodeProvider implements UsageProvider {
   scan(context: ProviderContext): Promise<ProviderPayload> {
     return scanSessionFiles(
       this.options, 'projects', 'claude-code-usage-cache.json',
-      this.descriptor.label, context.force, parseSessionFile, CLAUDE_PARSER_VERSION
+      this.descriptor, context.force, parseSessionFile, CLAUDE_PARSER_VERSION
     );
   }
 }

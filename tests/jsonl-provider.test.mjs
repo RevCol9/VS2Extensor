@@ -179,7 +179,7 @@ test('a valid JSONL prefix cannot replace cached usage if the file changes durin
   const name = 'codex-usage-cache.json';
   const cache = join(root, 'plugin_data', 'extensor', name);
   const saved = await readFile(cache, 'utf8');
-  const partial = await scanSessionFiles({ dataDirectory: root }, 'sessions', name, 'Codex', true,
+  const partial = await scanSessionFiles({ dataDirectory: root }, 'sessions', name, { id: 'codex', label: 'Codex' }, true,
     async path => {
       await appendFile(path, '\n{}');
       return { records: [], integrity: 'complete' };

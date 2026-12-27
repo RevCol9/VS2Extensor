@@ -9,6 +9,7 @@ import type {
   ProviderContext,
   ProviderPayload,
   ProviderDescriptor,
+  ProviderSource,
   UsageProvider
 } from './types';
 
@@ -21,6 +22,18 @@ export interface AntigravityProviderOptions {
   dataDirectory: string;
   includeCli?: boolean;
   dashboardReader?: AntigravityDashboardReader;
+}
+
+function dashboardSources(cliDir: string, reads?: UsageDashboardResult['sourceReads']): ProviderSource[] {
+  const sources: ProviderSource[] = [
+    { agent: 'antigravity', label: 'Antigravity desktop', status: reads?.app ?? 'failed' }
+  ];
+  if (cliDir) {
+    // The dashboard omits the CLI when both paths resolve to the same directory.
+    const status = reads ? reads.cli ?? 'duplicate' : 'failed';
+    sources.push({ agent: 'agy-cli', label: 'agy CLI', status });
+  }
+  return sources;
 }
 
 export class AntigravityProvider implements UsageProvider {
@@ -46,6 +59,7 @@ export class AntigravityProvider implements UsageProvider {
       return {
         ok: false,
         code: 'DATA_DIRECTORY_NOT_FOUND',
+        sources: dashboardSources(cliDir, { app: 'missing', cli: 'missing' }),
         error: cliDir ? 'Antigravity and agy CLI data directories were not found.'
           : 'Antigravity data directory was not found.'
       };
@@ -78,18 +92,23 @@ export class AntigravityProvider implements UsageProvider {
       });
 
       const path = dashboard.cliOnly ? cliDir : this.dataDirectory;
+      const sources = dashboard.sourceReads && dashboardSources(cliDir, dashboard.sourceReads);
       if (dashboard.failedReads) {
-        const message = `${dashboard.failedReads} Antigravity database or directory read(s) failed.`;
-        if (!dashboard.readableDatabases && !records.length) {
-          return { ok: false, code: 'SCAN_FAILED', error: message };
+        const failed = sources?.filter(source => source.status === 'failed').map(source => source.label);
+        const label = failed?.join(' / ') || 'Antigravity';
+        const message = `${dashboard.failedReads} ${label} database or directory read(s) failed.`;
+        const complete = sources?.some(source => source.status === 'complete');
+        if (!complete && !dashboard.readableDatabases && !records.length) {
+          return { ok: false, code: 'SCAN_FAILED', error: message, sources };
         }
-        return { ok: true, records, path, warning: message };
+        return { ok: true, records, path, warning: message, sources };
       }
-      return { ok: true, records, path };
+      return { ok: true, records, path, sources };
     } catch (error) {
       return {
         ok: false,
         code: 'SCAN_FAILED',
+        sources: dashboardSources(cliDir),
         error: error instanceof Error ? error.message : String(error)
       };
     }

@@ -153,7 +153,7 @@ export class CodexProvider implements UsageProvider {
   scan(context: ProviderContext): Promise<ProviderPayload> {
     return scanSessionFiles(
       this.options, 'sessions', 'codex-usage-cache.json',
-      this.descriptor.label, context.force, parseSessionFile, CODEX_PARSER_VERSION
+      this.descriptor, context.force, parseSessionFile, CODEX_PARSER_VERSION
     );
   }
 }

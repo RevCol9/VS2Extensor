@@ -11,6 +11,7 @@ export interface UsageDashboardOptions {
 
 export interface UsageDashboardResult {
   cliOnly?: boolean;
+  sourceReads?: Partial<Record<'app' | 'cli', 'complete' | 'missing' | 'failed'>>;
   failedReads?: number;
   readableDatabases?: number;
   requests?: unknown;
