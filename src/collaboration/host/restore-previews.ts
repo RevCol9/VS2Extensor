@@ -5,6 +5,7 @@ import { limits, normalizeLabel } from '../storage/validation';
 import { failureResponse, firstRef, isWorkerTransportFailure, mapFailure, sanitizeStorageError, successResponse } from './errors';
 import type { PreviewContext } from './previews';
 import { resourceId } from './requests';
+import { sanitizePreviewLabel } from './sanitize';
 import type {
   CollabHandoffPreviewData,
   CollabRequest,
@@ -267,11 +268,11 @@ export class RestorePreviewStore {
     const data: CollabRestorePreviewData = {
       previewId,
       sessionId: bundle.detail.session.id,
-      sessionName: bundle.detail.session.name,
-      role: bundle.detail.session.role,
-      agent: bundle.detail.session.agent,
+      sessionName: sanitizePreviewLabel(bundle.detail.session.name),
+      role: sanitizePreviewLabel(bundle.detail.session.role),
+      agent: sanitizePreviewLabel(bundle.detail.session.agent),
       ...(bundle.detail.membership
-        ? { groupId: bundle.detail.membership.groupId, groupName: bundle.detail.membership.groupName }
+        ? { groupId: bundle.detail.membership.groupId, groupName: sanitizePreviewLabel(bundle.detail.membership.groupName) }
         : {}),
       epoch: bundle.contextState.epoch,
       needsRestore: bundle.contextState.needsRestore,
@@ -468,6 +469,24 @@ export class RestorePreviewStore {
     const reviewableRevisions = prior ? [] : candidates.map(({ seq, topic, risk, requiresSeqs }) => ({
       seq, topic, risk, ...(requiresSeqs ? { requiresSeqs } : {})
     }));
+    // Selection feedback belongs to the source preview only, outside the target's text and digest.
+    const omissions = [...plan.omissions];
+    if (options.includeAgreements && target) {
+      if (target.mode === 'paused') {
+        omissions.push({ kind: 'revision', ref: 'agreements', reason: 'PAUSED',
+          message: '目标会话已暂停接收，未移交共享约定。' });
+      } else if (!input.target.groupMatches || input.revisions.length < sourceRes.data.revisions.length ||
+          input.revisions.some(rev => rev.status !== 'active' && rev.approval === 'pending')) {
+        omissions.push({ kind: 'revision', ref: 'agreements', reason: 'NOT_VISIBLE',
+          message: '部分约定不在双方共同可见的范围内，请核对协作组、主题订阅和修订状态。' });
+      }
+      for (const rev of candidates) {
+        if (rev.approval === 'pending') omissions.push({
+          kind: 'revision', ref: `v${rev.seq}`, seq: rev.seq, reason: 'APPROVAL_REQUIRED',
+          message: `v${rev.seq} 未在本次接续中确认，未纳入正文。`
+        });
+      }
+    }
     // A consistent WAL snapshot can already be obsolete by the time the plan is built.
     if (p.targetMode === 'existing') {
       const latest = await ctx.connection.query('getStateRevision');
@@ -502,13 +521,13 @@ export class RestorePreviewStore {
     const data: CollabHandoffPreviewData = {
       previewId,
       sourceSessionId: p.sourceSessionId,
-      sourceSessionName: sourceRes.data.detail.session.name,
+      sourceSessionName: sanitizePreviewLabel(sourceRes.data.detail.session.name),
       targetMode: p.targetMode,
       ...(target ? { targetSessionId: target.id } : {}),
       reviewableRevisions,
-      targetAgent,
-      targetName,
-      targetRole,
+      targetAgent: sanitizePreviewLabel(targetAgent),
+      targetName: sanitizePreviewLabel(targetName),
+      targetRole: sanitizePreviewLabel(targetRole),
       status: plan.status,
       text: plan.text,
       digest: plan.digest,
@@ -523,7 +542,7 @@ export class RestorePreviewStore {
       redactions: plan.redactions,
       includedSeqs: plan.includedSeqs,
       warnings: plan.warnings,
-      omissions: plan.omissions,
+      omissions,
       reviewRequired: plan.reviewRequired,
       stateRevision: sourceRes.stateRevision,
       expiresAtMs
@@ -606,7 +625,7 @@ export class RestorePreviewStore {
       }, request.requestId);
       if (!created.ok) return mapFailure(request, created);
       // Target creation can commit after the original view was invalidated.
-      if (this.handoffEntries.get(preview.previewId) !== preview || this.now() >= preview.expiresAtMs ||
+      if (!ctx.connection.isActive() || this.handoffEntries.get(preview.previewId) !== preview || this.now() >= preview.expiresAtMs ||
           (retryCreation && !created.replayed) || created.stateRevision !== preview.stateRevision + 1) {
         this.handoffEntries.delete(preview.previewId);
         return failureResponse(request.requestId, request.viewId, created.stateRevision, {
@@ -627,13 +646,22 @@ export class RestorePreviewStore {
       });
     }
 
-    this.handoffEntries.delete(preview.previewId);
+    // A withdrawal can commit while the clipboard write is pending. Never retry a completed write.
+    const stillValid = this.handoffEntries.delete(preview.previewId);
+    const after = await ctx.connection.query('getStateRevision').catch(() => undefined);
+    if (!stillValid || !after?.ok || !ctx.connection.isActive() || after.stateRevision !== finalStateRevision) {
+      return failureResponse(request.requestId, request.viewId, after?.ok ? after.stateRevision : 0, {
+        code: 'PREVIEW_STALE', clipboardWritten: true,
+        message: (createdNewSession ? '目标会话已创建。' : '') +
+          '已写入剪贴板，但无法确认接续内容仍然有效。请勿粘贴，重新生成预览后再试。'
+      });
+    }
     return successResponse(request.requestId, request.viewId, finalStateRevision, {
       copied: true,
       createdNewSession,
       targetSessionId: finalTargetSessionId,
-      targetAgent: preview.targetAgent,
-      targetName: preview.targetName,
+      targetAgent: sanitizePreviewLabel(preview.targetAgent),
+      targetName: sanitizePreviewLabel(preview.targetName),
       digest: preview.digest
     });
   }

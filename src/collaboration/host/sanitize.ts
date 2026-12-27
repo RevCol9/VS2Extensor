@@ -144,6 +144,11 @@ export function sanitizeUntrustedSegment(input: string): RedactionResult {
   return { text: safe, redactions: redacted.redactions };
 }
 
+// Only for display fields. Keep the original values for identity checks and session creation.
+export function sanitizePreviewLabel(value: string): string {
+  return sanitizeUntrustedSegment(value).text;
+}
+
 export function formatCompactGuidance(role: string, constraints: readonly string[]): string | undefined {
   const clean = (value: string) => sanitizeUntrustedSegment(value).text.replaceAll('@', '＠').replace(/\s+/g, ' ');
   const text = [

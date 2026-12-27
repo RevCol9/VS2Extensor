@@ -109,6 +109,7 @@ export interface ContextPlanInput {
 
 export type OmissionReasonCode =
   | 'NOT_AUTHORIZED'
+  | 'NOT_VISIBLE'
   | 'APPROVAL_REQUIRED'
   | 'PAUSED'
   | 'SUPERSEDED_OR_WITHDRAWN'

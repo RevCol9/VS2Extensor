@@ -142,9 +142,10 @@ export function classifyContextCandidates(input: ContextPlanInput): ContextSelec
           kind: 'revision',
           ref: `v${rev.seq}`,
           seq: rev.seq,
-          subject: rev.subject,
           reason: input.target.mode === 'paused' ? 'PAUSED' : 'NOT_AUTHORIZED',
-          message: `v${rev.seq}（${rev.subject}）当前无有效恢复授权。`
+          message: input.target.mode === 'paused'
+            ? `v${rev.seq} 暂未纳入，请恢复接收后重新预览。`
+            : `v${rev.seq} 当前无有效恢复授权，请核对订阅和权限。`
         });
       }
     }

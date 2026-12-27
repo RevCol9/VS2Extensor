@@ -282,16 +282,25 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         container.append(details);
       }
       if (preview.omissions?.length) {
+        const labels = {
+          PAUSED: '已暂停接收', NOT_AUTHORIZED: '授权不足', APPROVAL_REQUIRED: '尚未确认', NOT_VISIBLE: '不可见',
+          SUPERSEDED_OR_WITHDRAWN: '已失效或撤回', EVIDENCE_INVALID: '证据失效',
+          MISSING_PREREQUISITE: '前置缺失', DEPENDENCY_CYCLE: '循环依赖',
+          BUDGET_EXCEEDED: '预算不足', PRIVATE_NOT_SELECTED: '未选择私有笔记'
+        };
         const reasons = element('details');
         reasons.open = preview.omissions.length <= 3;
         reasons.append(element('summary', 'row-title', '未纳入的原因 · ' + preview.omissions.length + ' 项'));
-        for (const item of preview.omissions) reasons.append(element('div', 'field-hint', item.message));
+        for (const item of preview.omissions) {
+          const label = labels[item.reason];
+          reasons.append(element('div', 'field-hint', label ? label + ' · ' + item.message : item.message));
+        }
         container.append(reasons);
       }
     }
 
     function renderRestorePreviewPage(page, focusHeading) {
-      collabMain.append(pageHeader('手动恢复预览 · ' + page.sessionName, focusHeading));
+      collabMain.append(pageHeader('手动恢复预览' + (page.preview?.sessionName ? ' · ' + page.preview.sessionName : ''), focusHeading));
 
       const ctrlCard = element('section', 'card');
       const ctrlBody = element('div', 'card-body');
@@ -473,7 +482,7 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
 
     function renderHandoffToolPage(page, focusHeading) {
       const src = page.sourceSession;
-      collabMain.append(pageHeader('跨工具接续 · 源自 ' + src.name, focusHeading));
+      collabMain.append(pageHeader('跨工具接续' + (page.preview?.sourceSessionName ? ' · 源自 ' + page.preview.sourceSessionName : ''), focusHeading));
 
       const card = element('section', 'card');
       const body = element('div', 'card-body');
@@ -541,11 +550,17 @@ export const COLLAB_CONTEXT_PAGES_SCRIPT = `
         body.append(agentField, nameField, roleField);
       } else {
         const candidates = [];
+        function addCandidate(id, name, agent, group) {
+          if (id === src.id) return;
+          const preview = page.preview?.targetSessionId === id ? page.preview : undefined;
+          const label = (preview?.targetName ?? name) + ' #' + shortId(id) + ' · ' + (preview?.targetAgent ?? agent) + group;
+          candidates.push({ id, label, agent });
+        }
         for (const m of (state.activeGroup?.members || [])) {
-          if (m.sessionId !== src.id) candidates.push({ id: m.sessionId, label: m.name + ' #' + shortId(m.sessionId) + ' · ' + m.agent + '（组内）', agent: m.agent });
+          addCandidate(m.sessionId, m.name, m.agent, '（组内）');
         }
         for (const s of (state.independentSessions || [])) {
-          if (s.id !== src.id) candidates.push({ id: s.id, label: s.name + ' #' + shortId(s.id) + ' · ' + s.agent + '（独立）', agent: s.agent });
+          addCandidate(s.id, s.name, s.agent, '（独立）');
         }
         const targetField = element('label', 'field');
         targetField.append(element('span', 'field-label', '选择已有目标会话'));

@@ -2,7 +2,7 @@ import { estimateUtf8Tokens, requiredBreakdown } from '../context/breakdown';
 import type { DeliverableBatch } from '../storage/types';
 import type { ProjectConnection } from '../storage/worker-client';
 import { failureResponse, isWorkerTransportFailure, mapFailure, parseRefArray, successResponse } from './errors';
-import { formatHandoffPayload } from './sanitize';
+import { formatHandoffPayload, sanitizePreviewLabel } from './sanitize';
 import type { CollabRequest, CollabResponseMessage } from './types';
 
 const PREVIEW_TTL_MS = 5 * 60 * 1000;
@@ -33,6 +33,7 @@ function handoffBreakdown(batch: DeliverableBatch, revision: number, bytes: numb
   // Untrusted bodies may themselves contain headings or apparent version markers.
   const envelope = formatHandoffPayload({ ...batch, revisions: [], knownPrerequisiteSeqs: undefined }, revision).byteLength;
   const required = new Set(batch.revisions.flatMap(item => item.requiresSeqs ?? []));
+  for (const seq of batch.bridgedPrerequisiteSeqs ?? []) required.add(seq);
   const revisions = batch.revisions.filter(item => required.has(item.seq));
   const withPrerequisites = revisions.length || batch.knownPrerequisiteSeqs?.length
     ? formatHandoffPayload({ ...batch, revisions }, revision).byteLength : envelope;
@@ -107,9 +108,9 @@ export class PreviewStore {
         bindingSuffix: binding.suffix,
         criticalSeqs: revisions.filter(item => item.risk === 'critical').map(item => item.seq)
       } } : {}),
-      targetName: result.data.targetName,
-      targetRole: result.data.targetRole,
-      targetAgent: result.data.targetAgent,
+      targetName: sanitizePreviewLabel(result.data.targetName),
+      targetRole: sanitizePreviewLabel(result.data.targetRole),
+      targetAgent: sanitizePreviewLabel(result.data.targetAgent),
       seqs: result.data.revisions.map(rev => rev.seq),
       digest: formatted.digest,
       text: formatted.text,

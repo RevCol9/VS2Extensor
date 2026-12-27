@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { Script } from 'node:vm';
 import { buildContextPlan } from '../src/collaboration/context';
 import { PreviewStore } from '../src/collaboration/host/previews';
 import { RestorePreviewStore } from '../src/collaboration/host/restore-previews';
 import { formatHandoffPayload } from '../src/collaboration/host/sanitize';
+import { runMigrations } from '../src/collaboration/storage/migrations';
+import { CollaborationStore } from '../src/collaboration/storage/store';
 import { COLLAB_CONTEXT_PAGES_SCRIPT } from '../src/webview/collab-context-pages.mjs';
 import { COLLAB_HANDOFF_PAGES_SCRIPT } from '../src/webview/collab-handoff-pages.mjs';
 
@@ -97,7 +100,7 @@ function preview(result) {
 }
 
 /** @param {ReturnType<typeof preview>} data */
-function render(data) {
+function render(data, rawName = '') {
   const controls = new Map();
   class Node {
     id = '';
@@ -115,12 +118,14 @@ function render(data) {
     if (tag === 'details') details.push(node);
     return node;
   }
-  const page = { sourceSession: session, targetSessionId: target.id, targetMode: 'existing', preview: data };
-  const state = { stack: [{ page }], independentSessions: [{ ...target, sessionId: target.id }] };
+  const page = { sourceSession: { ...session, name: rawName || session.name }, sessionName: rawName || session.name,
+    targetSessionId: target.id, targetMode: 'existing', preview: data };
+  const state = { stack: [{ page }], independentSessions: [{ ...target, name: rawName || target.name }] };
   const main = element();
   const ui = new Script(COLLAB_CONTEXT_PAGES_SCRIPT + COLLAB_HANDOFF_PAGES_SCRIPT +
     '\n({renderRestorePreviewPage, renderHandoffToolPage, renderPreviewCard})').runInNewContext({
-    state, element, section: element, pageHeader: element, collabMain: main, shortId: String,
+    state, element, section: element, pageHeader: (/** @type {string} */ title) => element('h1', '', title),
+    collabMain: main, shortId: String,
     topicLabel: String, prerequisiteLabel: String, nextRequestId: () => 'request'
   });
   if ('reviewableRevisions' in data) ui.renderHandoffToolPage(page);
@@ -222,4 +227,147 @@ test('M09-07 manual preview accounts for the canonical frame and keeps metrics o
   const copy = await manual.copyPreview({ ...message, type: 'collab.copy', payload: { previewId: data.previewId } }, ctx);
   assert.ok(copy.ok);
   assert.deepEqual(writes, [expected.text]);
+});
+
+/** @param {import('node:test').TestContext} t */
+function memoryHost(t) {
+  const projectId = 'a'.repeat(64);
+  const db = new DatabaseSync(':memory:');
+  assert.ok(runMigrations(db, projectId).ok);
+  const storage = new CollaborationStore(db, projectId, ':memory:');
+  t.after(() => storage.close());
+  const { groupId } = membership;
+  const token = 'sk-proj-' + 'x'.repeat(20);
+  assert.ok(storage.createGroup({ requestId: 'group', id: groupId, name: token }).ok);
+  for (const { id, agent } of [session, target]) {
+    assert.ok(storage.createSession({ requestId: id, id, agent, name: id + '-' + token, role: token }).ok);
+    assert.ok(storage.joinGroup({ requestId: 'join-' + id, groupId, sessionId: id, membershipId: id,
+      topics: id === session.id ? ['api', 'test'] : ['api'], joinedAtMs: 1 }).ok);
+  }
+  /** @param {number} seq @param {Partial<import('../src/collaboration/storage/store-revisions').PublishRevisionInput>} [extra] */
+  function publish(seq, extra = {}) {
+    assert.ok(storage.publishRevision({ requestId: 'publish-' + seq, groupId, sourceMemberId: session.id,
+      topic: 'api', subject: 'subject-' + seq, title: 'title-' + seq, body: 'body-' + seq,
+      risk: 'normal', status: 'active', publishedAtMs: 1, ...extra }).ok);
+  }
+  const connection = {
+    isActive: () => true,
+    /** @param {import('../src/collaboration/storage/worker-protocol').QueryArgs} args */
+    async query(...args) {
+      const [op, p] = args;
+      if (op === 'getStateRevision') return storage.getStateRevision();
+      if (op === 'getDeliverableRevisions') return storage.getDeliverableRevisions(p.groupId, p.membershipId, p.seqs);
+      if (op === 'getRestoreBundle') return storage.getRestoreBundle(p.sessionId, p.targetSessionId, p);
+      assert.fail(op);
+    },
+    /** @param {import('../src/collaboration/storage/worker-protocol').MutationArgs} args */
+    async mutate(...args) {
+      const [op, p, requestId] = args;
+      assert.ok(op === 'createSession' && requestId);
+      return storage.createSession({ ...p, requestId });
+    }
+  };
+  const ctx = /** @type {import('../src/collaboration/host/previews').PreviewContext} */ ({ projectId, connection });
+  let id = 0;
+  const writes = /** @type {string[]} */ ([]);
+  const store = new RestorePreviewStore(Date.now, () => String(++id), async text => { writes.push(text); });
+  return { ctx, store, storage, groupId, publish, token, writes };
+}
+
+test('manual budget counts a shared ancestor behind recipient-authored prerequisites once', async t => {
+  const { storage, ctx, groupId, publish, token } = memoryHost(t);
+  publish(1);
+  publish(2, { sourceMemberId: target.id, requiresSeqs: [1] });
+  publish(3, { requiresSeqs: [2] });
+  publish(4, { requiresSeqs: [2] });
+  const payload = { groupId, membershipId: target.id, seqs: [1, 3, 4] };
+  assert.equal(storage.getDeliverableRevisions(groupId, target.id, [3, 4]).ok, false);
+  const batch = storage.getDeliverableRevisions(groupId, target.id, payload.seqs);
+  assert.ok(batch.ok);
+  const manual = new PreviewStore(Date.now, () => 'manual', async () => {});
+  const data = preview(await manual.createPreview({ ...message, type: 'collab.preview', payload }, ctx));
+  const format = (changes = {}) => formatHandoffPayload({ ...batch.data, ...changes }, batch.stateRevision);
+  const bytes = format({ revisions: batch.data.revisions.slice(0, 1) }).byteLength -
+    format({ revisions: [], knownPrerequisiteSeqs: undefined }).byteLength;
+  assert.equal(checkCosts(data).get('prerequisite')?.byteLength, bytes);
+  assert.equal(data.digest, format().digest);
+  assert.equal(data.text, format().text);
+  assert.ok(!JSON.stringify(data).includes(token) && !render(data).text.includes(token));
+  assert.doesNotMatch(data.text, /body-2/);
+});
+
+test('handoff reports a completed clipboard write when a revision is withdrawn during copy', async t => {
+  const { storage, ctx, groupId, publish, writes } = memoryHost(t);
+  publish(1);
+  assert.ok(storage.confirmReceipts({ requestId: 'receive', groupId, membershipId: target.id, seqs: [1], receivedAtMs: 2 }).ok);
+  const store = new RestorePreviewStore(Date.now, () => 'race', async text => {
+    writes.push(text);
+    assert.ok(storage.withdrawRevision({ requestId: 'withdraw', groupId, seq: 1 }).ok);
+  });
+  const pv = preview(await store.createHandoffPreview({ ...message, type: 'collab.handoffPreview', payload: handoff }, ctx));
+  assert.match(pv.text, /body-1/);
+  const execute = () => store.executeHandoff({ ...message, type: 'collab.executeHandoff', payload: { previewId: pv.previewId } }, ctx);
+  const result = await execute();
+  assert.ok(!result.ok && result.error.code === 'PREVIEW_STALE' && result.error.clipboardWritten);
+  assert.match(result.error.message, /已写入剪贴板.*请勿粘贴/);
+  assert.equal((await execute()).ok, false);
+  assert.deepEqual(writes, [pv.text]);
+});
+
+test('scoped handoff explains hidden and unconfirmed selections only in the source preview', async t => {
+  const { ctx, store, publish, token, writes } = memoryHost(t);
+  publish(1, { topic: 'test' });
+  publish(2);
+  publish(3);
+  const first = preview(await store.createHandoffPreview({ ...message, type: 'collab.handoffPreview',
+    payload: { ...handoff, taskRequiredSeqs: [1, 2, 3] } }, ctx));
+  assert.ok('reviewableRevisions' in first);
+  assert.deepEqual(first.reviewableRevisions.map(r => r.seq), [2, 3]);
+  const reviewed = preview(await store.createHandoffPreview({ ...message, type: 'collab.reviewHandoff',
+    payload: { previewId: first.previewId, seqs: [2] }, expectedStateRevision: first.stateRevision }, ctx));
+  assert.ok('reviewableRevisions' in reviewed);
+  assert.deepEqual(reviewed.includedSeqs, [2]);
+  assert.deepEqual(reviewed.omissions.map(o => [o.reason, o.seq]), [['NOT_VISIBLE', undefined], ['APPROVAL_REQUIRED', 3]]);
+  assert.doesNotMatch(JSON.stringify(reviewed), /(?:subject|title|body)-[13]/);
+  assert.ok(!JSON.stringify(reviewed).includes(token));
+  const ui = render(reviewed, token);
+  assert.ok(!ui.text.includes(token));
+  assert.match(ui.text, /不可见[\s\S]*尚未确认.*v3/);
+  assert.equal(checkCosts(reviewed).has('omissions'), false);
+  assert.doesNotMatch(reviewed.text, /未纳入的原因|v1\b|v3\b/);
+  const result = await store.executeHandoff({ ...message, type: 'collab.executeHandoff',
+    payload: { previewId: reviewed.previewId } }, ctx);
+  assert.ok(result.ok && !JSON.stringify(result).includes(token));
+  assert.deepEqual(writes, [reviewed.text]);
+});
+
+test('restore distinguishes paused from unauthorized without exposing the excluded subject or credentials', async t => {
+  const { ctx, store, storage, groupId, publish, token } = memoryHost(t);
+  publish(1);
+  const restore = async () => preview(await store.createRestorePreview({ ...message, type: 'collab.restorePreview',
+    payload: { sessionId: session.id } }, ctx));
+  assert.ok(storage.saveProfile({ requestId: 'pause', id: session.id, mode: 'paused' }).ok);
+  const paused = await restore();
+  assert.ok(storage.saveProfile({ requestId: 'resume', id: session.id, mode: 'confirm' }).ok);
+  assert.ok(storage.setSubscriptions({ requestId: 'hide', groupId, membershipId: session.id, topics: [] }).ok);
+  const denied = await restore();
+  assert.ok(!render(paused, token).text.includes(token));
+  assert.match(render(paused).text, /已暂停接收.*v1/);
+  assert.match(render(denied).text, /授权不足.*v1/);
+  assert.doesNotMatch(JSON.stringify([paused, denied]), /subject-1|title-1|body-1/);
+  assert.ok(!JSON.stringify([paused, denied]).includes(token));
+});
+
+test('new target creation uses the raw identity and verifies the post-create revision after copying', async t => {
+  const { ctx, store, storage, token, writes } = memoryHost(t);
+  const pv = preview(await store.createHandoffPreview({ ...message, type: 'collab.handoffPreview',
+    payload: { sourceSessionId: session.id, targetMode: 'new', targetName: token, targetRole: token, targetAgent: 'Codex' } }, ctx));
+  assert.ok(!JSON.stringify(pv).includes(token));
+  const result = await store.executeHandoff({ ...message, type: 'collab.executeHandoff', payload: { previewId: pv.previewId } }, ctx);
+  assert.ok(result.ok && result.data && 'createdNewSession' in result.data && result.data.targetSessionId);
+  assert.equal(result.stateRevision, pv.stateRevision + 1);
+  assert.ok(!JSON.stringify(result).includes(token));
+  const saved = storage.getSessionDetail(result.data.targetSessionId);
+  assert.ok(saved.ok && saved.data.session.name === token && saved.data.session.role === token);
+  assert.deepEqual(writes, [pv.text]);
 });
