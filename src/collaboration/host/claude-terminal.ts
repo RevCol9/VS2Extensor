@@ -71,9 +71,6 @@ export function claudeLauncher(relay: string): OpenPull {
     const [verified, installation] = await Promise.all([verifiedClaude(file, signal), claudeInstallation(home)]);
     if (!verified || installation !== binding.installationId || signal.aborted || await executable() !== file ||
         !await current() || claudeHome() !== home) return false;
-    // A different window can revoke this binding while the native prompt is visible.
-    const check = await active.connection.query('getPullOwners', { bindingIds: [binding.id] });
-    if (!check.ok || check.data[0]?.id !== binding.id || !active.connection.isActive() || signal.aborted) return false;
     return openPullTerminal(active, binding, signal, current, onClose, owner, env =>
       claudeTerminalOptions(file, active.rootFsPath, home, relay, binding.nativeSessionId, env));
   };

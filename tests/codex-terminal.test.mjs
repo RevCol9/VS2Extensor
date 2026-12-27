@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 import { setImmediate as tick } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import { buildSync } from 'esbuild';
+import { runMigrations } from '../src/collaboration/storage/migrations';
+import { CollaborationStore } from '../src/collaboration/storage/store';
 
 // Exercise the terminal and channel together, without VS Code, a real installation or OS pipes.
 const { outputFiles } = buildSync({
@@ -70,9 +73,14 @@ function fixture(t, terminals = new EventEmitter()) {
   });
   /** @type {import('../src/collaboration/storage/store-pull').PullCommand[]} */
   const commands = [];
-  /** @type {Parameters<typeof import('../src/collaboration/adapters/context-mcp').openPullChannel>[0]['connection']} */
+  /** @type {Parameters<typeof import('../src/collaboration/adapters/context-mcp').openPullChannel>[0]['connection'] & {
+   *   query(operation: 'getPullOwners', payload: {bindingIds: string[]}): Promise<ReturnType<CollaborationStore['getPullOwners']>>
+   * }} */
   const connection = {
     isActive: () => true,
+    async query() {
+      return { ok: true, stateRevision: 1, replayed: false, data: [{ id: binding.id, owner: '' }] };
+    },
     async mutate(_operation, input) {
       commands.push(input);
       const data = input.action === 'claim' ? { planId: 'plan' }
@@ -88,8 +96,8 @@ function fixture(t, terminals = new EventEmitter()) {
     terminal, terminals, server, socket, abort, commands, writes, onClose, connection, vscode, api: module.exports,
     get launchOptions() { return launchOptions; },
     /** @param {string} owner */
-    open(owner, current = async () => true) {
-      return module.exports.startCodexTerminal('relay', active, binding, abort.signal, current, onClose, owner);
+    open(owner, current = async () => true, source = binding) {
+      return module.exports.startCodexTerminal('relay', active, source, abort.signal, current, onClose, owner);
     },
     async handshake() {
       await tick();
@@ -105,6 +113,51 @@ function fixture(t, terminals = new EventEmitter()) {
     }
   };
 }
+
+test('R05 #13 Codex checks the exact binding after confirmation and before creating the terminal', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const project = 'a'.repeat(64);
+  assert.ok(runMigrations(db, project).ok);
+  const store = new CollaborationStore(db, project, ':memory:');
+  const sessionId = 's';
+  const created = store.createSession({ requestId: 'create', id: sessionId, name: 'A', agent: 'Codex', role: 'dev' });
+  assert.ok(created.ok);
+  let revision = created.stateRevision;
+  const { id, ...source } = binding;
+  for (const change of ['revoke', 'replace', 're-pair', 'abort']) {
+    const h = fixture(t);
+    const bound = store.bindSession({ requestId: 'bind-' + change, sessionId, source, expectedStateRevision: revision });
+    assert.ok(bound.ok);
+    const initial = store.getBinding(sessionId);
+    assert.ok(initial.ok && initial.data);
+    const bindingId = initial.data.id;
+    revision = bound.stateRevision;
+    /** @type {string[]} */
+    const order = [];
+    h.vscode.window.showWarningMessage = () => {
+      order.push('confirm');
+      const input = { requestId: change, sessionId, expectedStateRevision: revision };
+      const result = change === 'revoke' ? store.revokeBinding({ ...input, bindingId })
+        : change === 'abort' ? bound : store.bindSession({ ...input, source: {
+          ...source, nativeSessionId: change === 'replace' ? randomUUID() : source.nativeSessionId
+        } });
+      assert.ok(result.ok);
+      revision = result.stateRevision;
+      return '打开 Codex 终端';
+    };
+    h.connection.query = async (operation, { bindingIds }) => {
+      order.push(operation, ...bindingIds);
+      if (change === 'abort') h.abort.abort();
+      return store.getPullOwners(bindingIds);
+    };
+    assert.equal(await h.open('new', async () => true, { ...binding, id: bindingId }), false);
+    assert.deepEqual(order, ['confirm', 'getPullOwners', bindingId]);
+    assert.equal(h.launchOptions, '');
+    assert.equal(h.server.listening, false);
+    assert.deepEqual(h.commands, []);
+  }
+});
 
 test('M08-05 unsupported version, wrong home and cancelled native modal never launch a CLI', async t => {
   const { api, vscode, abort } = fixture(t);
