@@ -1,8 +1,8 @@
 # Agent 会话识别与接入可行性
 
-2026-12-27 更新 · M06-01 至 M08-04 的验证记录与 M08 接入计划
+2026-12-27 更新 · M06-01 至 M08-05 的验证记录与 M08 接入计划
 
-**当前支持本机 Codex 根会话档案映射与受控拉取。** 仅对用户从 Extensor 明确启动的 Windows x64 Codex 终端开放拉取。其他入口仍使用手工交接，拉取后可由同一连接逐项回执。
+**当前支持本机 Codex 根会话档案映射、受控拉取与[显式压缩](#codex-原生压缩验收)。** 仅对用户从 Extensor 明确启动的 Windows x64 Codex 终端开放拉取。其他入口仍使用手工交接，拉取后可由同一连接逐项回执。
 
 ## M08 接入计划
 
@@ -14,7 +14,7 @@
 | M08-02（已完成） | 区分档案绑定与当前连接。复测隐藏侧栏、停止、换绑、切根和重连 | 无连接证据时显示未知或断开，不能根据文件修改时间推断在线 |
 | M08-03（已完成） | 按业务键追踪发布、替代、撤回和逐版回执，按当前成员与订阅过滤 | 只有已落库的逐项回执算接收。历史撤回时间缺失时不推断 |
 | M08-04（已完成） | 在待办区集中展示待批准、待核实和前置失效的事项，按项目与目标筛选 | 发送结果未知时提示人工核实，不补写回执 |
-| M08-05 | 对真实压缩事件验证来源、关联键、重复、取消、失败及换绑，检查恢复提醒与历史残留 | 继续使用手动恢复，不从普通拉取请求推断压缩 |
+| M08-05（已完成） | 对真实压缩事件验证来源、关联键、重复、取消、失败及换绑，检查恢复提醒与历史残留 | 继续使用手动恢复，不从普通拉取请求推断压缩 |
 | M08-06 | 在 Claude Code 中验证两个会话和子代理。把 Hook 身份与实际读取、回执的调用方逐一对应 | 无法建立对应关系时不开放读取 |
 | M08-07 | 分开记录 Antigravity 桌面端、agy CLI 和 IDE 入口的版本、会话标识、调用方与撤权结果 | 只公布实测入口支持的动作，其他入口继续手工交接 |
 
@@ -118,9 +118,34 @@ npm run test:codex -- "C:\Path\To\Code.exe" (Get-Command codex.exe).Source
 
 [验收用例](../../../tests/vscode/codex-dual.ts)通过 Host 请求发起审批，复用终端启动参数，没有点击文件选择框和原生确认框。未验证在线模型自主调用、现有 IDE 聊天标签、子代理或其他工具。工具版本变化后应重跑，未知形态保留手工路径。
 
+2026-12-27 在 VS Code 1.151.1、Extension Host Node 24.22.3、Codex CLI 0.180.0-alpha.5.1 上复验双终端。启动器与 Host 共享同一连接标识。换绑后查询两份详情，旧连接归零。等待旧终端分别关闭，再按新映射建立两条连接。断线调用本次耗时 25 ms，空闲 60 秒无新请求，最终活动连接为零。
+
+## Codex 原生压缩验收
+
+**入口与边界**　Windows x64 本地受信任工作区，`openai.chatgpt` 扩展 `26.1218.51550` 自带 Codex CLI `0.180.0-alpha.5.1`。仅支持用户在 Extensor 逐次确认的显式压缩。[普通 CLI Hook 实测](codex-hooks.md)中，同轮两次自动压缩的回调参数完全相同。Extensor 不安装 Hook，不监听已有窗口，不通过会话文件、Token 下降或轮次猜测压缩。
+
+1. **确认目标**　Webview 的 `collab.compactCodex` 只接受档案 ID 和标准请求信封，必带业务版本。[Host](../host/compaction.ts) 重新查询项目、绑定代次、暂停状态和拉取所有者。本窗口对同一档案一次只接受一个请求。原生对话框列出工作区、线程、模型调用和历史写入风险，90 秒后确认失效。用户需关闭其他操作同一线程的窗口，Extensor 无法锁住外部客户端。
+2. **隔离连接**　[驱动](codex-app-server.ts)用已核对的可执行文件启动一次性 `app-server --stdio`。先核对握手版本、系统和 `CODEX_HOME`。用 `thread/read` 禁用轮次，用配对时的规则核对文件首条元数据，再用 `thread/resume` 排除历史轮次。两次返回均须匹配已绑定线程、根身份、目录、来源和本地文件。只取核验字段，不记录预览或原始帧。进程不开放网络监听，单帧上限 256 KiB，观察上限 120 秒。
+3. **识别一次压缩**　[官方 App Server 协议](https://developers.openai.com/codex/app-server)中 `thread/compact/start` 回应空对象表示受理。[事件处理](codex-compaction.ts)先匹配 `turn/started`，再以 `contextCompaction` 的 `item.id` 关联开始和完成，最后要求同轮 `turn/completed` 的状态为 `completed` 且错误为 `null`。轮次仅用于校验先后关系。缺失、乱序、冲突、错误、中断均不能当作成功。
+4. **保存与提醒**　条目开始时异步登记本地检查点，保存超时不阻塞原生压缩。已保存的笔记和阻塞项仍在协作库中。完成后复核通道、绑定和接收状态，再由 M07 在事务内去重，标记待恢复并重读会话详情。无前置记录时保留缺失提示。用户仍需手动预览、复制和确认。本入口不授予拉取、摘要指引或自动交付权限。
+5. **结果不明**　操作中断、失信、换绑或 Worker 断开时，不重放原生请求。停止观察无法撤回可能已被 Codex 处理的请求。先核对原生会话，再打开详情确认代次，必要时手动恢复。
+
+### 如何复验
+
+2026-12-27，VS Code 1.151.1，Extension Host Node 24.22.3。下列测试使用真实 Codex 执行文件、隔离的用户目录、合成会话和回环模型。将路径替换为本机可信安装的绝对路径。
+
+```powershell
+node scripts/test-codex-compact.mjs "<codex.exe>"
+npm run test:codex -- "<Code.exe>" "<codex.exe>" --compact
+```
+
+- [协议脚本](../../../scripts/test-codex-compact.mjs)在两个临时根线程发起五次压缩，五个条目 ID 不同。三次成功各自首尾匹配，HTTP 400 失败和主动中断均无条目完成事件。
+- [宿主脚本](../../../tests/vscode/codex-dual.ts)用测试回调代替文件选择和原生确认，在磁盘上的合成根会话执行成功、失败、成功、途中重新绑定。目标代次依次为 1、1、2、2，另一档案保持 0。前置保存可核验，手动预览仍可用。合成私有标记未见于模型请求或原生记录。未测试真实账号、在线模型或现有聊天窗口。
+- [事件回放](../../../tests/codex-compaction.test.mjs)覆盖重复与缺失，[传输测试](../../../tests/codex-app-server.test.mjs)覆盖错误版本、错误根、路径冲突和超限。升级时先复验，再更新扩展与协议版本限制。
+
 ## 压缩事件入口
 
-[归一函数](lifecycle.ts)只处理内部通知。[合成回放](../../../tests/agent-lifecycle.test.mjs)验证了阶段判定与绑定隔离。当前没有注册真实 Hook，拉取通道也没有上报压缩的权限。侧栏只能发起手工恢复、复制与确认，原有测试用的 `collab.recordCompaction` 消息已关闭。
+[归一函数](lifecycle.ts)只处理内部通知。Host 把通过核验的 Codex 条目事件映射为内部 `PreCompact` 和 `PostCompact`。[合成回放](../../../tests/agent-lifecycle.test.mjs)验证阶段判定与绑定隔离。拉取通道和侧栏都不能直接上报压缩，`collab.recordCompaction` 消息保持关闭。
 
 接入真实工具时遵守以下约束。
 
@@ -132,7 +157,7 @@ npm run test:codex -- "C:\Path\To\Code.exe" (Get-Command codex.exe).Source
 
 ## 压缩前保存
 
-[beforeCompaction](precompact.ts) 是供受信适配器调用的内部入口。当前仅用合成通知验证，未注册原生 Hook、开放用户设置或自动注入。真实工具的历史写入行为未经验证时，一律不给摘要指引。
+[beforeCompaction](precompact.ts) 是供受信适配器调用的内部入口。Codex 单次压缩入口只启用本地保存，未注册原生 Hook 或自动注入。真实工具的历史写入行为未经验证时，一律不给摘要指引。
 
 - **本地保存**　只处理已核验的 `PreCompact`。[协作 Worker](../storage/store-precompact.ts) 在写事务内按档案和绑定代次重新鉴权，检查本机工具与暂停状态。工作笔记、角色和未关闭阻塞已随用户保存写入 SQLite，本次仅在原记录上登记 `session_epochs.last_saved_ms`，保留当前工作状态。没有历史副本，后续编辑始终以最新提交为准。此时间也可能来自手工保存阻塞，不能单凭它认定特定压缩已发生。不会读取未提交草稿、聊天或仓库。
 - **重复与取消**　有可靠关联键时使用绑定身份和 `pre:<关联键>` 去重。命令结果仅存时间，重放无正文。没有关联键仍可保存，但不输出指引。保存不占用完成键，不变更业务版本、代次、待恢复状态、共享修订或回执。取消与失败保留已保存的本地进度。
@@ -144,7 +169,7 @@ npm run test:codex -- "C:\Path\To\Code.exe" (Get-Command codex.exe).Source
 
 ## 压缩后恢复
 
-[恢复适配器](restore.ts)已通过合成通知验收。尚未注册真实 Hook。当前侧栏仍然手动恢复，终端的 `get_context` 只读获准新增的修订。
+[恢复适配器](restore.ts)在 Codex 单次压缩成功后登记代次，侧栏提示手动恢复。其余自动交付路径仅做合成验证。终端的 `get_context` 只读获准新增的修订。
 
 1. 每条已认证连接创建一个 `createRestoreAdapter(channel)`。断开、换根、失信时必须让 `isCurrent()` 立即失效。只对已经实测且不会持久写入聊天历史的入口设置 `timing` 和 `handoff`。不能从通知推断能力或授权。
 2. 调用 `handle(raw, verifiedCompactionId)`。只有可信 `PostCompact` 加稳定压缩标识才登记新代次。完成通知不返回正文。返回 `same-turn` 表示可在匹配的 `SessionStart(compact)` 检查，也可等下一次用户输入。返回 `next-input` 时只在 `UserPromptSubmit` 检查。返回 `manual` 时保留手工预览。启动先于完成、无法关联的启动和旧代次启动均不发送。下一次用户输入可不带压缩标识，只检查当前绑定的待恢复代次。
@@ -168,6 +193,7 @@ npm run test:codex -- "C:\Path\To\Code.exe" (Get-Command codex.exe).Source
 | Antigravity App 2.39.0，已核对安装版本，真实 Hook 未测 | [Google Hooks](https://antigravity.google/docs/hooks/) 自 App 2.38.0 起列出 `rootConversationId`。根会话与 `conversationId` 相同，子代理需同时保留两个 ID。单根探测检查 `workspacePaths` | [MCP](https://antigravity.google/docs/mcp/) 有工具入口，当前无法证明该入口能携带和 Hook 一致的会话身份。拉取与回执未知 | [压缩命令](https://antigravity.google/docs/commands/compact/) 有检查点摘要。未验证本地 `CHECKPOINT` 行边界、重复事件及调用序号重置。新版注入步骤可跨轮保留 |
 | agy CLI 1.6.1，Google 扩展下载的后端，单独启动 ACP | Hook 自 CLI 1.5.22 起提供同类根 ID。[无界面输出](https://antigravity.google/docs/cli/headless/) 使用 `conversation_id`。它与 ACP 的 `sessionId` 及 Hook ID 的关系未知 | [ACP](https://antigravity.google/docs/cli/acp/) 初始化支持协议 1。无凭据时 `session/new` 返回 `-32000` 并要求认证。未创建双会话，MCP 读取与回执未知 | CLI 可恢复指定会话。未验证 Hook 历史、压缩事件及注入持久化。不会把 CLI 的结果套用到 [VS Code 扩展](https://antigravity.google/docs/ide/extensions/vscode/) 1.14.0 的现有窗口 |
 | Codex CLI 0.179.0-alpha.5.1，独立 [App Server](https://developers.openai.com/codex/app-server) 子进程 | 两个新根线程的 `thread.id` 分离，测试工具实收 `_meta.threadId` 与发起线程对应。[Hook](https://developers.openai.com/codex/hooks) 的子代理可复用父 `session_id`，需要事件级 `agent_id`。子代理未实测 | 支持由实验驱动在各自线程上调用本地 MCP 工具。已验证隔离线程主动拉取与逐项回执。模型自主拉取与已打开的 IDE 标签仍未验证 | 测试线程设置 `ephemeral=true`，响应中 `path=null`。未调用模型，未验证普通会话持久化。文档有 PreCompact 和 PostCompact，超长 Hook 输出可能写入临时文件 |
+| Codex CLI 0.180.0-alpha.5.1，[单次 App Server](#codex-原生压缩验收) | 本机已配对根线程，核对来源、文件、项目和父线程 | 压缩连接没有 MCP 拉取或自动恢复权限 | 已验证显式压缩、失败、中断、换绑和恢复提示。普通 [Hook](codex-hooks.md) 缺少单次压缩 ID。自动压缩不计数 |
 | Claude Code，本机未找到可执行文件，只有合成验证 | [Hook](https://code.claude.com/docs/en/hooks) 使用 `session_id` 与 `agent_id`。子代理事件缺 ID 时停止判定。合成日志的 `isSidechain`、`agentId` 只做反向核对 | [MCP](https://code.claude.com/docs/en/mcp) 有工具入口。未证实工具调用方与某个 Hook 处于同一会话，主动读取与回执未知 | [本地会话](https://code.claude.com/docs/en/how-claude-code-works) 通常以 JSONL 保存消息、工具调用及结果。PreCompact 可指导摘要，PostCompact 可收到摘要。未验证私有内容是否会残留 |
 
 [标准 MCP 工具调用](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)可以由模型选择触发。注册工具不能保证下一轮一定调用。工具成功返回只证明通道完成调用，不能据此写入已接收、已理解或已完成。即使传入相同线程 ID，未经配对的连接也不得得到任何业务数据。

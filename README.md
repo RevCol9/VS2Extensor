@@ -111,7 +111,13 @@ code --install-extension extensor-0.1.0.vsix
 
 本会话已接收或发布的修订超过 100 条时，先按每页 30 条选择本次任务范围，再核对已知前置。范围外的历史和失效提醒不会进入正文。手动恢复和跨工具接续的正文最多 32 KiB。
 
-压缩发生的时间由你判断。恢复使用已保存的内容，无法找回未记录的聊天历史。必需内容超出 Token 或 UTF-8 字节预算时，扩展会阻止复制并提示原因。
+**从 Extensor 发起一次 Codex 压缩**　实验性功能，限 Windows x64 本机、Codex 扩展 `26.1218.51550` 和内置 CLI `0.180.0-alpha.5.1`。
+
+1. 保存笔记和阻塞项，[绑定当前项目的 Codex 根会话](#查找本机-codex-会话)。先停止拉取，关闭正在使用同一线程的终端或聊天窗口。
+2. 在会话详情点 **在 Codex 中压缩…**，核对原生确认框里的工作区和线程。确认后，Codex 会恢复这个线程并压缩上下文，可能调用模型、产生费用并更新自己的会话历史。
+3. 收到压缩开始事件后，Extensor 登记本地保存时间。只有同一次压缩明确成功，才推进一代并提示恢复。角色、规则、工作笔记和共享约定不会自动发给 Codex。
+
+只识别从这个入口发起的压缩。其他窗口的 `/compact`、自动压缩、未核验的版本和其他工具仍可手动恢复。结果不明时请先核对原会话再决定是否重试。恢复使用已保存的内容，无法找回未记录的聊天历史。必需内容超出预算时，扩展会阻止复制并提示原因。
 
 <details>
 <summary>想换一个工具继续做，哪些内容会跟过去？</summary>
@@ -239,6 +245,7 @@ Codex 和 Claude Code 配置项填写根目录，扩展会继续查找 `sessions
 | `npm run build` / `npm run watch` | 类型检查与构建，或监听源码变动 |
 | `npm run typecheck` / `npm run check` | 检查 TypeScript 类型或五个构建入口的语法 |
 | `npm run test:host -- "<VS Code 可执行文件路径>"` | 在隔离的 VS Code 宿主中测试 |
+| `npm run test:codex -- "<Code.exe>" "<codex.exe>" --compact` | [压缩与恢复实测](src/collaboration/adapters/README.md#如何复验)，使用隔离会话和回环模拟模型 |
 | `npm run bench:collaboration` | 运行协作存储性能基准 |
 | `npm run verify:real` | 读取真实本地记录，验证用量统计 |
 | `npm run package` | 校验发布文件清单并构建 VSIX |
@@ -258,7 +265,7 @@ Codex 和 Claude Code 配置项填写根目录，扩展会继续查找 `sessions
 
 **v0.2.0 的计划改动已完成，尚未发布。** 统计支持独立读取 agy CLI，保留异常来源的上次完整结果，并修正了 Codex 跨日重复通知、工作区路径和夏令时小时图。协作 Worker 现在按操作检查参数和返回类型。
 
-已支持查找本机 Codex 根会话、查看当前窗口的拉取状态、逐版回执和待处理事项。接下来开发真实压缩事件接入、更多工具适配、共享记忆搜索和版本对比。具体顺序与验收场景见[产品开发路线图](ROADMAP.md)。各工具当前可用的入口见[能力矩阵](src/collaboration/adapters/README.md#能力矩阵)。
+已支持查找本机 Codex 根会话、查看拉取状态、逐版回执和待处理事项，并可在[已验证版本](src/collaboration/adapters/README.md#codex-原生压缩验收)上发起压缩和查看恢复提醒。接下来开发 Claude Code、Antigravity 适配、共享记忆搜索和版本对比。具体顺序与验收场景见[产品开发路线图](ROADMAP.md)。各工具当前可用的入口见[能力矩阵](src/collaboration/adapters/README.md#能力矩阵)。
 
 ## 参与项目
 
