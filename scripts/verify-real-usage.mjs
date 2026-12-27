@@ -1,29 +1,22 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { AntigravityProvider } from '../src/providers/antigravity';
 import { ClaudeCodeProvider } from '../src/providers/claude-code';
 import { CodexProvider } from '../src/providers/codex';
-import { readUsageSnapshot } from '../src/provider';
+import {
+  readUsageSnapshot, resolveClaudeDataDirectory, resolveCodexDataDirectory, resolveDataDirectory
+} from '../src/provider';
 import { asRecord, nonNegativeNumber } from '../src/model/usage';
 import { summarizeRecords } from '../src/summary-records';
 import { filterUsageRecordsByScope } from '../src/workspace/scope';
 import { ScanWorkerClient } from '../src/worker/client';
 import { usageDashboard } from '../vendor/agy-core/analytics.mjs';
 
-const dataDirectory = resolve(
-  process.env.EXTENSOR_DATA_DIR ||
-  join(homedir(), '.gemini', 'antigravity')
-);
-const codexDataDirectory = resolve(
-  process.env.CODEX_HOME ||
-  join(homedir(), '.codex')
-);
-const claudeDataDirectory = resolve(
-  process.env.CLAUDE_CONFIG_DIR ||
-  join(homedir(), '.claude')
-);
+// Preserve the original script override only if the extension's variable is absent.
+const dataDirectory = resolveDataDirectory(process.env.ANTIGRAVITY_APP_DATA_DIR ? '' : process.env.EXTENSOR_DATA_DIR);
+const codexDataDirectory = resolveCodexDataDirectory();
+const claudeDataDirectory = resolveClaudeDataDirectory();
 /** @type {import('../vendor/agy-core/analytics.mjs').UsageDashboardResult | undefined} */
 let raw;
 const provider = new AntigravityProvider({
@@ -188,7 +181,7 @@ const currentSnapshot = await readUsageSnapshot({
   includeCodex: true,
   includeClaude: true,
   scope: 'current',
-  workspaceFolders: [process.cwd()]
+  workspaceFolders: [workspacePath]
 });
 if (!currentSnapshot.ok) throw new Error(currentSnapshot.message);
 
