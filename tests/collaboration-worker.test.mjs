@@ -318,17 +318,74 @@ test('switching while a write waits for SQLite preserves its outcome only in the
   }
 });
 
-test('worker rejects unknown message types and obsolete generations before dispatch', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'extensor-protocol-'));
-  const worker = new Worker(workerPath);
+/** @param {Worker} worker */
+function rawWorkerCaller(worker) {
   /** @param {Record<string, unknown>} request */
-  async function call(request) {
+  return async function call(request) {
     worker.postMessage(request);
     const [response] = await once(worker, 'message');
     assert.equal(response.callId, request.callId);
     assert.equal(response.generation, request.generation);
     return response.result;
+  };
+}
+
+test('M08-03 worker requires a snapshot version and rejects forged timeline selectors and cursors', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-timeline-'));
+  const worker = new Worker(workerPath);
+  t.after(async () => {
+    await worker.terminate();
+    await rm(root, { recursive: true, force: true });
+  });
+  const call = rawWorkerCaller(worker);
+  let callId = 0;
+  /** @param {Record<string, unknown>} request @returns {Promise<import('../src/collaboration/storage/types').StorageResult<unknown>>} */
+  const send = request => call({ ...request, generation: 1, callId: ++callId });
+  assert.ok((await send({ type: 'open', dataRoot: root, projectId: PROJECT_ID })).ok);
+  assert.ok((await send({ type: 'mutate', operation: 'createGroup', requestId: 'group',
+    payload: { id: 'g', name: 'Model' } })).ok);
+  const published = await send({ type: 'mutate', operation: 'publishRevision', requestId: 'publish', payload: {
+    groupId: 'g', subject: 'model.output', topic: 'api', title: '检测框', body: 'xyxy',
+    risk: 'normal', status: 'review', publishedAtMs: 1
+  } });
+  assert.ok(published.ok);
+  const anchor = { groupId: 'g', seq: 1 };
+  const payload = { ...anchor, expectedStateRevision: published.stateRevision };
+  const after = { receivedAtMs: 1, membershipId: 'm' };
+  for (const [operation, items, invalid] of /** @type {const} */ ([
+    ['getRevisionTimeline', [{ seq: 1, title: '检测框', status: 'review', publishedAtMs: 1, receiptCount: 0 }],
+      [{ beforeSeq: 0 }, { beforeSeq: '2' }, { after }]],
+    ['getRevisionReceipts', [], [
+      { beforeSeq: 2 }, { after: { ...after, receivedAtMs: -1 } }, { after: { ...after, membershipId: '' } },
+      { after: { membershipId: 'm' } }, { after: { ...after, actor: 'manager' } }
+    ]]
+  ])) {
+    const query = { type: 'query', operation };
+    const page = await send({ ...query, payload: { ...payload, limit: 100 } });
+    assert.ok(page.ok, JSON.stringify(page));
+    assert.equal(page.stateRevision, published.stateRevision);
+    assert.deepEqual(page.data, { items });
+    const stale = await send({ ...query, payload: { ...payload, expectedStateRevision: 0 } });
+    assert.ok(!stale.ok && stale.code === 'CONFLICT');
+    const missing = await send({ ...query, payload: anchor });
+    assert.ok(!missing.ok && missing.code === 'INVALID_INPUT');
+    for (const extra of [
+      { expectedStateRevision: -1 }, { seq: 0 }, { limit: 101 }, { membershipId: 'm' },
+      { subject: 'model.output' }, { sessionId: 's' }, { projectId: PROJECT_ID }, ...invalid
+    ]) {
+      const result = await send({ ...query, payload: { ...payload, ...extra } });
+      assert.ok(!result.ok && result.code === 'INVALID_INPUT', JSON.stringify({ operation, extra }));
+    }
   }
+  const state = await send({ type: 'query', operation: 'getStateRevision', payload: {} });
+  assert.ok(state.ok);
+  assert.equal(state.data, published.stateRevision);
+});
+
+test('worker rejects unknown message types and obsolete generations before dispatch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-protocol-'));
+  const worker = new Worker(workerPath);
+  const call = rawWorkerCaller(worker);
   try {
     const open = { type: 'open', callId: 1, generation: 2, projectId: PROJECT_ID, dataRoot: root };
     assert.equal((await call(open)).ok, true);

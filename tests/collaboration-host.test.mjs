@@ -330,6 +330,33 @@ test('M04-R3 only detail reads accept validated delivery cursors', () => {
   }
 });
 
+test('M08-03 timeline reads require the envelope revision and accept only their own cursor', () => {
+  const anchor = { groupId: 'g', seq: 1 };
+  const after = { receivedAtMs: 0, membershipId: 'm' };
+  for (const [type, cursor, invalid] of /** @type {const} */ ([
+    ['collab.getRevisionTimeline', { beforeSeq: 3 }, [{ beforeSeq: 0 }, { beforeSeq: 1.5 }, { after }]],
+    ['collab.getRevisionReceipts', { after }, [
+      { beforeSeq: 3 }, { after: null }, { after: { name: 'A', id: 'm' } },
+      { after: { receivedAtMs: 1 } }, { after: { ...after, receivedAtMs: -1 } },
+      { after: { ...after, membershipId: '' } }, { after: { ...after, sessionId: 's' } }
+    ]]
+  ])) {
+    const request = { protocol: 1, type, requestId: 'req', viewId: 'v', payload: { ...anchor, ...cursor, limit: 100 } };
+    assert.equal(decodeCollabRequest(request).ok, false);
+    const valid = { ...request, expectedStateRevision: 0 };
+    const decoded = decodeCollabRequest(valid);
+    assert.ok(decoded.ok);
+    assert.deepEqual(decoded.request, valid);
+    for (const extra of [
+      { seq: 0 }, { groupId: '' }, { limit: 0 }, { limit: 101 }, { expectedStateRevision: 0 },
+      { subject: 'model.output' }, { membershipId: 'm' }, { bindingId: 'b' }, { actor: 'manager' }, ...invalid
+    ]) {
+      const result = decodeCollabRequest({ ...valid, payload: { ...anchor, ...extra } });
+      assert.ok(!result.ok && result.error.code === 'INVALID_INPUT', JSON.stringify({ type, extra }));
+    }
+  }
+});
+
 test('F07 joining during an overview read never shows one session as both independent and a member', async t => {
   const env = await setupHost(t);
   const view = 'overview';
@@ -1107,6 +1134,181 @@ async function setupPullStatus(t) {
   }
   return { env, view, sessionId, peer, bind, send, start, status, messages };
 }
+
+test('M08-03 model history shows actual acknowledgements without granting the new format to postprocessing', async t => {
+  const { env, view, sessionId, peer, start } = await setupPullStatus(t);
+  const { connection, bindingId, owner } = await start();
+  const target = { groupId: 'g', membershipId: 'm' };
+  const anchor = { groupId: 'g', seq: 1 };
+  assert.ok((await env.send(view, 'collab.saveProfile', { sessionId, name: '后处理', workNote: 'private-note' })).ok);
+  assert.ok((await peer.mutate('createSession', {
+    id: 'model', name: '模型优化', agent: 'Codex', role: 'private-role'
+  })).ok);
+  assert.ok((await peer.mutate('joinGroup', {
+    groupId: 'g', membershipId: 'author', sessionId: 'model', topics: ['api'], joinedAtMs: 1
+  })).ok);
+  const model = /** @type {const} */ ({
+    groupId: 'g', sourceMemberId: 'author', subject: 'model.output', topic: 'api', status: 'active', risk: 'normal'
+  });
+  assert.ok((await peer.mutate('publishRevision', {
+    ...model, title: '检测框', body: 'xyxy', publishedAtMs: 1
+  })).ok);
+  assert.ok((await peer.mutate('publishRevision', {
+    ...model, subject: 'postprocess.nms', title: '后处理', body: 'nms_iou_threshold = 0.45',
+    requiresSeqs: [1], publishedAtMs: 2
+  })).ok);
+  assert.ok((await peer.mutate('publishRevision', {
+    ...model, subject: 'other.run', title: '检测框', body: 'hidden-control', publishedAtMs: 3
+  })).ok);
+  const preview = await env.send(view, 'collab.preview', { ...target, seqs: [1, 2] });
+  assert.ok(preview.ok && preview.data && 'previewId' in preview.data);
+  const approved = await env.send(view, 'collab.approveContext', { previewId: preview.data.previewId, criticalSeqs: [] });
+  assert.ok(approved.ok);
+  const before = await env.send(view, 'collab.getRevisionTimeline', anchor, approved.stateRevision);
+  assert.ok(before.ok && before.data && 'timeline' in before.data);
+  assert.equal(before.data.timeline.items[0].receiptCount, 0);
+  const channel = { bindingId, owner };
+  const budget = { ...channel, tokens: 4096, deadline: Date.now() + 30_000 };
+  const claim = await connection.mutate('pull', { ...budget, action: 'claim' });
+  assert.ok(claim.ok && claim.data && typeof claim.data === 'object');
+  const { planId } = claim.data;
+  const sent = await connection.mutate('pull', { ...budget, action: 'send', planId });
+  assert.ok(sent.ok && sent.data && typeof sent.data === 'object' && 'seqs' in sent.data);
+  assert.deepEqual(sent.data.seqs, [1, 2]);
+  assert.doesNotMatch(sent.data.text, /hidden-control/);
+  const handoff = await connection.mutate('pull', {
+    ...channel, planId, action: 'settle', outcome: 'handedOff', seqs: [1, 2]
+  });
+  assert.ok(handoff.ok && handoff.data === true);
+  const pending = await env.send(view, 'collab.getRevisionReceipts', anchor, approved.stateRevision);
+  assert.ok(pending.ok, JSON.stringify(pending));
+  assert.deepEqual(pending.data, { receipts: { items: [] } });
+  for (const [seq, count] of [[1, 1], [1, 1], [2, 2]]) {
+    const ack = await connection.mutate('pull', { ...channel, action: 'ack', planId, seqs: [seq] });
+    assert.ok(ack.ok && ack.data === true);
+    assert.equal(ack.stateRevision, approved.stateRevision + count);
+  }
+
+  assert.ok((await env.send(view, 'collab.saveProfile', { sessionId: 'model', name: '模型优化组' })).ok);
+  const changed = await peer.mutate('publishRevision', {
+    ...model, baseSeq: 1, title: '新检测框', body: 'cxcywh', publishedAtMs: 4
+  });
+  assert.ok(changed.ok);
+  const version = changed.stateRevision;
+  const history = await env.send(view, 'collab.getRevisionTimeline', anchor, version);
+  const receipts = await env.send(view, 'collab.getRevisionReceipts', anchor, version);
+  assert.ok(history.ok && receipts.ok && receipts.data && 'receipts' in receipts.data);
+  assert.equal(history.stateRevision, version);
+  assert.equal(receipts.stateRevision, version);
+  const source = { sessionId: 'model', agent: 'Codex', name: '模型优化组' };
+  assert.deepEqual(history.data, { timeline: { items: [
+    { seq: 4, baseSeq: 1, title: '新检测框', status: 'active', publishedAtMs: 4, receiptCount: 0, source },
+    { seq: 1, title: '检测框', status: 'replaced', publishedAtMs: 1, receiptCount: 1, source }
+  ] } });
+  const receivedAtMs = receipts.data.receipts.items[0]?.receivedAtMs;
+  assert.ok(Number.isSafeInteger(receivedAtMs));
+  assert.deepEqual(receipts.data, { receipts: { items: [
+    { membershipId: 'm', sessionId, name: '后处理', agent: 'Codex', source: 'agent', receivedAtMs }
+  ] } });
+  assert.doesNotMatch(JSON.stringify([history, receipts]), /private-|bindingId|pullBinding|owner|xyxy|cxcywh|hidden-control/);
+
+  const next = await connection.mutate('pull', { ...budget, action: 'claim', deadline: Date.now() + 30_000 });
+  assert.ok(next.ok && next.data === null);
+  const restore = await env.send(view, 'collab.restorePreview', { sessionId }, version);
+  assert.ok(restore.ok && restore.data && 'includedRestoreSeqs' in restore.data);
+  assert.deepEqual(restore.data.includedRestoreSeqs, []);
+  assert.ok(restore.data.blockedSeqs.includes(2));
+  assert.doesNotMatch(restore.data.text, /cxcywh|hidden-control/);
+  assert.deepEqual(env.clipboardWrites, []);
+});
+
+test('M08-03 both cursors expire on membership changes and deleted anchors cannot reveal history', async t => {
+  const { env, view, peer, sessionId } = await setupPullStatus(t);
+  const anchor = { groupId: 'g', seq: 1 };
+  const revision = /** @type {const} */ ({
+    groupId: 'g', subject: 'model.output', topic: 'api', title: '检测框', body: 'xyxy',
+    status: 'active', risk: 'normal', publishedAtMs: 1
+  });
+  assert.ok((await peer.mutate('createGroup', { id: 'other', name: 'Other' })).ok);
+  assert.ok((await peer.mutate('publishRevision', { ...revision, groupId: 'other', title: 'other-only' })).ok);
+  assert.ok((await peer.mutate('createSession', { id: 'twin', name: 'A', agent: 'Codex', role: 'Dev' })).ok);
+  const twin = { sessionId: 'twin', groupId: 'g', topics: ['api'] };
+  assert.ok((await peer.mutate('joinGroup', { ...twin, membershipId: 'm2', joinedAtMs: 1 })).ok);
+  assert.ok((await peer.mutate('publishRevision', revision)).ok);
+  for (const membershipId of ['m', 'm2']) {
+    assert.ok((await peer.mutate('confirmReceipts', { groupId: 'g', membershipId, seqs: [1], receivedAtMs: 2 })).ok);
+  }
+  assert.ok((await peer.mutate('publishRevision', { ...revision, sourceMemberId: 'm', baseSeq: 1, publishedAtMs: 3 })).ok);
+  assert.ok((await env.send(view, 'collab.withdraw', { groupId: 'g', seq: 2 })).ok);
+  const repost = await peer.mutate('publishRevision', { ...revision, publishedAtMs: 4 });
+  assert.ok(repost.ok);
+  const version = repost.stateRevision;
+  const history = await env.send(view, 'collab.getRevisionTimeline', { ...anchor, limit: 2 }, version);
+  const first = await env.send(view, 'collab.getRevisionReceipts', { ...anchor, limit: 1 }, version);
+  assert.ok(history.ok && history.data && 'timeline' in history.data, JSON.stringify(history));
+  assert.ok(first.ok && first.data && 'receipts' in first.data);
+  const { items, nextBeforeSeq } = history.data.timeline;
+  assert.deepEqual(items.map(r => [r.seq, r.status, r.baseSeq]), [[3, 'active', undefined], [2, 'withdrawn', 1]]);
+  assert.ok(Number.isSafeInteger(items[1].withdrawnAtMs));
+  assert.equal(items[1].source?.sessionId, sessionId);
+  assert.equal(nextBeforeSeq, 2);
+  const { nextCursor } = first.data.receipts;
+  assert.deepEqual(nextCursor, { receivedAtMs: 2, membershipId: 'm2' });
+  assert.deepEqual(first.data.receipts.items, [
+    { ...nextCursor, sessionId: 'twin', name: 'A', agent: 'Codex', source: 'manual' }
+  ]);
+  const before = { ...anchor, beforeSeq: nextBeforeSeq, limit: 2 };
+  const after = { ...anchor, after: nextCursor, limit: 1 };
+  const older = await env.send(view, 'collab.getRevisionTimeline', before, version);
+  const second = await env.send(view, 'collab.getRevisionReceipts', after, version);
+  assert.ok(older.ok && second.ok);
+  assert.deepEqual(older.data, { timeline: { items: [
+    { seq: 1, title: '检测框', status: 'replaced', publishedAtMs: 1, receiptCount: 2 }
+  ] } });
+  assert.deepEqual(second.data, { receipts: { items: [
+    { membershipId: 'm', sessionId, name: 'A', agent: 'Codex', source: 'manual', receivedAtMs: 2 }
+  ] } });
+  const other = await env.send(view, 'collab.getRevisionReceipts', { groupId: 'other', seq: 1 }, version);
+  assert.ok(other.ok);
+  assert.deepEqual(other.data, { receipts: { items: [] } });
+
+  assert.ok((await peer.mutate('setSubscriptions', { groupId: 'g', membershipId: 'm', topics: [] })).ok);
+  for (const [type, payload] of /** @type {const} */ ([
+    ['collab.getRevisionTimeline', before], ['collab.getRevisionReceipts', after]
+  ])) {
+    const stale = await env.send(view, type, payload, version);
+    assert.ok(!stale.ok && stale.error.code === 'CONFLICT' && !('data' in stale));
+  }
+  assert.ok((await env.send(view, 'collab.leave', { groupId: 'g', membershipId: 'm2' })).ok);
+  const rejoined = await env.send(view, 'collab.join', twin);
+  assert.ok(rejoined.ok);
+  const [fresh, counts] = await Promise.all([
+    env.send(view, 'collab.getRevisionReceipts', anchor, rejoined.stateRevision),
+    env.send(view, 'collab.getRevisionTimeline', anchor, rejoined.stateRevision)
+  ]);
+  assert.ok(fresh.ok && counts.ok && counts.data && 'timeline' in counts.data);
+  assert.deepEqual(fresh.data, { receipts: { items: [] } });
+  assert.deepEqual(counts.data.timeline.items.map(r => [r.seq, r.receiptCount, r.source]), [
+    [3, 0, undefined], [2, 0, undefined], [1, 0, undefined]
+  ]);
+
+  const cleared = await env.send(view, 'collab.deleteContent', anchor);
+  assert.ok(cleared.ok);
+  for (const type of ['collab.getRevisionTimeline', 'collab.getRevisionReceipts']) {
+    const denied = await env.send(view, type, anchor, cleared.stateRevision);
+    assert.ok(!denied.ok && denied.error.code === 'NOT_FOUND' && !('data' in denied));
+  }
+  const visible = await env.send(view, 'collab.getRevisionTimeline', { groupId: 'g', seq: 2 }, cleared.stateRevision);
+  assert.ok(visible.ok && visible.data && 'timeline' in visible.data);
+  assert.deepEqual(visible.data.timeline.items.map(r => [r.seq, r.baseSeq]), [[3, undefined], [2, undefined]]);
+
+  env.setTrusted(false);
+  env.controller.bindView('untrusted');
+  for (const type of ['collab.getRevisionTimeline', 'collab.getRevisionReceipts']) {
+    const denied = await env.send('untrusted', type, { groupId: 'g', seq: 2 }, cleared.stateRevision);
+    assert.ok(!denied.ok && denied.error.code === 'UNTRUSTED');
+  }
+});
 
 test('M08-02 natural close notifies the current view, while explicit stop returns to bound', async t => {
   const { env, sessionId, status, start, send, messages } = await setupPullStatus(t);

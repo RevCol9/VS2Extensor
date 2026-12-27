@@ -1,6 +1,8 @@
 import type { ProjectConnection } from '../../src/collaboration/storage/worker-client';
 import type { WorkerCommand } from '../../src/collaboration/storage/worker-protocol';
+import type { RevisionReceiptPage, RevisionTimelinePage } from '../../src/collaboration/storage/store-timeline';
 import type { RestoreBundle, SessionPage } from '../../src/collaboration/storage/types';
+import type { ReceiptCursor } from '../../src/collaboration/storage/validation';
 
 // Compile only. An unused @ts-expect-error makes typecheck fail if an API is widened.
 declare const connection: ProjectConnection;
@@ -12,6 +14,29 @@ if (page.ok) {
   // @ts-expect-error a page is not a restore bundle
   expectType<RestoreBundle>(page.data);
 }
+
+const anchor = { groupId: 'g', seq: 1 };
+const target = { ...anchor, expectedStateRevision: 0 };
+const timeline = await connection.query('getRevisionTimeline', { ...target, beforeSeq: 2, limit: 1 });
+if (timeline.ok) {
+  expectType<RevisionTimelinePage>(timeline.data);
+  // @ts-expect-error timeline entries never expose the body
+  expectType<string>(timeline.data.items[0].body);
+}
+const after: ReceiptCursor = { receivedAtMs: 1, membershipId: 'm' };
+const receipts = await connection.query('getRevisionReceipts', { ...target, after });
+if (receipts.ok) {
+  expectType<RevisionReceiptPage>(receipts.data);
+  expectType<ReceiptCursor | undefined>(receipts.data.nextCursor);
+}
+// @ts-expect-error timeline queries require the snapshot revision
+await connection.query('getRevisionTimeline', anchor);
+// @ts-expect-error receipt queries require the snapshot revision
+await connection.query('getRevisionReceipts', anchor);
+// @ts-expect-error delivery name cursors cannot page receipts
+await connection.query('getRevisionReceipts', { ...target, after: { name: 'A', id: 'm' } });
+// @ts-expect-error the subject is resolved from the anchor
+expectType<WorkerCommand>({ type: 'query', operation: 'getRevisionTimeline', payload: { ...target, subject: 'x' } });
 
 // @ts-expect-error a raw query must carry the payload for its specific operation
 expectType<WorkerCommand>({ type: 'query', operation: 'getRestoreBundle', payload: { groupId: 'g' } });
