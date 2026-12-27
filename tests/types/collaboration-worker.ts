@@ -1,6 +1,7 @@
 import type { ProjectConnection } from '../../src/collaboration/storage/worker-client';
 import type { WorkerCommand } from '../../src/collaboration/storage/worker-protocol';
 import type { PendingCounts, PendingPage } from '../../src/collaboration/storage/store-pending';
+import type { RevisionSearchPage } from '../../src/collaboration/storage/store-search';
 import type { RevisionReceiptPage, RevisionTimelinePage } from '../../src/collaboration/storage/store-timeline';
 import type { RestoreBundle, SessionPage } from '../../src/collaboration/storage/types';
 import type { PendingCursor, ReceiptCursor } from '../../src/collaboration/storage/validation';
@@ -41,6 +42,28 @@ await connection.query('getRevisionReceipts', { ...target, after: { name: 'A', i
 expectType<WorkerCommand>({ type: 'query', operation: 'getRevisionTimeline', payload: { ...target, subject: 'x' } });
 
 const scope = { groupId: 'g', expectedStateRevision: 0 };
+const search = { ...scope, query: '接口', status: 'all' } as const;
+const hits = await connection.query('searchRevisions', {
+  ...search, topic: 'api', after: { rank: 2, seq: 3 }, limit: 1
+});
+if (hits.ok) {
+  expectType<RevisionSearchPage>(hits.data);
+  expectType<{ rank: number; seq: number } | undefined>(hits.data.nextCursor);
+  expectType<string | undefined>(hits.data.items[0].snippet);
+  // @ts-expect-error search hits are locators, never full details
+  hits.data.items[0].body;
+  // @ts-expect-error dependencies require a fresh detail read
+  hits.data.items[0].requiresSeqs;
+}
+// @ts-expect-error search requires a snapshot revision
+await connection.query('searchRevisions', { groupId: 'g', query: 'v3', status: 'active' });
+// @ts-expect-error receipt cursors cannot page search hits
+await connection.query('searchRevisions', { ...search, after });
+// @ts-expect-error a caller cannot supply a session identity
+expectType<WorkerCommand>({ type: 'query', operation: 'searchRevisions', payload: { ...search, sessionId: 's' } });
+// @ts-expect-error search is read-only
+await connection.mutate('searchRevisions', search);
+
 const cursor: PendingCursor = { seq: 1, membershipId: 'm' };
 const pending = await connection.query('getPendingPage', {
   ...scope, membershipId: 'm', kind: 'verify', after: cursor, limit: 1

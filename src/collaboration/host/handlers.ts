@@ -125,6 +125,22 @@ export async function dispatchCollabCommand(
       });
     }
 
+    case 'collab.searchRevisions': {
+      const result = await connection.query('searchRevisions', {
+        ...request.payload, expectedStateRevision: request.expectedStateRevision
+      });
+      if (!result.ok) return mapFailure(request, result);
+      // A clear in another window can overtake a search snapshot in transit.
+      const latest = await connection.query('getStateRevision');
+      if (!latest.ok) return mapFailure(request, latest);
+      if (result.stateRevision !== request.expectedStateRevision || latest.stateRevision !== result.stateRevision) {
+        return failureResponse(request.requestId, request.viewId, latest.stateRevision, {
+          code: 'CONFLICT', message: '共享记忆已变化，请重新搜索。'
+        });
+      }
+      return successResponse(request.requestId, request.viewId, result.stateRevision, { search: result.data });
+    }
+
     case 'collab.getPendingPage': {
       const result = await connection.query('getPendingPage', {
         ...request.payload, expectedStateRevision: request.expectedStateRevision

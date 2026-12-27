@@ -5,8 +5,9 @@ import type {
 } from '../context/types';
 import type { ReceiveMode, Risk } from '../domain/types';
 import type { PendingPage } from '../storage/store-pending';
+import type { RevisionSearchPage } from '../storage/store-search';
 import type { RevisionReceiptPage, RevisionTimelinePage } from '../storage/store-timeline';
-import type { NameCursor, PendingQuery, ReceiptCursor } from '../storage/validation';
+import type { NameCursor, PendingQuery, ReceiptCursor, RevisionSearchQuery } from '../storage/validation';
 import type {
   MemberSummary,
   OverviewPage,
@@ -209,6 +210,11 @@ export type CollabRequest =
     payload: { groupId: string; seq: number; after?: NameCursor; limit?: number };
   })
   | (CollabEnvelopeBase & {
+    type: 'collab.searchRevisions';
+    expectedStateRevision: number;
+    payload: Omit<RevisionSearchQuery, 'expectedStateRevision'>;
+  })
+  | (CollabEnvelopeBase & {
     type: 'collab.getPendingPage';
     expectedStateRevision: number;
     payload: Omit<PendingQuery, 'expectedStateRevision'>;
@@ -386,6 +392,7 @@ export type CollabResponseData =
   | { sessionId: string; epoch: number; confirmed: true }
   | { revisions: RevisionSummary[]; nextCursor?: number }
   | { revision: RevisionDetail }
+  | { search: RevisionSearchPage }
   | { pending: PendingPage }
   | { timeline: RevisionTimelinePage }
   | { receipts: RevisionReceiptPage }

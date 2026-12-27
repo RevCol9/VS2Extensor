@@ -5,6 +5,7 @@ import {
   isPendingQuery,
   isReceiptCursor,
   isReceiveMode,
+  isRevisionSearchQuery,
   isRisk,
   isSequence,
   isTimestamp,
@@ -194,6 +195,15 @@ function decodePayload(
           }
         }
       };
+
+    case 'collab.searchRevisions': {
+      const query = { ...payload, expectedStateRevision: envelope.expectedStateRevision };
+      if ('expectedStateRevision' in payload || !isRevisionSearchQuery(query)) {
+        return invalid(requestId, viewId, 'Invalid revision search.');
+      }
+      const { expectedStateRevision, ...target } = query;
+      return { ok: true, request: { ...envelope, type, expectedStateRevision, payload: target } };
+    }
 
     case 'collab.getPendingPage': {
       const query = { ...payload, expectedStateRevision: envelope.expectedStateRevision };
