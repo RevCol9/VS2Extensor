@@ -421,8 +421,8 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       approve.type = 'button';
       approve.id = 'btn-approve-context';
       approve.disabled = criticalSeqs.length > 0;
-      container.append(element('div', 'field-hint', '仅限 ' + preview.targetName + '（…' + bindingSuffix +
-        '）读取本次共享上下文，有效 15 分钟。已连接的终端可按需拉取，读取不代表确认收到。'));
+      container.append(element('div', 'field-hint', '仅限 ' + preview.targetName + ' 绑定的 ' + preview.targetAgent +
+        ' 根会话（…' + bindingSuffix + '）在 15 分钟内按需拉取本次共享上下文。读取不代表确认收到。'));
       for (const seq of criticalSeqs) {
         const row = element('label', 'check-row');
         const box = element('input');
@@ -593,7 +593,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       }
       if (pendingItems.some(item => item.evidence)) {
         listSec.append(element('div', 'field-hint',
-          '传输过的更新不会自动重发。请核对原线程，只勾选实际收到的版本，再点「直接核实已收到」。缺失项可手工交接。'));
+          '传输过的更新不会自动重发。请核对原会话，只勾选实际收到的版本，再点「直接核实已收到」。缺失项可手工交接。'));
       }
       const normalPending = pendingItems.filter(item =>
         item.state !== 'received' && item.risk === 'normal' && !item.evidence && !blocked(item));
@@ -713,7 +713,8 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const pSec = section('受控交接预览', preview.redactions > 0 ? '已脱敏 ' + preview.redactions + ' 处凭证' : '不可信参考帧已包裹');
       const pBody = element('div', 'card-body');
       pBody.append(
-        element('div', 'field-hint', '目标：' + preview.targetName + ' (' + preview.targetRole + ') · 版本 r' + preview.stateRevision + ' · ' + preview.byteLength + ' B'),
+        element('div', 'field-hint', '目标：' + preview.targetName + ' (' + preview.targetRole + ') · ' + preview.targetAgent +
+          ' · 版本 r' + preview.stateRevision + ' · ' + preview.byteLength + ' B'),
         element('pre', 'pre-box', preview.text)
       );
       const btnRow = element('div', 'btn-row');
@@ -748,7 +749,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       bindReceipt(confirmBtn, page, receiver, preview);
       btnRow.append(copyBtn, confirmBtn);
       pBody.append(btnRow);
-      if (preview.approval) renderApproval(page, receiver, preview, pBody);
+      if (preview.approval && BINDABLE_AGENTS.has(preview.targetAgent)) renderApproval(page, receiver, preview, pBody);
       if (receiver.copied) {
         pBody.append(element('div', 'field-hint', '状态：已复制到剪贴板，等待用户独立核实接收。'));
       }

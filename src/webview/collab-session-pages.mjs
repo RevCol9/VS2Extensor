@@ -193,7 +193,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const info = element('div', 'banner');
       info.append(
         element('div', 'banner-title', '手动创建档案 · 未绑定自动通道'),
-        element('div', undefined, '选择 Agent 仅作标签，不授予读取或自动注入权限。')
+        element('div', undefined, '创建档案不会授予读取权限。保存后可在会话详情查看该工具支持的交接方式。')
       );
       collabMain.append(info);
 
@@ -313,6 +313,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       collabMain.append(card);
     }
 
+    const BINDABLE_AGENTS = new Set(['Codex', 'Claude Code']);
     const PULL_LABELS = new Map([
       ['bound', '已绑定'], ['connected', '已连接'], ['interrupted', '连接中断'], ['unknown', '状态未知']
     ]);
@@ -375,11 +376,12 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
     function sessionDetailPage(res, sessionId, previous) {
       if (!res.ok || res.data?.detail?.session?.id !== sessionId || !Number.isSafeInteger(res.stateRevision) ||
           res.stateRevision < Math.max(previous.revision ?? 0, previous.bindingChange?.revision ?? 0)) return;
-      const { detail, inbox, contextState, bindingSuffix, pullAvailable, compactAvailable } = res.data;
+      const { detail, inbox, contextState, claudeAvailable, pullAvailable, compactAvailable } = res.data;
+      const bindingSuffix = BINDABLE_AGENTS.has(detail.session.agent) ? res.data.bindingSuffix : undefined;
       const page = {
         kind: 'sessionDetail',
         revision: res.stateRevision,
-        detail, inbox, contextState, bindingSuffix, pullAvailable, compactAvailable,
+        detail, inbox, contextState, bindingSuffix, claudeAvailable, pullAvailable, compactAvailable,
         bindingChange: undefined,
         pullStatus: bindingSuffix ? 'unknown' : undefined,
         pullVersion: undefined
@@ -496,6 +498,11 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
 
     function renderSessionBinding(page) {
       const { session, membership } = page.detail;
+      const codex = session.agent === 'Codex';
+      const claude = session.agent === 'Claude Code';
+      const canPair = codex || (claude && page.claudeAvailable === true);
+      const canReceive = canPair && page.bindingSuffix && membership && session.mode !== 'paused';
+      const canStart = canReceive && page.pullAvailable === true;
       const idBanner = element('div', 'banner');
       idBanner.id = 'session-binding';
       if (page.bindingChange) {
@@ -516,23 +523,33 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       }
       idBanner.append(header,
         element('div', undefined, membership
-          ? '所属协作组：' + membership.groupName + ' · 接收模式：' + modeLabel(session.mode)
+          ? '所属协作组：' + membership.groupName + ' · 接收模式：' + modeLabel(session.mode, canStart)
           : '独立会话（未加入协作组，不接收组内消息）')
       );
       if (page.bindingSuffix) {
         idBanner.append(element('div', 'field-hint', '连接状态与回执无关。其他窗口有改动时，请重新打开详情核对。'));
       }
-      if (session.agent === 'Codex') {
+      if (codex) {
         idBanner.append(element('div', 'field-hint', '查找时只核对本机 Codex 会话的首条元数据，也可手选文件。绑定不授予读取权限。'));
+      } else if (canPair) {
+        idBanner.append(element('div', 'field-hint', '请在 VS Code 文件选择器中选择当前项目的本机 Claude Code 根会话 JSONL 文件。绑定不授予读取权限。'));
+      } else {
+        idBanner.append(element('div', 'field-hint', claude
+          ? '当前环境或 Claude Code 版本不支持新绑定和启动拉取，请使用手工交接。'
+          : '该工具仅支持手工交接。'));
+      }
+      if (canPair || page.bindingSuffix) {
         const controls = element('div', 'btn-row');
         const pairing = [];
-        for (const revoke of page.bindingSuffix ? [false, true] : [false]) {
-          const button = element('button', 'link-button', revoke ? '解除绑定' : page.bindingSuffix ? '查找并更换' : '查找并绑定');
+        for (const revoke of [false, true]) {
+          if (revoke ? !page.bindingSuffix : !canPair) continue;
+          const button = element('button', 'link-button', revoke ? '解除绑定' :
+            (codex ? '查找并' : '选择文件并') + (page.bindingSuffix ? '更换' : '绑定'));
           button.type = 'button';
           button.id = revoke ? 'btn-unpair-session' : 'btn-pair-session';
           pairing.push(button);
           button.addEventListener('click', async () => {
-            if (button.disabled || page.pairing || page.bindingChange || state.stack.at(-1)?.page !== page) return;
+            if (!button.isConnected || button.disabled || page.pairing || page.bindingChange || state.stack.at(-1)?.page !== page) return;
             if (hasDraft()) return setNotice('warn', '请先保存草稿', '保存后再更改会话绑定。');
             const revision = page.revision;
             page.pairing = true;
@@ -547,6 +564,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             if (result.ok || result.error?.outcome === 'unknown') {
               page.bindingChange = { revision: result.stateRevision, revoked: result.ok && revoke };
               page.bindingSuffix = undefined;
+              page.claudeAvailable = undefined;
               page.pullAvailable = undefined;
               page.compactAvailable = undefined;
               page.pullStatus = 'unknown';
@@ -560,7 +578,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             const latest = await sendCollab('collab.getSession', { sessionId: session.id });
             if (state.stack.at(-1)?.page !== page) return;
             const refreshed = sessionDetailPage(latest, session.id, page);
-            if (!refreshed || hasDraft() || page.revision !== revision) {
+            if (!refreshed || refreshed.revision < state.stateRevision || hasDraft() || page.revision !== revision) {
               return setNotice('warn', '绑定已变更', '请保留草稿，重新打开详情核对。');
             }
             Object.assign(page, refreshed);
@@ -570,25 +588,25 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           });
           controls.append(button);
         }
-        const canStart = page.pullAvailable && page.bindingSuffix && membership && session.mode !== 'paused';
-        if (page.bindingSuffix && membership && session.mode !== 'paused' && !page.pullAvailable && page.pullStatus !== 'connected') {
-          idBanner.append(element('div', 'field-hint', '当前环境不支持 Codex 终端拉取，可使用手工交接。'));
+        if (canReceive && !canStart && page.pullStatus !== 'connected') {
+          idBanner.append(element('div', 'field-hint', '当前环境不支持启动 ' + session.agent + ' 拉取，可使用手工交接。'));
         }
         // Pausing receipt or losing the launcher must not strand a live channel.
-        const open = canStart && element('button', 'link-button', '启动 Codex 拉取');
-        const stop = (canStart || page.pullStatus === 'connected' || page.pullAction) &&
+        const open = canStart && element('button', 'link-button', '启动 ' + session.agent + ' 拉取');
+        const stop = page.bindingSuffix && (claude || canStart || page.pullStatus === 'connected' || page.pullAction) &&
           element('button', 'link-button', '停止拉取');
-        const compact = page.compactAvailable === true && page.bindingSuffix && session.mode !== 'paused' &&
+        const compact = codex && page.compactAvailable === true && page.bindingSuffix && session.mode !== 'paused' &&
           element('button', 'link-button');
         // Update only the controls, including after a re-render while a native prompt is open.
         page.updateBinding = () => {
           const busy = state.compacting.has(session.id);
-          for (const button of pairing) button.disabled = Boolean(page.pairing || busy);
-          if (open) open.disabled = Boolean(page.pullAction || busy);
+          const locked = Boolean(page.pairing || page.pullAction || busy);
+          for (const button of pairing) button.disabled = locked;
+          if (open) open.disabled = locked;
           if (stop) stop.disabled = page.pullAction?.start === false || (busy && page.pullStatus !== 'connected');
           if (compact) {
             compact.hidden = page.pullStatus !== 'bound' && page.pullStatus !== 'interrupted';
-            compact.disabled = Boolean(compact.hidden || busy || page.pairing || page.pullAction);
+            compact.disabled = compact.hidden || locked;
             compact.textContent = busy ? '等待 Codex 压缩结果…' : '在 Codex 中压缩…';
           }
         };
@@ -599,19 +617,20 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             button.type = 'button';
             button.id = start ? 'btn-open-pull' : 'btn-stop-pull';
             button.addEventListener('click', async () => {
-              if (state.stack.at(-1)?.page !== page || page.bindingChange || button.disabled) return;
+              if (!button.isConnected || state.stack.at(-1)?.page !== page || page.bindingChange || button.disabled) return;
               const action = page.pullAction = { start };
               page.updateBinding();
-              if (start) setNotice('warn', '等待 Codex 连接', '请检查终端提示。连接后仍需主动读取和确认。');
+              if (start) setNotice('warn', '等待 ' + session.agent + ' 连接', '请检查终端提示。连接后仍需主动读取和确认。', session.id);
               const res = await sendCollab(start ? 'collab.openPull' : 'collab.stopPull',
                 { sessionId: session.id }, { expectedStateRevision: page.revision });
               if (page.pullAction !== action) return;
               page.pullAction = undefined;
               page.updateBinding();
               if (state.stack.at(-1)?.page !== page) return;
-              if (!res.ok) return setNotice('warn', '请使用手工交接', res.error.message);
+              if (!res.ok) return setNotice('warn', '请使用手工交接', res.error.message, session.id);
               setNotice('ok', start ? '已处理启动请求' : '已处理停止请求',
-                start ? '连接后请在该线程调用 get_context，核对后用 acknowledge 逐项确认。' : '保留授权与手工交接。');
+                start ? '连接后请在 ' + session.agent + ' 根会话中调用 get_context，核对后用 acknowledge 逐项确认。'
+                  : '保留授权与手工交接。', session.id);
             });
             controls.append(button);
           }

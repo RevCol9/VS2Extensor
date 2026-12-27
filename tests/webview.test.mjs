@@ -197,7 +197,7 @@ test('M06-06 sidebar distinguishes evidence and leaves uncertain deliveries out 
   assert.deepEqual([...state.stack[0].page.receiver.selectedSeqs], [1]);
   const receiver = state.stack[0].page.receiver;
   receiver.selectedSeqs.add(2);
-  receiver.preview = { seqs: [1, 2], approval: { bindingSuffix: '12345678', criticalSeqs: [] } };
+  receiver.preview = { targetAgent: 'Codex', seqs: [1, 2], approval: { bindingSuffix: '12345678', criticalSeqs: [] } };
   renderWorkspace();
   assert.equal(nodes.has('btn-approve-context'), false);
   assert.equal(nodes.has('btn-confirm-receipt'), true);
@@ -238,7 +238,7 @@ test('M04-R1 receiver switch clears actions and rejects late inbox, preview and 
 
 test('M06-04 critical approval is opt-in per revision and only sends preview references', async () => {
   const { state, nodes, requests, renderWorkspace } = sessionUi();
-  const preview = { groupId: 'G', membershipId: 'A', previewId: 'preview-1', seqs: [1, 2],
+  const preview = { groupId: 'G', membershipId: 'A', targetAgent: 'Codex', previewId: 'preview-1', seqs: [1, 2],
     approval: { bindingSuffix: '12345678', criticalSeqs: [1, 2] } };
   const inbox = inboxResponse('A').data.inbox;
   state.stack.push({ page: { groupId: 'G', receiver: { membershipId: 'A', inbox, selectedSeqs: new Set([1, 2]), preview } } });
@@ -757,6 +757,7 @@ function scopeUi() {
         elements.clear();
         collabMain.replaceChildren();
         renderContextBar();
+        renderNotice();
         if (page) renderSubPage(page);
         else if (state.tab === 'sessions' && state.activeGroup?.counts) renderSessionsHome();
       }
@@ -1375,6 +1376,177 @@ function pullUi() {
   const label = () => ui.elements.get('session-pull-status')?.textContent;
   return { ...ui, push, open, save, label };
 }
+
+function claudeDetail(extra = {}, revision = 7) {
+  const result = pullDetail('bound', 1, revision);
+  result.data.detail.session.agent = 'Claude Code';
+  Object.assign(result.data, { claudeAvailable: true, compactAvailable: true }, extra);
+  return result;
+}
+
+test('M08-06 Claude Code selects a local root file and sends only the profile reference for all four actions', async () => {
+  const ui = pullUi();
+  const request = (/** @type {string} */ type, revision = 8) => {
+    const { message, resolve } = ui.takeRequest();
+    assert.deepEqual(message, { protocol: 1, viewId: 'view', requestId: message.requestId,
+      type: 'collab.' + type, payload: { sessionId: 's1' }, expectedStateRevision: revision });
+    return resolve;
+  };
+  await ui.open(claudeDetail({ bindingSuffix: undefined, pullAvailable: undefined }));
+  const banner = () => visibleText(ui.elements.get('session-binding'));
+  assert.match(banner(), /Claude Code.*未绑定.*本机.*根会话 JSONL.*绑定不授予读取权限.*选择文件并绑定/);
+  assert.doesNotMatch(banner(), /Codex|查找|拉取|解除绑定/);
+  const pair = ui.events.get('btn-pair-session')();
+  assert.equal(ui.elements.get('btn-pair-session').disabled, true);
+  request('pairSession', 7)({ ok: true, stateRevision: 8 });
+  await setImmediate();
+  ui.takeRequest().resolve(claudeDetail({}, 8));
+  await pair;
+  assert.match(banner(), /Claude Code.*12345678.*选择文件并更换.*解除绑定.*启动 Claude Code 拉取/);
+  assert.doesNotMatch(banner(), /Codex|查找|压缩|当前手工/);
+  assert.equal(ui.events.has('btn-compact-codex'), false);
+  const start = ui.events.get('btn-open-pull')();
+  const launch = request('openPull');
+  assert.equal(ui.state.notice.title, '等待 Claude Code 连接');
+  assert.equal(ui.elements.get('btn-open-pull').disabled, true);
+  assert.equal(ui.elements.get('btn-unpair-session').disabled, true);
+  assert.equal(ui.elements.get('btn-stop-pull').disabled, false);
+  ui.push('connected', 2);
+  launch({ ok: true });
+  await start;
+  assert.match(ui.state.notice.message, /Claude Code 根会话.*get_context.*acknowledge/);
+  const stop = ui.events.get('btn-stop-pull')();
+  assert.equal(ui.elements.get('btn-stop-pull').disabled, true);
+  ui.push('bound', 3);
+  ui.push('connected', 2);
+  request('stopPull')({ ok: true });
+  await stop;
+  assert.equal(ui.label(), '本窗口拉取 · 已绑定');
+  assert.equal(ui.elements.get('btn-unpair-session').disabled, false);
+  const unpair = ui.events.get('btn-unpair-session')();
+  request('unpairSession')({ ok: true, stateRevision: 9 });
+  await setImmediate();
+  ui.takeRequest().resolve(claudeDetail({ bindingSuffix: undefined }, 9));
+  await unpair;
+  ui.push('connected', 4);
+  assert.match(banner(), /未绑定.*选择文件并绑定/);
+  assert.equal(ui.label(), undefined);
+  assert.equal(ui.elements.has('btn-stop-pull'), false);
+  assert.equal(ui.pendingRequests.size, 0);
+});
+
+test('M08-06 unsupported Claude Code keeps manual handoff, stop and unpair without offering a new binding', async () => {
+  for (const claudeAvailable of [undefined, false]) {
+    const ui = pullUi();
+    await ui.open(claudeDetail({ claudeAvailable, bindingSuffix: undefined }));
+    assert.match(visibleText(ui.collabMain), /Claude Code 版本.*手工交接.*核实与交接/);
+    assert.equal(ui.elements.has('btn-pair-session'), false);
+    ui.popPage();
+    const bound = claudeDetail({ claudeAvailable, pullAvailable: false });
+    bound.data.detail.session.mode = 'paused';
+    await ui.open(bound);
+    for (const id of ['btn-pair-session', 'btn-open-pull', 'btn-compact-codex']) assert.equal(ui.elements.has(id), false);
+    ui.push('connected', 2);
+    assert.equal(ui.label(), '本窗口拉取 · 已连接');
+    const stop = ui.events.get('btn-stop-pull')();
+    const stopping = ui.takeRequest();
+    assert.equal(stopping.message.type, 'collab.stopPull');
+    stopping.resolve({ ok: true });
+    await stop;
+    assert.equal(ui.elements.get('btn-unpair-session').disabled, false);
+    assert.match(visibleText(ui.elements.get('session-binding')), /手工交接.*解除绑定.*停止拉取/);
+  }
+});
+
+test('M08-06 only an eligible Claude Code member can launch and other agents stay manual despite stray flags', async () => {
+  for (const reason of ['paused', 'independent', 'unavailable', 'Antigravity', 'Gemini CLI', '其他']) {
+    const ui = pullUi();
+    const detail = claudeDetail({ pullStatus: 'connected' });
+    if (reason === 'paused') detail.data.detail.session.mode = 'paused';
+    else if (reason === 'independent') Reflect.deleteProperty(detail.data.detail, 'membership');
+    else if (reason === 'unavailable') Object.assign(detail.data, { pullAvailable: false, pullStatus: 'bound' });
+    else detail.data.detail.session.agent = reason;
+    await ui.open(detail);
+    const claude = detail.data.detail.session.agent === 'Claude Code';
+    for (const id of ['btn-pair-session', 'btn-unpair-session', 'btn-stop-pull']) assert.equal(ui.elements.has(id), claude);
+    assert.equal(ui.elements.has('btn-open-pull'), false);
+    assert.equal(ui.elements.has('btn-compact-codex'), false);
+    const text = visibleText(ui.elements.get('session-binding'));
+    if (!claude || reason === 'unavailable') assert.match(text, /手工交接/);
+    if (!claude) assert.doesNotMatch(text, /Claude Code|Codex|绑定尾号|本窗口拉取/);
+  }
+});
+
+test('M08-06 switching tabs or sessions drops old Claude Code actions and connection notices', async () => {
+  const ui = pullUi();
+  const opening = ui.openSessionDetail('s1');
+  ui.switchTab('stats');
+  ui.takeRequest().resolve(claudeDetail());
+  await opening;
+  assert.equal(ui.state.stack.length, 0);
+  ui.switchTab('sessions');
+  await ui.open(claudeDetail());
+  const start = ui.events.get('btn-open-pull')();
+  const launch = ui.takeRequest();
+  ui.popPage();
+  await ui.open(pullDetail());
+  launch.resolve({ ok: false, error: { message: '过期的 Claude Code 请求' } });
+  await start;
+  assert.equal(ui.state.notice, null);
+  assert.equal(ui.elements.get('btn-open-pull').textContent, '启动 Codex 拉取');
+  assert.equal(ui.elements.get('btn-open-pull').disabled, false);
+});
+
+test('M08-06 a native picker cannot overwrite a new draft or revive detached Claude Code actions', async () => {
+  const ui = pullUi();
+  await ui.open(claudeDetail());
+  const stale = ui.events.get('btn-open-pull');
+  ui.events.get('btn-manage-group-top')();
+  ui.popPage();
+  await stale();
+  const pair = ui.events.get('btn-pair-session')();
+  const picker = ui.takeRequest();
+  ui.events.get('btn-manage-group-top')();
+  ui.popPage();
+  assert.equal(ui.elements.get('btn-open-pull').disabled, true);
+  assert.equal(ui.elements.get('btn-pair-session').disabled, true);
+  const draft = ui.events.get('input-new-blocker');
+  draft.value = '未保存的 Claude Code 草稿';
+  ui.events.get('input')();
+  ui.push('connected', 2);
+  picker.resolve({ ok: true, stateRevision: 8 });
+  await setImmediate();
+  ui.takeRequest().resolve(claudeDetail({}, 8));
+  await pair;
+  assert.equal(ui.events.get('input-new-blocker'), draft);
+  assert.equal(ui.state.stack[0].page.blockerDraft, draft.value);
+  assert.equal(ui.state.stack[0].page.revision, 7);
+  assert.match(visibleText(ui.elements.get('session-binding')), /状态未知/);
+  assert.match(ui.state.notice.message, /保留草稿/);
+  assert.equal(ui.pendingRequests.size, 0);
+});
+
+test('M08-06 handoff identifies the bound Claude Code root and keeps manual copy and receipt for every agent', async () => {
+  for (const targetAgent of ['Claude Code', 'Gemini CLI']) {
+    const { state, nodes, requests, renderWorkspace, hints } = sessionUi();
+    const preview = { previewId: 'p1', targetName: '测试', targetRole: '核验', targetAgent, seqs: [1],
+      approval: { bindingSuffix: '12345678', criticalSeqs: [] } };
+    state.stack.push({ page: { groupId: 'G', receiver: { membershipId: 'A', inbox: inboxResponse('A').data.inbox,
+      selectedSeqs: new Set([1]), preview } } });
+    renderWorkspace();
+    assert.equal(nodes.has('btn-approve-context'), targetAgent === 'Claude Code');
+    assert.ok(nodes.has('btn-confirm-receipt'));
+    assert.ok(hints.some(hint => hint.includes(targetAgent)));
+    assert.doesNotMatch(hints.join(' '), /Codex/);
+    if (targetAgent === 'Claude Code') assert.match(hints.join(' '), /Claude Code 根会话.*12345678.*15 分钟.*读取不代表确认收到/);
+    const copy = nodes.get('btn-copy-handoff')();
+    assert.equal(requests[0].type, 'collab.copy');
+    assert.deepEqual({ ...requests[0].payload }, { previewId: 'p1' });
+    requests[0].resolve({ ok: true });
+    await copy;
+    assert.equal(requests.length, 1);
+  }
+});
 
 function compactDetail(revision = 7) {
   const { data } = pullDetail('bound', 0, revision);

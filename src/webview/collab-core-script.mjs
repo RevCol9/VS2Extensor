@@ -122,14 +122,19 @@ export const COLLAB_CORE_SCRIPT = `
       announcementTimer = setTimeout(() => { liveStatus.textContent = text; }, 10);
     }
 
-    function setNotice(kind, title, message) {
-      state.notice = kind ? { kind, title, message } : null;
+    function setNotice(kind, title, message, sessionId) {
+      state.notice = kind ? { kind, title, message, sessionId } : null;
       renderNotice();
       if (title) announce(title + (message ? '：' + message : ''));
     }
 
     function renderNotice() {
       noticeSlot.replaceChildren();
+      if (state.notice?.sessionId && state.stack.at(-1)?.page.detail?.session?.id !== state.notice.sessionId) {
+        state.notice = null;
+        clearTimeout(announcementTimer);
+        liveStatus.textContent = '';
+      }
       if (!state.notice) return;
       const box = element('div', 'banner ' + state.notice.kind);
       box.setAttribute('role', state.notice.kind === 'error' ? 'alert' : 'status');
@@ -180,8 +185,8 @@ export const COLLAB_CORE_SCRIPT = `
       return TOPICS.find(item => item.id === id)?.label || id;
     }
 
-    function modeLabel(mode) {
-      if (mode === 'auto') return '下轮自动（当前手工）';
+    function modeLabel(mode, canPull) {
+      if (mode === 'auto') return canPull ? '下轮自动（需主动拉取）' : '下轮自动（当前手工）';
       if (mode === 'paused') return '暂停接收';
       return '每次确认';
     }
@@ -310,6 +315,7 @@ export const COLLAB_CORE_SCRIPT = `
 
     function requestContextChange(action) {
       requestNavigation(() => {
+        state.openingSession = undefined;
         state.stack = [];
         state.pendingSwitch = null;
         action();
