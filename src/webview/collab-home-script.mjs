@@ -1,4 +1,8 @@
+import { COLLAB_LABELS_SCRIPT } from './collab-labels.mjs';
+
 export const COLLAB_HOME_SCRIPT = `
+    ${COLLAB_LABELS_SCRIPT}
+
     function renderSessionsHome() {
       if (!state.activeGroup) {
         const card = element('section', 'section');
@@ -293,8 +297,8 @@ export const COLLAB_HOME_SCRIPT = `
     }
 
     function revisionSearchParams() {
-      const { activeGroupId: groupId, revisionsFilter: status, revisionsTopic: topic } = state;
-      return { groupId, query: state.revisionsQuery.trim(), status, ...(topic !== 'all' && { topic }) };
+      const { activeGroupId: groupId, revisionsFilter: status, revisionsTopic: topic, revisionLabelFilter: labels } = state;
+      return { groupId, query: state.revisionsQuery.trim(), status, ...(topic !== 'all' && { topic }), ...(labels && { labels }) };
     }
 
     function revisionQueryError(query) {
@@ -383,7 +387,10 @@ export const COLLAB_HOME_SCRIPT = `
       publishBtn.id = 'btn-memory-publish';
       publishBtn.type = 'button';
       publishBtn.addEventListener('click', () => pushPage({ kind: 'publish', groupId: state.activeGroupId }, publishBtn));
-      bar.append(statusSel, topicSel, publishBtn);
+      const transferBtn = revisionButton('btn-memory-transfer', '导入导出', button => pushPage({
+        kind: 'memoryTransfer', groupId: state.activeGroupId, version: state.stateRevision
+      }, button));
+      bar.append(statusSel, topicSel, publishBtn, transferBtn);
       collabMain.append(bar);
 
       const searchRow = element('div', 'search-row');
@@ -404,7 +411,7 @@ export const COLLAB_HOME_SCRIPT = `
       hint.id = 'memory-search-hint';
       const field = element('div', 'field');
       field.append(searchRow, hint);
-      collabMain.append(field);
+      collabMain.append(field, memoryLabelFilters(updateResults));
 
       const sec = section('共享记忆', '');
       const countNote = element('span', 'section-note');
@@ -446,7 +453,7 @@ export const COLLAB_HOME_SCRIPT = `
         state.revisionSearch = undefined;
         list.replaceChildren();
         countNote.textContent = '';
-        if (!params.query && !composing) {
+        if (!params.query && !params.labels && !composing) {
           return renderRows(state.revisions.filter(rev => (params.status === 'all' || rev.status === params.status) &&
             (!params.topic || rev.topic === params.topic)));
         }

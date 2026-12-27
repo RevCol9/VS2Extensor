@@ -40,6 +40,7 @@ export const COLLAB_CORE_SCRIPT = `
       revisionsFilter: 'active',
       revisionsTopic: 'all',
       revisionsQuery: '',
+      revisionLabelFilter: undefined,
       revisionSearch: undefined,
       switching: false,
       notice: null,
@@ -277,6 +278,10 @@ export const COLLAB_CORE_SCRIPT = `
     function popPage() {
       if (hasDraft()) return requestNavigation(popPage);
       const current = state.stack.at(-1)?.page;
+      if (current && revisionPageExpired(current, state.stateRevision)) {
+        discardRevisionHistory(true);
+        return renderWorkspace();
+      }
       if (current?.kind === 'restorePreview' && current.saving) {
         setNotice('warn', '正在保存恢复记录', '请等待保存完成后再返回会话详情。');
         return;
@@ -316,11 +321,17 @@ export const COLLAB_CORE_SCRIPT = `
     }
 
     function hasDraft() {
-      return state.draftDirty || Boolean(state.stack.at(-1)?.page.blockerDraft);
+      const page = state.stack.at(-1)?.page;
+      return state.draftDirty || Boolean(page?.blockerDraft || (page?.kind === 'revisionLabels' && page.saving));
     }
 
     function requestNavigation(action) {
       if (!hasDraft()) return action();
+      const page = state.stack.at(-1)?.page;
+      if (page?.kind === 'revisionLabels' && page.saving) {
+        setNotice('warn', '正在保存分类与标签', '请等待保存完成后再离开。');
+        return;
+      }
       state.pendingSwitch = action;
       renderContextBar();
       document.getElementById('btn-keep-draft')?.focus();
@@ -337,21 +348,45 @@ export const COLLAB_CORE_SCRIPT = `
 
     function clearRevisionSearch() {
       state.revisionsQuery = '';
+      state.revisionLabelFilter = undefined;
       state.revisionSearch = undefined;
     }
 
-    function clearRevisions() {
+    function clearRevisions(keepFilters = false) {
       revisionSerial++;
-      clearRevisionSearch();
+      if (keepFilters) state.revisionSearch = undefined;
+      else clearRevisionSearch();
       state.revisions = [];
       state.revisionsCursor = undefined;
     }
 
-    function discardRevisionHistory() {
-      // Remove cached bodies and previews below the timeline, keeping any newer form and draft intact.
-      const last = state.stack.findLastIndex(({ page }) => page.kind === 'revisionTimeline' || page.kind === 'revisionDetail');
-      state.stack.splice(0, last + 1);
-      clearRevisions();
+    function versionedRevisionPage(page) {
+      return ['revisionTimeline', 'revisionInsights', 'memoryTransfer', 'revisionLabels'].includes(page.kind);
+    }
+
+    function revisionPageExpired(page, version) {
+      return versionedRevisionPage(page) && !(page.kind === 'revisionLabels' && page.stale) &&
+        (page.version !== version || page.groupId !== state.activeGroupId);
+    }
+
+    function discardRevisionHistory(keepFilters = false) {
+      // Purge dependent views and their anchors without closing a newer form.
+      const last = state.stack.findLastIndex(({ page }) => versionedRevisionPage(page) || page.kind === 'revisionDetail');
+      const current = state.stack.at(-1)?.page;
+      if (last >= 0 && last === state.stack.length - 1) {
+        state.pendingSwitch = null;
+        if (current.kind === 'revisionLabels' && state.draftDirty) {
+          current.stale = true;
+          current.saving = false;
+          state.stack.splice(0, last);
+        } else {
+          state.draftDirty = false;
+          state.stack = [];
+        }
+      } else {
+        state.stack.splice(0, last + 1);
+      }
+      clearRevisions(keepFilters);
       if (state.activeGroup) state.activeGroup.recentRevisions = [];
     }
 
@@ -527,18 +562,15 @@ export const COLLAB_CORE_SCRIPT = `
         context.projectLabel = context.roots.find(root => root.id === context.selectedRootId)?.label;
       }
       const searchExpired = state.revisionSearch && (!res.ok || state.revisionSearch.version !== res.stateRevision);
-      const expired = searchExpired || state.stack.some(({ page }) => page.kind === 'revisionTimeline' &&
-        (!res.ok || page.version !== res.stateRevision));
+      const expired = searchExpired || state.stack.some(({ page }) => revisionPageExpired(page, res.ok ? res.stateRevision : undefined));
       if (expired) {
         const current = state.stack.at(-1)?.page;
-        const query = state.revisionsQuery;
-        discardRevisionHistory();
         // A new snapshot may repeat the query, never its cursor or an open result.
-        if (searchExpired && res.ok) state.revisionsQuery = query;
+        discardRevisionHistory(res.ok);
         if (res.ok && current?.kind === 'revisionTimeline' && !searchExpired) {
           // Recheck the anchor. applySnapshotData will discard this page too if the project or group changed.
           state.stack.push({ page: { kind: current.kind, groupId: current.groupId, seq: current.seq, version: res.stateRevision } });
-        } else if (res.ok && current?.kind === 'revisionDetail') {
+        } else if (res.ok && current && (current.kind === 'revisionDetail' || versionedRevisionPage(current))) {
           setNotice('warn', '修订已更新', '请重新打开修订，核对最新内容。');
         }
       }
@@ -549,7 +581,7 @@ export const COLLAB_CORE_SCRIPT = `
         const page = state.stack.at(-1)?.page;
         if (page?.kind === 'pending') return invalidatePending(page);
         if (page?.kind === 'syncChecklist') page.receiver = undefined;
-        if (!hasDraft()) renderWorkspace();
+        if (!hasDraft() || page?.kind === 'revisionLabels') renderWorkspace();
         return;
       }
       const sameGroup = state.activeGroupId === res.data.activeGroup?.group.id;
@@ -563,6 +595,7 @@ export const COLLAB_CORE_SCRIPT = `
         setNotice('warn', '协作数据已更新', '已从第一页重新加载协作组、成员和独立会话。');
       }
       const page = state.stack.at(-1)?.page;
+      if (page?.kind === 'revisionLabels' && page.stale) return renderWorkspace();
       if (page?.kind === 'pending') {
         page.pending = undefined;
         return renderWorkspace();
@@ -868,7 +901,8 @@ export const COLLAB_CORE_SCRIPT = `
     }
 
     function renderWorkspace(focusHeading) {
-      if (state.revisionSearch && state.revisionSearch.version !== state.stateRevision) discardRevisionHistory();
+      if ((state.revisionSearch && state.revisionSearch.version !== state.stateRevision) ||
+          state.stack.some(({ page }) => revisionPageExpired(page, state.stateRevision))) discardRevisionHistory(true);
       if (!hasDraft()) state.pendingSwitch = null;
       renderContextBar();
       renderNotice();
@@ -906,6 +940,9 @@ export const COLLAB_CORE_SCRIPT = `
       if (page.kind === 'publish') return renderPublishPage(page, focusHeading);
       if (page.kind === 'syncChecklist') return renderSyncChecklistPage(page, focusHeading);
       if (page.kind === 'revisionTimeline') return renderRevisionTimelinePage(page, focusHeading);
+      if (page.kind === 'revisionInsights') return renderRevisionInsightsPage(page, focusHeading);
+      if (page.kind === 'memoryTransfer') return renderMemoryTransferPage(page, focusHeading);
+      if (page.kind === 'revisionLabels') return renderRevisionLabelsPage(page, focusHeading);
       if (page.kind === 'revisionDetail') return renderRevisionDetailPage(page, focusHeading);
       if (page.kind === 'restorePreview') return renderRestorePreviewPage(page, focusHeading);
       if (page.kind === 'handoffTool') return renderHandoffToolPage(page, focusHeading);

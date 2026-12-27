@@ -941,6 +941,9 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       if (origin?.kind === 'revisionTimeline' && (!valid || !revision.body || res.stateRevision !== origin.version)) {
         return leaveRevisionTimeline();
       }
+      if (origin?.kind === 'revisionInsights' && (!valid || !revision.body || res.stateRevision !== origin.version)) {
+        return leaveRevisionInsights(origin);
+      }
       if (!valid) {
         setNotice('error', '读取修订详情失败', res.error?.message || '');
         return;
@@ -1008,6 +1011,8 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           pushPage({ kind: 'revisionTimeline', groupId: rev.groupId, seq: rev.seq, version: page.version }, button);
         };
         actions.append(revisionButton('btn-revision-timeline', '协作时间线', open));
+        if (typeof revisionInsightActions === 'function') revisionInsightActions(actions, page);
+        actions.append(revisionButton('btn-revision-labels', '分类、标签与收藏', button => openRevisionLabels(page, button)));
       }
       if (rev.status !== 'active' && rev.activeHeadSeq) {
         const jumpBtn = element('button', 'primary-button', '查看现行版本 v' + rev.activeHeadSeq);
