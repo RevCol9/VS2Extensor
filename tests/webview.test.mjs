@@ -323,7 +323,7 @@ test('M04-R1 preview confirmation uses the reviewed member and version, even aft
 
 test('M04-R3 delivery navigation commits only successful pages and reloads when receipts change', async () => {
   const { state, nodes, requests, ui } = sessionUi();
-  Object.assign(state, { activeGroupId: 'G' });
+  Object.assign(state, { activeGroupId: 'G', stateRevision: 3 });
   const cursor = { name: 'Dev', id: 'A' };
   /** @param {string} id @param {number} stateRevision */
   const reply = (id, stateRevision) => ({
@@ -333,6 +333,7 @@ test('M04-R3 delivery navigation commits only successful pages and reloads when 
     } }
   });
   const opening = ui.openRevisionDetail('G', 1);
+  assert.equal(requests[0].options.expectedStateRevision, 3);
   requests[0].resolve(reply('A', 3));
   await opening;
   const page = state.stack[0].page;
@@ -341,6 +342,7 @@ test('M04-R3 delivery navigation commits only successful pages and reloads when 
   await failed;
   assert.equal(page.cursors.length, 0);
   const next = nodes.get('btn-next-deliveries')();
+  assert.equal(requests[2].options.expectedStateRevision, 3);
   assert.equal(requests[2].payload.after, cursor);
   requests[2].resolve(reply('B', 3));
   await next;
@@ -353,6 +355,7 @@ test('M04-R3 delivery navigation commits only successful pages and reloads when 
   requests[4].resolve(reply('B', 4));
   await setImmediate();
   assert.equal(requests[5].payload.after, undefined);
+  assert.equal(requests[5].options.expectedStateRevision, 4);
   requests[5].resolve(reply('A', 4));
   await drift;
   assert.equal(page.version, 4);
@@ -373,6 +376,7 @@ test('M04-R3 confirming from a revision reloads its delivery totals without over
   await receipt;
   assert.equal(requests[2].payload.pendingOnly, true);
   assert.equal(requests[3].type, 'collab.getRevision');
+  assert.equal(requests[3].options.expectedStateRevision, 8);
   assert.equal(requests[3].payload.seq, 1);
   const revision = { groupId: 'G', seq: 1, deliveryCounts: { received: 1, total: 1 } };
   requests[3].resolve({ ok: true, stateRevision: 8, data: { revision } });
@@ -482,6 +486,7 @@ test('F05 the checklist explains known versions and links oversized history to r
   assert.deepEqual([...state.stack[0].page.receiver.selectedSeqs], [3]);
   const opening = nodes.get('btn-review-prerequisites-103')();
   assert.equal(requests[1].type, 'collab.getRevision');
+  assert.equal(requests[1].options.expectedStateRevision, 7);
   assert.equal(requests[1].payload.seq, 103);
   requests[1].resolve({ ok: true, stateRevision: 7, data: { revision: {
     seq: 103, groupId: 'G', status: 'active', handoffOverflow: true
@@ -888,6 +893,7 @@ async function memoryUi() {
     const { message, resolve } = ui.takeRequest();
     assert.deepEqual(posted.get(message.requestId), message);
     assert.equal(message.type, 'collab.' + type);
+    if (type === 'getRevision') assert.equal(message.expectedStateRevision, version);
     if (type === 'searchRevisions') {
       assert.equal(message.expectedStateRevision, version);
       const { limit, ...query } = message.payload;
@@ -1092,7 +1098,7 @@ async function pendingUi(members = [pendingPeer, pendingMember]) {
     const { message, resolve } = ui.takeRequest();
     assert.equal(message.type, 'collab.' + type);
     assert.deepEqual(message.payload, payload);
-    if (type === 'getPendingPage' || type === 'confirmReceipt') assert.equal(message.expectedStateRevision, revision);
+    if (['getPendingPage', 'getRevision', 'confirmReceipt'].includes(type)) assert.equal(message.expectedStateRevision, revision);
     return resolve;
   }
   function page(/** @type {object} */ pending = pendingList, query = {}, revision = 7) {
@@ -1350,6 +1356,7 @@ test('M08-04 late pending replies cannot replace a reopened page or cross a proj
 
 async function timelineUi(body = '旧正文') {
   const ui = scopeUi();
+  ui.state.stateRevision = 7;
   const revision = { groupId: 'A', ...timelineItems[1], body };
   const opening = ui.openRevisionDetail('A', 4);
   ui.takeRequest().resolve({ ok: true, stateRevision: 7, data: { revision } });
@@ -1359,7 +1366,7 @@ async function timelineUi(body = '旧正文') {
     const { message, resolve } = ui.takeRequest();
     assert.equal(message.type, 'collab.' + type);
     assert.deepEqual(message.payload, { groupId: 'A', seq, ...cursor });
-    if (type !== 'getRevision') assert.equal(message.expectedStateRevision, version);
+    assert.equal(message.expectedStateRevision, version);
     return resolve;
   }
   function showTimeline() {
@@ -1831,6 +1838,7 @@ test('R05 a committed session survives two busy joins and is the only profile af
   };
   const unused = () => assert.fail('Unexpected preview, clipboard or channel access');
   const runtime = {
+    memoryScope: { sameProject: async () => true, isCurrent: () => true },
     active: { projectId, dataRoot, rootId: 'root', rootLabel: 'A', rootFsPath: dataRoot,
       connection: /** @type {import('../src/collaboration/storage/worker-client').ProjectConnection} */ (connection) },
     roots: [], previews: new PreviewStore(Date.now, unused, unused),

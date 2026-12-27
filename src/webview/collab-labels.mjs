@@ -35,8 +35,8 @@ export const COLLAB_LABELS_SCRIPT = String.raw`
         input.disabled = disabled;
         input.autocomplete = 'off';
         const check = key === 'favorite';
-        if (check) input.checked = draft[key];
-        else input.value = draft[key];
+        if (check) input.checked = !!draft[key];
+        else input.value = draft[key] ?? '';
         input.addEventListener(check ? 'change' : 'input', () => {
           if (!input.isConnected || input.disabled) return;
           draft[key] = check ? input.checked : input.value;
@@ -127,9 +127,10 @@ export const COLLAB_LABELS_SCRIPT = String.raw`
 
     function leaveRevisionLabels(page, denied) {
       if (!state.stack.some(entry => entry.page === page)) return;
-      if (denied && state.stack.at(-1)?.page === page) state.draftDirty = false;
+      const visible = state.stack.at(-1)?.page === page;
+      if (denied && visible) state.draftDirty = false;
       discardRevisionHistory(true);
-      if (state.stack.length && state.stack.at(-1).page !== page) return;
+      if (!visible) return;
       setNotice('warn', '分类与标签不可用', '请刷新后重新打开可见修订。');
       renderWorkspace();
       if (!state.stack.length) void refreshCollaboration();
@@ -140,11 +141,13 @@ export const COLLAB_LABELS_SCRIPT = String.raw`
       page.loading = true;
       const res = await sendCollab('collab.getRevisionLabels', { groupId, seq }, { expectedStateRevision: version });
       if (!state.stack.some(entry => entry.page === page) || page.stale) return;
+      page.loading = false;
       const labels = res.data?.labels;
       if (!res.ok || groupId !== state.activeGroupId || state.stateRevision !== version || res.stateRevision !== version ||
           typeof labels?.category !== 'string' || !Array.isArray(labels.tags) || labels.tags.some(tag => typeof tag !== 'string') ||
           typeof labels.favorite !== 'boolean') return leaveRevisionLabels(page);
-      page.draft = revisionLabelDraft(labels);
+      page.initialDraft = revisionLabelDraft(labels);
+      page.draft = { ...page.initialDraft };
       if (state.stack.at(-1)?.page === page) renderWorkspace();
     }
 

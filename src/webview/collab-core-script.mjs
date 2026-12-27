@@ -21,6 +21,8 @@ export const COLLAB_CORE_SCRIPT = `
     const pendingRequests = new Map();
     let snapshotSerial = 0;
     let revisionSerial = 0;
+    let updateMemoryRows;
+    let visibleTransfer;
     let announcementTimer;
 
     const state = {
@@ -36,6 +38,7 @@ export const COLLAB_CORE_SCRIPT = `
       activeGroup: undefined,
       overviewRevision: undefined,
       revisions: [],
+      revisionsVersion: undefined,
       revisionsCursor: undefined,
       revisionsFilter: 'active',
       revisionsTopic: 'all',
@@ -258,7 +261,7 @@ export const COLLAB_CORE_SCRIPT = `
         for (const button of tabButtons) {
           button.setAttribute('aria-selected', button.dataset.tab === nextTab ? 'true' : 'false');
         }
-        if (nextTab === 'memory' && state.activeGroupId && state.revisions.length === 0) {
+        if (nextTab === 'memory' && state.activeGroupId && state.revisionsVersion !== state.stateRevision) {
           void loadRevisions(false);
         }
         renderWorkspace();
@@ -269,6 +272,7 @@ export const COLLAB_CORE_SCRIPT = `
       if (hasDraft()) return requestNavigation(() => pushPage(page, triggerEl));
       // Delivery evidence and expiring grants can change without a new project revision.
       const current = state.stack.at(-1)?.page;
+      if (current?.stale && !current.draft && versionedRevisionPage(current)) state.stack.pop();
       if (current?.kind === 'pending') current.pending = undefined;
       if (current?.kind === 'syncChecklist') current.receiver = undefined;
       state.stack.push({ page, scrollY: window.scrollY, triggerId: triggerEl?.id || '' });
@@ -297,6 +301,10 @@ export const COLLAB_CORE_SCRIPT = `
         parent.returnTo = popped.triggerId;
       }
       renderWorkspace();
+      if (!parent && state.tab === 'memory' && state.activeGroupId && state.revisionsVersion !== state.stateRevision) {
+        if (current?.stale) void refreshCollaboration();
+        else void loadRevisions(false);
+      }
       if (popped) {
         window.scrollTo(0, popped.scrollY || 0);
         if (popped.triggerId) {
@@ -352,32 +360,47 @@ export const COLLAB_CORE_SCRIPT = `
       state.revisionSearch = undefined;
     }
 
-    function clearRevisions(keepFilters = false) {
+    function clearRevisionList() {
       revisionSerial++;
-      if (keepFilters) state.revisionSearch = undefined;
-      else clearRevisionSearch();
       state.revisions = [];
+      state.revisionsVersion = undefined;
       state.revisionsCursor = undefined;
     }
 
+    function clearRevisions(keepFilters = false) {
+      clearRevisionList();
+      if (keepFilters) state.revisionSearch = undefined;
+      else clearRevisionSearch();
+      if (state.activeGroup) state.activeGroup.recentRevisions = [];
+    }
+
     function versionedRevisionPage(page) {
-      return ['revisionTimeline', 'revisionInsights', 'memoryTransfer', 'revisionLabels'].includes(page.kind);
+      return ['revisionDetail', 'revisionTimeline', 'revisionInsights', 'memoryTransfer', 'revisionLabels'].includes(page.kind) ||
+        (page.kind === 'publish' && page.baseSeq !== undefined);
     }
 
     function revisionPageExpired(page, version) {
-      return versionedRevisionPage(page) && !(page.kind === 'revisionLabels' && page.stale) &&
-        (page.version !== version || page.groupId !== state.activeGroupId);
+      if (!versionedRevisionPage(page) || page.stale) return false;
+      const groupId = page.kind === 'revisionDetail' ? page.revision.groupId : page.groupId;
+      return groupId !== state.activeGroupId || page.version !== version;
     }
 
     function discardRevisionHistory(keepFilters = false) {
       // Purge dependent views and their anchors without closing a newer form.
-      const last = state.stack.findLastIndex(({ page }) => versionedRevisionPage(page) || page.kind === 'revisionDetail');
+      const last = state.stack.findLastIndex(({ page }) => versionedRevisionPage(page));
       const current = state.stack.at(-1)?.page;
       if (last >= 0 && last === state.stack.length - 1) {
         state.pendingSwitch = null;
-        if (current.kind === 'revisionLabels' && state.draftDirty) {
-          current.stale = true;
-          current.saving = false;
+        if (state.draftDirty && current.initialDraft && current.draft) {
+          // Keep only user edits. The original fields and the covered detail may have been cleared.
+          const draft = {};
+          for (const [key, value] of Object.entries(current.draft)) {
+            if (value !== current.initialDraft[key]) draft[key] = value;
+          }
+          state.draftDirty = Object.keys(draft).length > 0;
+          state.stack = state.draftDirty ? [{ page: { kind: current.kind, seq: current.seq,
+            baseSeq: current.baseSeq, draft, stale: true } }] : [];
+        } else if (current.stale && state.draftDirty) {
           state.stack.splice(0, last);
         } else {
           state.draftDirty = false;
@@ -387,18 +410,37 @@ export const COLLAB_CORE_SCRIPT = `
         state.stack.splice(0, last + 1);
       }
       clearRevisions(keepFilters);
-      if (state.activeGroup) state.activeGroup.recentRevisions = [];
     }
 
-    function invalidateRevisionSearch() {
+    function invalidateRevisionSearch(title = '搜索结果已失效', refresh = true) {
       discardRevisionHistory();
-      if (state.stack.length) return;
-      setNotice('warn', '搜索结果已失效', '请重新搜索并核对最新修订。');
+      const page = state.stack.at(-1)?.page;
+      if (page) {
+        if (page.kind === 'sessionDetail' && page.inbox) {
+          page.inbox = { ...page.inbox, items: [], nextCursor: undefined };
+          replaceSessionInbox(page);
+          void refreshSessionInbox(page);
+        } else if (page.kind === 'syncChecklist') {
+          page.receiver = undefined;
+          renderWorkspace();
+        } else if (page.kind === 'publish' || page.kind === 'revisionLabels') renderWorkspace();
+        return;
+      }
+      setNotice('warn', title, '请刷新并核对最新修订。');
       renderWorkspace();
-      void refreshCollaboration();
+      if (refresh) void refreshCollaboration();
+    }
+
+    // Dispose the owner of the outgoing DOM even when navigation already replaced the stack.
+    function clearCollabMain() {
+      if (visibleTransfer && typeof dismissMemoryTransfer === 'function') void dismissMemoryTransfer(visibleTransfer);
+      visibleTransfer = undefined;
+      updateMemoryRows = undefined;
+      collabMain.replaceChildren();
     }
 
     function resetCollaboration(context) {
+      clearCollabMain();
       // Detach continuations owned by the previous scope, including open-detail actions.
       pendingRequests.clear();
       state.openingSession = undefined;
@@ -419,7 +461,6 @@ export const COLLAB_CORE_SCRIPT = `
       state.notice = null;
       clearTimeout(announcementTimer);
       liveStatus.textContent = '';
-      collabMain.replaceChildren();
       updateTabCounts();
     }
 
@@ -436,8 +477,8 @@ export const COLLAB_CORE_SCRIPT = `
         if (page?.kind === 'sessionDetail' && page.inbox && !page.restoreReload) void refreshSessionInbox(page);
         return;
       }
-      currentViewId = message.viewId;
       resetCollaboration(context);
+      currentViewId = message.viewId;
       if (context.status !== 'ready') return renderWorkspace();
       state.activeGroupId = state.activeGroupByRoot[context.selectedRootId];
       renderContextBar();
@@ -561,8 +602,11 @@ export const COLLAB_CORE_SCRIPT = `
         context.roots = state.context.roots;
         context.projectLabel = context.roots.find(root => root.id === context.selectedRootId)?.label;
       }
+      const sameGroup = state.activeGroupId === res.data?.activeGroup?.group.id;
+      if (res.ok && sameGroup && context.status === 'ready' && res.stateRevision < state.stateRevision) return;
       const searchExpired = state.revisionSearch && (!res.ok || state.revisionSearch.version !== res.stateRevision);
-      const expired = searchExpired || state.stack.some(({ page }) => revisionPageExpired(page, res.ok ? res.stateRevision : undefined));
+      const expired = searchExpired || revisionAccessLost(res) ||
+        state.stack.some(({ page }) => revisionPageExpired(page, res.ok ? res.stateRevision : undefined));
       if (expired) {
         const current = state.stack.at(-1)?.page;
         // A new snapshot may repeat the query, never its cursor or an open result.
@@ -581,21 +625,22 @@ export const COLLAB_CORE_SCRIPT = `
         const page = state.stack.at(-1)?.page;
         if (page?.kind === 'pending') return invalidatePending(page);
         if (page?.kind === 'syncChecklist') page.receiver = undefined;
-        if (!hasDraft() || page?.kind === 'revisionLabels') renderWorkspace();
+        if (!hasDraft() || page?.kind === 'revisionLabels' || page?.kind === 'publish') renderWorkspace();
         return;
       }
-      const sameGroup = state.activeGroupId === res.data.activeGroup?.group.id;
-      if (sameGroup && context.status === 'ready' && res.stateRevision < state.stateRevision) {
-        if (expired && !hasDraft()) renderWorkspace();
-        return;
-      }
+      const changedVersion = res.stateRevision !== state.stateRevision;
       applySnapshotData(res.data, options, res.stateRevision);
       state.stateRevision = res.stateRevision;
+      if (state.revisionsVersion !== undefined && state.revisionsVersion !== state.stateRevision) {
+        clearRevisionList();
+        updateMemoryRows?.();
+      }
       if (baseline !== undefined && baseline !== res.stateRevision && context.status === 'ready') {
         setNotice('warn', '协作数据已更新', '已从第一页重新加载协作组、成员和独立会话。');
       }
       const page = state.stack.at(-1)?.page;
-      if (page?.kind === 'revisionLabels' && page.stale) return renderWorkspace();
+      if (page?.kind === 'memoryTransfer' || (page?.kind === 'revisionLabels' && page.stale) ||
+          (page?.kind === 'publish' && (page.stale || changedVersion))) return renderWorkspace();
       if (page?.kind === 'pending') {
         page.pending = undefined;
         return renderWorkspace();
@@ -633,6 +678,10 @@ export const COLLAB_CORE_SCRIPT = `
       }
       if (state.tab === 'memory' && state.activeGroupId && !options?.skipRevisions) {
         if (expired || state.revisionSearch?.failed) renderWorkspace();
+        else {
+          renderContextBar();
+          renderCollabStats();
+        }
         await loadRevisions(false);
         return;
       }
@@ -659,20 +708,23 @@ export const COLLAB_CORE_SCRIPT = `
         ...(append && state.revisionsCursor ? { beforeSeq: state.revisionsCursor } : {})
       });
       if (serial !== revisionSerial || groupId !== state.activeGroupId) return;
-      if (state.revisionSearch && res.ok && res.stateRevision > state.revisionSearch.version) {
-        return invalidateRevisionSearch();
+      if (res.ok && res.stateRevision < state.stateRevision) return;
+      if ((res.ok && (res.stateRevision !== state.stateRevision ||
+          res.data.revisions.some(rev => rev.groupId !== groupId))) || revisionAccessLost(res)) {
+        return invalidateRevisionSearch('共享记忆已失效', res.ok && res.stateRevision > state.stateRevision);
       }
-      // A normal list reply must not replace an active input, IME composition or search page.
-      const visible = state.tab === 'memory' && !state.stack.length && !state.revisionSearch;
       if (!res.ok) {
         setNotice('error', '读取共享记忆失败', res.error?.message || '');
-        if (visible) renderWorkspace();
-        return;
+      } else {
+        state.revisions = append && state.revisionsVersion === res.stateRevision
+          ? state.revisions.concat(res.data.revisions) : res.data.revisions;
+        state.revisionsVersion = res.stateRevision;
+        state.revisionsCursor = res.data.nextCursor;
       }
-      if (res.data.revisions.some(rev => rev.groupId !== groupId)) return;
-      state.revisions = append ? state.revisions.concat(res.data.revisions) : res.data.revisions;
-      state.revisionsCursor = res.data.nextCursor;
-      if (visible) renderWorkspace();
+      if (state.tab === 'memory' && !state.stack.length && !state.revisionSearch) {
+        if (updateMemoryRows) updateMemoryRows();
+        else renderWorkspace();
+      }
     }
 
     function updateTabCounts() {
@@ -901,6 +953,11 @@ export const COLLAB_CORE_SCRIPT = `
     }
 
     function renderWorkspace(focusHeading) {
+      clearCollabMain();
+      if (state.revisionsVersion !== undefined && state.revisionsVersion !== state.stateRevision) clearRevisionList();
+      if (state.activeGroup && state.overviewRevision !== undefined && state.overviewRevision !== state.stateRevision) {
+        state.activeGroup.recentRevisions = [];
+      }
       if ((state.revisionSearch && state.revisionSearch.version !== state.stateRevision) ||
           state.stack.some(({ page }) => revisionPageExpired(page, state.stateRevision))) discardRevisionHistory(true);
       if (!hasDraft()) state.pendingSwitch = null;
@@ -909,7 +966,6 @@ export const COLLAB_CORE_SCRIPT = `
       renderCollabStats();
 
       if (state.tab === 'stats' && state.stack.length === 0) {
-        collabMain.replaceChildren();
         collabMain.classList.add('hidden');
         statsMain.classList.remove('hidden');
         return;
@@ -917,7 +973,6 @@ export const COLLAB_CORE_SCRIPT = `
 
       statsMain.classList.add('hidden');
       collabMain.classList.remove('hidden');
-      collabMain.replaceChildren();
 
       if (state.stack.length > 0) {
         renderSubPage(state.stack[state.stack.length - 1].page, focusHeading);
@@ -941,7 +996,10 @@ export const COLLAB_CORE_SCRIPT = `
       if (page.kind === 'syncChecklist') return renderSyncChecklistPage(page, focusHeading);
       if (page.kind === 'revisionTimeline') return renderRevisionTimelinePage(page, focusHeading);
       if (page.kind === 'revisionInsights') return renderRevisionInsightsPage(page, focusHeading);
-      if (page.kind === 'memoryTransfer') return renderMemoryTransferPage(page, focusHeading);
+      if (page.kind === 'memoryTransfer') {
+        visibleTransfer = page;
+        return renderMemoryTransferPage(page, focusHeading);
+      }
       if (page.kind === 'revisionLabels') return renderRevisionLabelsPage(page, focusHeading);
       if (page.kind === 'revisionDetail') return renderRevisionDetailPage(page, focusHeading);
       if (page.kind === 'restorePreview') return renderRestorePreviewPage(page, focusHeading);

@@ -318,7 +318,8 @@ export const COLLAB_HOME_SCRIPT = `
             !Number.isSafeInteger(cursor.seq) || cursor.seq < 1)) ||
           data.items.some(item => item?.groupId !== params.groupId || !Number.isSafeInteger(item.seq) || item.seq < 1 ||
             (params.topic && item.topic !== params.topic) || (params.status === 'active' && item.status !== 'active'))) {
-        return { error: res.error?.code === 'CONFLICT' || res.ok
+        const expired = res.ok || revisionAccessLost(res);
+        return { expired, error: expired
           ? '搜索结果已失效，请刷新后重试。' : '搜索失败，请重试或缩小搜索范围。' };
       }
       return data;
@@ -424,6 +425,10 @@ export const COLLAB_HOME_SCRIPT = `
       let composing = false;
       let timer;
       function renderRows(items, search, nextCursor) {
+        if (!search && state.revisionsVersion === undefined && !items.length) {
+          list.append(revisionButton('btn-reload-memory', '重新读取共享记忆', () => refreshCollaboration()));
+          return;
+        }
         countNote.textContent = (search ? '本页 ' : '') + items.length + ' 条可见';
         if (!items.length) {
           list.append(element('div', 'card-body field-hint', search ? '没有匹配的修订，请调整搜索词或筛选条件。'
@@ -485,7 +490,15 @@ export const COLLAB_HOME_SCRIPT = `
           const page = await searchRevisionPage(params, search);
           if (!current()) return;
           if (state.stateRevision !== search.version) return invalidateRevisionSearch();
-          if (page.error) return showError(page.error, true);
+          if (page.error) {
+            if (page.expired) {
+              // Escape and tab changes must not uncover summaries from the rejected version.
+              clearRevisionList();
+              if (state.activeGroup) state.activeGroup.recentRevisions = [];
+              search.cursors = [];
+            }
+            return showError(page.error, true);
+          }
           renderRows(page.items, search, page.nextCursor);
           if (focus && (!document.activeElement || document.activeElement === document.body)) {
             const target = typeof focus === 'string' && document.getElementById(focus);
@@ -529,6 +542,10 @@ export const COLLAB_HOME_SCRIPT = `
           return event.key === 'Enter' ? updateResults() : clearSearch();
         }
       });
+      // A late normal page owns only the rows, never the focused input or the open filter form.
+      updateMemoryRows = () => {
+        if (!state.revisionSearch) updateResults();
+      };
       const previous = state.revisionSearch;
       updateResults(false, previous?.cursors, previous?.returnTo);
     }

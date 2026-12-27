@@ -11,21 +11,29 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       return sequenceLabel(rev.requiresSeqs || []);
     }
 
+    const unavailableLinksHint = '部分基版或前置已清除，无法查看。';
+
+    function publishDraft(rev) {
+      return {
+        sourceMemberId: '', topic: rev?.topic || 'api', subject: rev?.subject || 'note.' + Date.now().toString(36),
+        prerequisites: rev ? prerequisiteLabel(rev) : '', title: rev?.title || '',
+        body: rev?.body || '', risk: rev?.risk || 'normal'
+      };
+    }
+
     function renderPublishPage(page, focusHeading) {
       const replacing = page.baseSeq !== undefined;
       collabMain.append(pageHeader(replacing ? '替代修订 v' + page.baseSeq : '发布共享更新', focusHeading));
 
-      if (!page.draft) {
-        page.draft = {
-          sourceMemberId: '',
-          topic: page.topic || 'api',
-          subject: page.subject || 'note.' + Date.now().toString(36),
-          prerequisites: prerequisiteLabel(page),
-          title: page.title || '',
-          body: page.body || '',
-          risk: page.risk || 'normal'
-        };
+      if (page.stale) {
+        collabMain.append(element('div', 'banner warn', '原修订已变化或不可用，仅保留手工修改供复制。请返回重新核对。'));
+        const names = { title: '标题', body: '正文', prerequisites: '前置修订', topic: '主题', risk: '变更风险', sourceMemberId: '来源成员' };
+        for (const [key, value] of Object.entries(page.draft)) {
+          collabMain.append(element('div', 'field-label', names[key]), element('pre', 'pre-box', value || '（已清空）'));
+        }
+        return;
       }
+      page.draft ??= page.initialDraft ? { ...page.initialDraft } : publishDraft();
 
       // Optional quick-pick for replacing an existing active revision (placed outside <form> so form field indices stay stable)
       const activeChoices = [];
@@ -54,21 +62,21 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           quickSel.append(opt);
         }
         quickSel.addEventListener('change', () => {
+          if (!quickSel.isConnected || state.stack.at(-1)?.page !== page) return;
           const chosenSeq = Number(quickSel.value);
+          const target = activeChoices.find(item => item.seq === chosenSeq);
+          if (chosenSeq && !target) return;
+          if (page.draft.title === page.initialDraft?.title) page.draft.title = '';
+          page.baseSeq = target?.seq;
+          page.version = target && state.stateRevision;
+          page.unavailableLinks = target?.unavailableLinks;
+          page.initialDraft = target && publishDraft(target);
           if (!chosenSeq) {
-            page.baseSeq = undefined;
             page.draft.prerequisites = '';
             page.draft.subject = 'note.' + Date.now().toString(36);
           } else {
-            const target = activeChoices.find(item => item.seq === chosenSeq);
-            if (target) {
-              page.baseSeq = target.seq;
-              page.draft.prerequisites = prerequisiteLabel(target);
-              page.draft.subject = target.subject;
-              page.draft.topic = target.topic;
-              if (!page.draft.title) page.draft.title = target.title;
-              page.draft.risk = target.risk;
-            }
+            page.draft = { ...page.initialDraft, sourceMemberId: page.draft.sourceMemberId,
+              title: page.draft.title || target.title, body: page.draft.body };
           }
           state.draftDirty = true;
           renderWorkspace();
@@ -257,10 +265,26 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const submit = element('button', 'primary-button full', replacing ? '确认发布替代版本' : '发布到协作组');
       submit.id = 'btn-submit-publish';
       submit.type = 'submit';
+      const review = replacing && page.unavailableLinks === true && element('input');
+      if (review) {
+        review.type = 'checkbox';
+        review.id = 'publish-review-prerequisites';
+        const label = element('label', 'check-item');
+        label.append(review, element('span', undefined, '我已重新核对前置修订'));
+        form.append(element('div', 'banner warn', unavailableLinksHint + '请重新核对前置。提交只保留当前填写的前置，留空将清除全部前置。'), label);
+        submit.disabled = true;
+        review.addEventListener('change', () => { submit.disabled = !review.checked; });
+        dependencyInput.addEventListener('input', () => { review.checked = false; submit.disabled = true; });
+        dependencyField.addEventListener('change', event => {
+          if (event.target !== dependencyInput) { review.checked = false; submit.disabled = true; }
+        });
+      }
       let publishReqId = nextRequestId('pub');
 
       form.addEventListener('submit', async event => {
         event.preventDefault();
+        if (submit.disabled || !form.isConnected || state.stack.at(-1)?.page !== page ||
+            (review && !review.checked) || (replacing && page.version !== state.stateRevision)) return;
         if (sourceSel.value !== page.draft.sourceMemberId) {
           setNotice('warn', '请确认内容来源', '请继续加载成员，或重新选择发布者。');
           return;
@@ -277,6 +301,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           return;
         }
         submit.disabled = true;
+        if (review) review.disabled = true;
         const res = await sendCollab('collab.publish', {
           groupId: page.groupId,
           ...(sourceSel.value ? { sourceMemberId: sourceSel.value } : {}),
@@ -287,9 +312,12 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           title: titleInput.value,
           body: bodyInput.value,
           risk: riskSel.value
-        }, { requestId: publishReqId, expectedStateRevision: state.stateRevision });
-        submit.disabled = false;
+        }, { requestId: publishReqId, expectedStateRevision: replacing ? page.version : state.stateRevision });
+        if (state.stack.at(-1)?.page !== page) return;
+        if (review) review.disabled = false;
+        submit.disabled = review && !review.checked;
         if (!res.ok) {
+          if (replacing && revisionAccessLost(res)) return invalidateRevisionSearch('原修订已失效');
           if (res.error?.outcome !== 'unknown') publishReqId = nextRequestId('pub');
           if (res.error?.code === 'REVISION_CONFLICT' || res.error?.code === 'CONFLICT') {
             page.conflictMessage = res.error.message;
@@ -431,8 +459,15 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         setNotice('ok', '已记录手工接收回执', '已确认 ' + seqs.map(s => 'v' + s).join(', ') + '（不代表已完成适配或测试通过）。');
         const member = checklistMembers(page).find(m => m.membershipId === receiver.membershipId);
         page.targetSeq = undefined;
-        void loadMemberInboxForChecklist(page, member);
         const parent = state.stack.at(-2)?.page;
+        if (parent?.kind === 'revisionDetail' && parent.version !== state.stateRevision) {
+          // Keep the navigation target, never display the old body under the receipt's new version.
+          const { groupId, seq } = parent.revision;
+          parent.revision = { groupId, seq };
+          parent.version = state.stateRevision;
+          parent.confirmAction = null;
+        }
+        void loadMemberInboxForChecklist(page, member);
         if (parent?.kind === 'sessionDetail' && parent.detail.membership?.membershipId === member.membershipId) {
           void refreshReceiptParent(parent, member);
         } else if (parent?.kind === 'revisionDetail') {
@@ -914,6 +949,11 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       collabMain.append(list);
     }
 
+    function revisionAccessLost(res) {
+      return !res.ok && ['CONFLICT', 'REVISION_CONFLICT', 'NOT_FOUND', 'NOT_AUTHORIZED', 'INVALID_VIEW',
+        'UNTRUSTED', 'PROJECT_MISMATCH'].includes(res.error?.code);
+    }
+
     async function openRevisionDetail(groupId, seq, triggerEl) {
       const origin = state.stack.at(-1)?.page;
       if (triggerEl?.disabled) return;
@@ -923,19 +963,23 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       if (search) search.opening = opening;
       if (origin?.kind === 'pending') origin.opening = opening;
       if (triggerEl) triggerEl.disabled = true;
-      const res = await sendCollab('collab.getRevision', { groupId, seq });
+      const version = search?.version ?? origin?.version ?? origin?.receiver?.revision ?? origin?.inboxRevision ??
+        (state.tab === 'memory' ? state.revisionsVersion : state.overviewRevision) ?? state.stateRevision;
+      const res = await sendCollab('collab.getRevision', { groupId, seq }, { expectedStateRevision: version });
       if (triggerEl) triggerEl.disabled = false;
       if (groupId !== state.activeGroupId || state.stack.at(-1)?.page !== origin || (triggerEl && !triggerEl.isConnected)) return;
       if (state.revisionSearch !== search || (search && search.opening !== opening)) return;
       const revision = res.data?.revision;
-      const valid = res.ok && revision?.groupId === groupId && revision.seq === seq && res.stateRevision >= state.stateRevision;
+      const valid = res.ok && revision?.groupId === groupId && revision.seq === seq &&
+        res.stateRevision === version && version >= state.stateRevision;
       if (search && (!valid || !revision.body || res.stateRevision !== search.version || state.stateRevision !== search.version)) {
         return invalidateRevisionSearch();
       }
       if (origin?.kind === 'pending') {
         if (origin.opening !== opening) return;
         if (!valid || revision.status !== 'active' || res.stateRevision !== origin.version) {
-          return invalidatePending(origin, res.ok && res.stateRevision !== origin.version);
+          if (revisionAccessLost(res)) clearRevisions();
+          return invalidatePending(origin, res.error?.code === 'CONFLICT' || (res.ok && res.stateRevision !== origin.version));
         }
       }
       if (origin?.kind === 'revisionTimeline' && (!valid || !revision.body || res.stateRevision !== origin.version)) {
@@ -945,6 +989,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         return leaveRevisionInsights(origin);
       }
       if (!valid) {
+        if (res.ok || revisionAccessLost(res)) return invalidateRevisionSearch('修订已变化或无法查看');
         setNotice('error', '读取修订详情失败', res.error?.message || '');
         return;
       }
@@ -953,25 +998,32 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         cursors: [], confirmAction: null }, triggerEl);
     }
 
-    async function loadDeliveryPage(page, cursors) {
+    async function loadDeliveryPage(page, cursors, version = page.version) {
       const { groupId, seq } = page.revision;
       const after = cursors.at(-1);
       const request = {};
       page.loadingRequest = request;
-      const res = await sendCollab('collab.getRevision', { groupId, seq, ...(after && { after }) });
+      const res = await sendCollab('collab.getRevision', { groupId, seq, ...(after && { after }) },
+        { expectedStateRevision: version });
       if (page.loadingRequest !== request || !state.stack.some(entry => entry.page === page)) return;
       const next = res.data?.revision;
-      if (state.revisionSearch && (!res.ok || next?.groupId !== groupId || next.seq !== seq || !next.body ||
-          res.stateRevision !== page.version || state.stateRevision !== page.version)) return invalidateRevisionSearch();
-      if (!res.ok || next?.groupId !== groupId || next.seq !== seq) {
+      if (!res.ok) {
+        if (revisionAccessLost(res) || !page.revision.status || state.revisionSearch) {
+          return invalidateRevisionSearch('修订已变化或无法查看');
+        }
         setNotice('error', '读取接收明细失败', res.error?.message || '请重新打开修订。');
         return;
+      }
+      if (next?.groupId !== groupId || next.seq !== seq || res.stateRevision < state.stateRevision ||
+          (page.revision.body && !next.body) || (res.stateRevision !== version &&
+            (!after || state.revisionSearch || res.stateRevision < version))) {
+        return invalidateRevisionSearch('修订已变化或无法查看');
       }
       if (res.stateRevision !== page.version) {
         page.confirmAction = null;
         if (after) {
           setNotice('warn', '接收明细已更新', '已返回首页，请重新核对。');
-          return loadDeliveryPage(page, []);
+          return loadDeliveryPage(page, [], res.stateRevision);
         }
       }
       page.cursors = cursors;
@@ -983,6 +1035,10 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
 
     function renderRevisionDetailPage(page, focusHeading) {
       const rev = page.revision;
+      if (!rev.status && page.loadingRequest) {
+        collabMain.append(pageHeader('正在更新修订详情…', focusHeading));
+        return;
+      }
       collabMain.append(pageHeader('v' + rev.seq + ' · ' + rev.title, focusHeading));
 
       const card = element('section', 'card');
@@ -997,6 +1053,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         tags,
         element('div', 'field-hint', '业务键：' + rev.subject + (rev.baseSeq ? ' · 替代 v' + rev.baseSeq : '') + ' · 发布于 ' + formatTime(rev.publishedAtMs)),
         ...(rev.requiresSeqs?.length ? [element('div', 'field-hint', '前置修订 ' + prerequisiteLabel(rev))] : []),
+        ...(rev.unavailableLinks === true ? [element('div', 'banner warn', unavailableLinksHint)] : []),
         element('pre', 'pre-box', rev.body || '（正文已清除）')
       );
 
@@ -1025,18 +1082,13 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         if (rev.handoffOverflow) body.append(element('div', 'banner warn', overflowHint));
         const replaceBtn = element('button', 'primary-button', '替代为新版本');
         replaceBtn.type = 'button';
-        replaceBtn.addEventListener('click', () => pushPage({
-          kind: 'publish',
-          groupId: rev.groupId,
-          baseSeq: rev.seq,
-          requiresSeqs: rev.requiresSeqs,
-          lockedBaseSeq: true,
-          subject: rev.subject,
-          topic: rev.topic,
-          title: rev.title,
-          body: rev.body,
-          risk: rev.risk
-        }, replaceBtn));
+        replaceBtn.addEventListener('click', () => {
+          if (!replaceBtn.isConnected || page.saving || page.revision !== rev || state.stack.at(-1)?.page !== page) return;
+          page.loadingRequest = undefined;
+          page.confirmAction = null;
+          pushPage({ kind: 'publish', groupId: rev.groupId, baseSeq: rev.seq, version: page.version,
+            lockedBaseSeq: true, unavailableLinks: rev.unavailableLinks, initialDraft: publishDraft(rev) }, replaceBtn);
+        });
         actions.append(replaceBtn);
 
         const withdrawBtn = element('button', 'secondary-button', '撤回修订');
@@ -1075,8 +1127,8 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           }, { expectedStateRevision: page.version });
           page.saving = okBtn.disabled = false;
           const current = state.stack.at(-1)?.page === page && page.revision === rev;
-          if (state.revisionSearch && ((res.ok && !current) ||
-              ['CONFLICT', 'NOT_FOUND', 'NOT_AUTHORIZED'].includes(res.error?.code))) return invalidateRevisionSearch();
+          if ((state.revisionSearch && res.ok && !current) || (revisionAccessLost(res) &&
+              state.stack.some(entry => entry.page === page))) return invalidateRevisionSearch('修订已变化或无法查看');
           if (!current) return;
           if (!res.ok) {
             setNotice('error', '操作失败', res.error?.message || '');
