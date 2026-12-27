@@ -8,6 +8,7 @@ import type { Worker } from 'node:worker_threads';
 import { canonical } from '../../src/collaboration/adapters/codex-file';
 import { discoverCodexSessions, pairCodexFile } from '../../src/collaboration/adapters/local-pipe';
 import { pairingDialog } from '../../src/collaboration/host/pairing-dialog';
+import { formatHandoffPayload } from '../../src/collaboration/host/sanitize';
 import { resolveProjectIdentity } from '../../src/collaboration/domain/identity';
 import type { NativeSource } from '../../src/collaboration/storage/store-bindings';
 import { CollaborationWorkerClient } from '../../src/collaboration/storage/worker-client';
@@ -64,8 +65,30 @@ async function seedSidebarProject(worker: string, root: string, source: NativeSo
       ...revision, baseSeq: 1, title: '检测框新格式', body: '使用左上角和右下角坐标', publishedAtMs: 30
     }));
     success(await db.mutate('withdrawRevision', { groupId, seq: 2 }));
+    // The mapping was received, but its pinned class numbering has since changed.
+    const labels = { ...revision, subject: 'model.labels' };
+    success(await db.mutate('publishRevision', {
+      ...labels, title: '类别编号', body: '类别从零开始', publishedAtMs: 40
+    }));
+    const target = { groupId, membershipId: 'backend' };
+    success(await db.mutate('publishRevision', {
+      ...revision, subject: 'backend.mapping', title: '标签映射', body: '按原编号直接取标签',
+      requiresSeqs: [3], publishedAtMs: 50
+    }));
+    success(await db.mutate('confirmReceipts', { ...target, seqs: [3, 4], receivedAtMs: 60 }));
+    success(await db.mutate('publishRevision', {
+      ...labels, baseSeq: 3, title: '类别编号变更', body: '类别从一开始', publishedAtMs: 70
+    }));
+    success(await db.mutate('publishRevision', {
+      ...revision, subject: 'model.threshold', title: '筛选阈值', body: '保留高置信度目标', publishedAtMs: 80
+    }));
     const binding = success(await db.query('getBinding', { sessionId: 'backend' })).data;
     assert.ok(binding);
+    const batch = success(await db.query('getDeliverableRevisions', { ...target, seqs: [6] }));
+    success(await db.mutate('approveContext', {
+      ...target, bindingId: binding.id, seqs: [6], criticalSeqs: [], deadlineMs: Date.now() + 30_000,
+      expectedStateRevision: batch.stateRevision, digest: formatHandoffPayload(batch.data, batch.stateRevision).digest
+    }));
     const connected = success(await db.mutate('pull', {
       action: 'connect', bindingId: binding.id, owner: 'synthetic-previous-window'
     }));

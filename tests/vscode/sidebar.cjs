@@ -60,6 +60,55 @@ exports.exercise = async (puppeteer, root, child) => {
       return frame.$eval('#tab-stats', el => el.getAttribute('aria-selected') === 'true');
     });
   }
+  async function checkPendingItems() {
+    const show = selector => frame.waitForSelector(selector, { visible: true, timeout: 12000 });
+    const row = seq => '#pending-revision-backend-' + seq;
+    const pending = () => frame.$eval('#collab-main', el => el.innerText);
+    await frame.click('#btn-open-pending');
+    await show(row(4));
+    await show(row(5));
+    await show(row(6));
+    assert.doesNotMatch(await pending(), /类别从一开始|原编号直接取标签|synthetic-foreign-thread/);
+    assert.ok(await frame.$eval('#collab-main', el => el.scrollWidth <= el.clientWidth + 1));
+    await frame.click('#pending-kind-blocked');
+    await wait('only blocked versions', async () => !!await frame.$(row(4)) && !await frame.$(row(5)) && !await frame.$(row(6)));
+    await frame.click(row(4));
+    await show('#btn-revision-timeline');
+    assert.match(await pending(), /按原编号直接取标签/);
+    await frame.click('#btn-page-back');
+    await show('#pending-kind-all');
+    await frame.click('#pending-kind-all');
+    await show('#pending-session-backend-6');
+    await frame.click('#pending-session-backend-6');
+    await show('#revoke-approval-6');
+    assert.match(await frame.$eval('#btn-session-pending', el => el.innerText), /3/);
+    await frame.click('#revoke-approval-6');
+    await wait('revoked reading grant', async () => !await frame.$('#revoke-approval-6'));
+    await frame.click('#btn-page-back');
+    await show(row(6));
+    await wait('grant revocation changes pending classification', () =>
+      frame.$eval('#pending-kind-approval', el => el.innerText.includes('2')));
+    assert.match(await frame.$eval('#pending-kind-verify', el => el.innerText), /0/);
+    await frame.click('#pending-handoff-backend-5');
+    await show('#btn-quick-confirm');
+    const selection = '#collab-main .check-row';
+    assert.deepEqual(await frame.$$eval(selection, rows => rows.map(el => el.innerText.split(' · ')[0])), ['v5']);
+    assert.equal(await frame.$eval('#btn-quick-confirm', el => el.disabled), true);
+    await frame.click(selection + ' input');
+    await frame.click('#btn-quick-confirm');
+    await wait('receipt applied', async () => (await pending()).includes('1 项未接收'));
+    await frame.click('#btn-page-back');
+    await show('#pending-session-backend-6');
+    assert.equal(await frame.$(row(5)), null);
+    await frame.click('#pending-session-backend-6');
+    await wait('target count after receipt', () => frame.evaluate(() =>
+      document.querySelector('#btn-session-pending')?.innerText.includes('2')));
+    await frame.click('#btn-session-pending');
+    await show(row(4));
+    await show(row(6));
+    assert.equal(await frame.$(row(5)), null);
+    console.log('Pending items, revocation, manual receipt and dependency check passed');
+  }
   async function totals(scope, requests, tokens) {
     await wait(scope + ' ' + requests + '/' + tokens, async () => {
       const view = await frame.evaluate(() => ({
@@ -113,6 +162,7 @@ exports.exercise = async (puppeteer, root, child) => {
       assert.doesNotMatch(text, /已连接|synthetic-previous-window|synthetic-foreign-thread|019bf87c-c342/);
       await frame.click('[aria-label="返回上一页"]');
     }
+    await checkPendingItems();
     await frame.click('#tab-memory');
     const filter = 'select[aria-label="按状态筛选"]';
     await frame.waitForSelector(filter, { visible: true });
@@ -273,7 +323,7 @@ exports.exercise = async (puppeteer, root, child) => {
     await delay(300);
     assert.equal(scans(), idle + 1);
     assert.deepEqual(errors, []);
-    return { pullStates: ['bound', 'unknown'], timeline: ['replaced', 'withdrawn', 'manual'], checkedViews,
+    return { pullStates: ['bound', 'unknown'], pendingCounts: [3, 2], timeline: ['replaced', 'withdrawn', 'manual'], checkedViews,
       coldMs, firstMs, feedbackMs, warmP50P95Max, firstScans, reopenScans, burstMs, burstScans, errors };
   } catch (error) {
     console.error('Page errors', errors, 'scans', scans());
