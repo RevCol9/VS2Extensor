@@ -83,7 +83,7 @@ function insightsUi(body = after.body) {
     ui.pendingRequests.delete(id);
     const message = JSON.parse(pending.signature);
     assert.equal(message.type, 'collab.getRevision' + type);
-    assert.equal(message.expectedStateRevision, type ? 7 : undefined);
+    assert.equal(message.expectedStateRevision, 7);
     assert.deepEqual(message.payload, { groupId: 'A', seq: 8, ...payload });
     return async (/** @type {object | null} */ data, stateRevision = 7) => {
       pending.resolve(data ? { ok: true, stateRevision, data } :
