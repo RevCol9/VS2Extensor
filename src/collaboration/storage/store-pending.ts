@@ -1,5 +1,5 @@
 import { integer, invalidInput, storeFailure, text, type StoreContext } from './store-helpers';
-import { approvalExpiry, prerequisiteTopics, sentOutcome } from './store-revisions';
+import { activeRequirements, approvalExpiry, prerequisiteBlock, sentOutcome } from './store-revisions';
 import type { MemberSummary, StorageResult } from './types';
 import { isPendingQuery, type PendingCursor, type PendingKind, type PendingQuery } from './validation';
 
@@ -20,26 +20,8 @@ export interface PendingPage {
   nextCursor?: PendingCursor;
 }
 
-// Resolve each active chain once per query, before joining the group's recipients.
-// A member must subscribe to every topic, including self-authored prerequisites.
-const requirements = `WITH requirements AS MATERIALIZED (
-  SELECT r.seq, ${prerequisiteTopics} AS topics
-  FROM revisions r
-  WHERE r.group_id = $groupId AND r.status = 'active'
-    AND EXISTS (SELECT 1 FROM revision_dependencies d WHERE d.group_id = r.group_id AND d.seq = r.seq)
-)`;
-
 const disposition = `coalesce(
-  CASE
-    WHEN req.topics IN ('overflow', 'unavailable') THEN req.topics
-    WHEN req.topics IS NOT NULL AND EXISTS (
-      SELECT 1 FROM json_each(req.topics) topic
-      WHERE NOT EXISTS (
-        SELECT 1 FROM subscriptions sub
-        WHERE sub.group_id = m.group_id AND sub.member_id = m.id AND sub.topic = topic.value
-      )
-    ) THEN 'unavailable'
-  END,
+  ${prerequisiteBlock},
   CASE WHEN rc.received_ms IS NULL THEN coalesce(
     ${sentOutcome},
     CASE WHEN ${approvalExpiry} > $now THEN 'authorized'
@@ -76,7 +58,7 @@ export function readPendingCounts(
     : 'SELECT 1 FROM groups WHERE id = $groupId';
   // Evaluate the classification just once per pair. Keep only the state in the aggregate.
   const row = ctx.database.prepare(`
-    ${requirements}, pending AS MATERIALIZED (SELECT ${disposition} AS state ${candidates(membershipId)})
+    ${activeRequirements}, pending AS MATERIALIZED (SELECT ${disposition} AS state ${candidates(membershipId)})
     SELECT COUNT(*) FILTER (WHERE ${matches.approval}) AS approval,
       COUNT(*) FILTER (WHERE ${matches.verify}) AS verify,
       COUNT(*) FILTER (WHERE ${matches.blocked}) AS blocked
@@ -97,7 +79,7 @@ export function getPendingPage(ctx: StoreContext, query: PendingQuery): StorageR
       return { counts, items: [] };
     }
     const rows = ctx.database.prepare(`
-      ${requirements}
+      ${activeRequirements}
       SELECT r.seq, r.title, m.id AS member_id, m.session_id, s.name, s.agent,
         rc.received_ms, ${disposition} AS state
       ${candidates(membershipId)}

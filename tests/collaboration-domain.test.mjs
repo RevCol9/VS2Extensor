@@ -15,6 +15,7 @@ import {
   validateRevisionIntent
 } from '../src/collaboration/domain/index';
 import { createSampleA } from './fixtures/collaboration-sample.mjs';
+import { limits } from '../src/collaboration/storage/validation';
 
 /** @typedef {import('../src/collaboration/domain/types').AccessFacts} AccessFacts */
 /** @typedef {import('../src/collaboration/domain/access').DeliveryFacts} DeliveryFacts */
@@ -457,6 +458,57 @@ test('single and batch inboxes isolate titles and receipts when topic and sequen
   assert.deepEqual(single.projection, batch.projections.find(item => item.membershipId === membership.id));
 });
 
+test('single and group projections check transitive prerequisites without changing receipts or pause state', () => {
+  const sample = createSampleA();
+  const membership = findMembership(sample.memberships, 'member-c');
+  const session = findSession(sample.sessions, membership.sessionId);
+  const [root, api, implementation, model] = sample.revisions;
+  api.requiresSeqs = [root.seq];
+  implementation.requiresSeqs = [api.seq];
+  model.requiresSeqs = [implementation.seq, api.seq];
+  sample.revisions.push({ ...root, groupId: 'group-data' });
+  sample.revisions.reverse();
+  const input = { ...sample, session, membership };
+  const active = projectInbox(input);
+  assert.ok(active.ok);
+  assert.deepEqual(active.projection.counts, { total: 4, received: 2, paused: 0, approval: 1, ready: 1 });
+  root.status = 'replaced';
+  const single = projectInbox(input);
+  const batch = projectGroupInbox(sample);
+  assert.ok(single.ok && batch.ok);
+  assert.deepEqual(single.projection, batch.projections.find(p => p.membershipId === membership.id));
+  assert.deepEqual(sumCounts(batch.projections.map(p => p.counts)),
+    { total: 5, received: 2, paused: 0, approval: 0, ready: 0, blocked: 3 });
+  assert.deepEqual(single.projection.counts, { total: 3, received: 1, paused: 0, approval: 0, ready: 0, blocked: 2 });
+  assert.deepEqual(single.projection.items.map(i => [i.seq, i.state]),
+    [[28, 'blocked'], [27, 'blocked'], [26, 'received']]);
+  const paused = projectInbox({ ...input, session: { ...session, mode: 'paused' } });
+  assert.ok(paused.ok);
+  assert.deepEqual(paused.projection.counts, { total: 3, received: 1, paused: 2, approval: 0, ready: 0 });
+  root.status = 'active';
+  root.authorMembershipId = membership.id;
+  const restricted = projectInbox({ ...input, subscriptions: sample.subscriptions.filter(s => s.topic !== 'model') });
+  assert.ok(restricted.ok);
+  assert.deepEqual(restricted.projection.items.map(i => [i.seq, i.state]), [[27, 'blocked'], [26, 'received']]);
+  const restored = projectInbox(input);
+  assert.ok(restored.ok);
+  assert.deepEqual(restored.projection.counts, { total: 3, received: 1, paused: 0, approval: 1, ready: 1 });
+});
+
+test('the handoff limit counts distinct ancestors and the dependent itself', () => {
+  const sample = createSampleA();
+  const membership = findMembership(sample.memberships, 'member-c');
+  const session = findSession(sample.sessions, membership.sessionId);
+  const revisions = Array.from({ length: limits.receipts + 1 }, (_, i) => ({
+    ...sample.revisions[0], seq: i + 1, requiresSeqs: i > 1 ? [1, i] : i ? [1] : []
+  }));
+  const result = projectInbox({ ...sample, membership, session, revisions, receipts: [] });
+  assert.ok(result.ok);
+  assert.deepEqual(result.projection.items.slice(0, 2).map(i => i.state), ['blocked', 'ready']);
+  assert.deepEqual(result.projection.counts,
+    { total: revisions.length, received: 0, paused: 0, approval: 0, ready: limits.receipts, blocked: 1 });
+});
+
 test('preserves gaps when C receives v28 before v27 and ignores duplicate receipts', () => {
   const sample = createSampleA();
   sample.receipts.push({
@@ -700,7 +752,8 @@ function sumCounts(counts) {
     received: total.received + item.received,
     paused: total.paused + item.paused,
     approval: total.approval + item.approval,
-    ready: total.ready + item.ready
+    ready: total.ready + item.ready,
+    ...(total.blocked || item.blocked ? { blocked: (total.blocked ?? 0) + (item.blocked ?? 0) } : {})
   }), { total: 0, received: 0, paused: 0, approval: 0, ready: 0 });
 }
 

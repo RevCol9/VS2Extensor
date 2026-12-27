@@ -27,6 +27,7 @@ export interface Subscription {
 export interface Revision {
   groupId: string;
   seq: number;
+  requiresSeqs?: readonly number[];
   subject: string;
   baseSeq?: number;
   authorMembershipId?: string;

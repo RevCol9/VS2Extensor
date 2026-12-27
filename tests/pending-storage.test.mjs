@@ -119,6 +119,101 @@ test('M08-04 separates grants, leases and send outcomes, rechecking expiry witho
   assert.deepEqual(success(store.getSessionPage('s0')).data.inbox?.pendingCounts, next.counts);
 });
 
+for (const change of ['withdraw', 'erase', 'replace']) {
+  test(`an invalid prerequisite cannot be claimed in any projection after ${change}`, t => {
+    const { db, store } = setup(t, 1, 2);
+    db.exec(`
+      UPDATE revisions SET critical = 0;
+      INSERT INTO revision_dependencies VALUES ('main',2,1);
+      INSERT INTO revisions(group_id,seq,subject,topic,title,body,critical,status,published_ms)
+        VALUES ('other',1,'item.1','api','Other','Other',0,'active',1);
+    `);
+    const target = { groupId: 'main', membershipId: 'm0' };
+    const base = { requestId: change, groupId: 'main', seq: 1 };
+    const initial = { total: 2, received: 0, approval: 0, ready: 2, paused: 0 };
+    assert.deepEqual(success(store.projectInbox('main', 'm0')).data.counts, initial);
+    success(store.getDeliverableRevisions('main', 'm0', [1, 2]));
+    const { stateRevision } = success(change === 'withdraw' ? store.withdrawRevision(base)
+      : change === 'erase' ? store.deleteRevisionContent(base)
+        : store.publishRevision({ groupId: 'main', requestId: change, subject: 'item.1', baseSeq: 1,
+          title: 'Replacement', topic: 'api', body: 'Replacement', risk: 'normal', status: 'active', publishedAtMs: 3 }));
+    const ready = change === 'replace' ? 1 : 0;
+    const counts = { ...initial, total: ready + 1, ready, blocked: 1 };
+    const overview = success(store.getOverviewPage({ groupId: 'main' }, stateRevision));
+    const inbox = success(store.projectInbox('main', 'm0', 3, 1));
+    const session = success(store.getSessionPage('s0', 3, 1));
+    const pending = success(store.getPendingPage({ ...target, expectedStateRevision: stateRevision }));
+    const detail = success(store.getRevision('main', 2));
+    for (const page of [overview, inbox, session, pending, detail]) assert.equal(page.stateRevision, stateRevision);
+    assert.deepEqual(overview.data.activeGroup?.counts, counts);
+    assert.deepEqual(overview.data.activeGroup?.members[0].counts, counts);
+    assert.deepEqual(inbox.data.counts, counts);
+    assert.deepEqual(inbox.data.items.map(i => [i.seq, i.state, i.prerequisiteCheck]), [[2, 'blocked', 'unavailable']]);
+    assert.deepEqual(pending.data.counts, { ...empty, blocked: 1 });
+    assert.deepEqual(session.data.inbox, { ...inbox.data, pendingCounts: pending.data.counts });
+    assert.deepEqual(detail.data.deliveryCounts, { total: 1, received: 0, blocked: 1 });
+    assert.equal(detail.data.deliveries?.[0].state, 'blocked');
+    for (const selection of [[2], [1, 2]]) {
+      const denied = store.getDeliverableRevisions('main', 'm0', selection);
+      assert.ok(!denied.ok && denied.code === 'NOT_AUTHORIZED');
+    }
+  });
+}
+
+test('blocked counts are per subscriber and preserve paused, received and self-authored prerequisites', t => {
+  const { db, store } = setup(t, 4, 2);
+  db.exec(`
+    UPDATE revisions SET topic = 'model', author_member = 'm0' WHERE seq = 1;
+    INSERT INTO revision_dependencies VALUES ('main',2,1);
+    INSERT INTO subscriptions VALUES ('main','m0','model');
+    UPDATE sessions SET mode = 'confirm' WHERE id = 's1';
+    UPDATE sessions SET mode = 'paused' WHERE id = 's2';
+    INSERT INTO receipts VALUES ('main','m3',2,0,'agent');
+  `);
+  const target = { groupId: 'main', membershipId: 'm0' };
+  const normal = { total: 1, received: 0, approval: 0, ready: 0, paused: 0 };
+  const blocked = { ...normal, blocked: 1 };
+  const counts = { total: 4, received: 1, approval: 0, ready: 0, paused: 1, blocked: 2 };
+  assert.deepEqual(success(store.getDeliverableRevisions('main', 'm0', [2])).data.knownPrerequisiteSeqs, [1]);
+  const version = success(store.setSubscriptions({ ...target, requestId: 'hide', topics: ['api'] })).stateRevision;
+  const overview = success(store.projectGroupOverview('main')).data;
+  assert.deepEqual(overview.counts, counts);
+  assert.deepEqual(overview.members.map(m => m.counts),
+    [blocked, blocked, { ...normal, paused: 1 }, { ...normal, received: 1 }]);
+  const pending = success(store.getPendingPage({ ...query, expectedStateRevision: version })).data;
+  assert.deepEqual(pending.counts, { ...empty, blocked: 3 });
+  assert.deepEqual(pending.items.map(i => [i.membershipId, i.received]), [['m0', undefined], ['m1', undefined], ['m3', true]]);
+  const first = success(store.getRevision('main', 2, undefined, 1)).data;
+  const rest = success(store.getRevision('main', 2, first.nextDeliveryCursor)).data;
+  assert.deepEqual(first.deliveryCounts, { total: 4, received: 1, blocked: 2 });
+  assert.deepEqual(rest.deliveryCounts, first.deliveryCounts);
+  assert.ok(first.deliveries && rest.deliveries);
+  const deliveries = [...first.deliveries, ...rest.deliveries];
+  assert.deepEqual(deliveries.map(d => d.state), ['blocked', 'blocked', 'paused', 'received']);
+  assert.equal(deliveries[3].receivedAtMs, 0);
+  for (const [i, member] of overview.members.entries()) {
+    const inbox = success(store.getSessionPage(member.sessionId)).data.inbox;
+    assert.deepEqual(inbox?.counts, member.counts);
+    assert.equal(inbox?.items[0].state, deliveries[i].state);
+    assert.equal(inbox?.items[0].prerequisiteCheck, 'unavailable');
+  }
+  success(store.setSubscriptions({ ...target, requestId: 'restore', topics: ['api', 'model'] }));
+  const fresh = success(store.projectGroupOverview('main', undefined, 1)).data;
+  assert.deepEqual(fresh.counts, { ...counts, blocked: 1, ready: 1 });
+  assert.deepEqual(fresh.members[0].counts, { ...normal, ready: 1 });
+  assert.equal(success(store.getRevision('main', 2)).data.deliveries?.[0].state, 'ready');
+  const sync = success(store.getSessionPage('s0', undefined, 1, true)).data.inbox;
+  assert.deepEqual(sync?.counts, fresh.members[0].counts);
+  assert.equal(sync?.items[0].state, 'ready');
+  assert.deepEqual(sync?.items[0].prerequisiteCheck, { knownSeqs: [1], selectSeqs: [] });
+  success(store.getDeliverableRevisions('main', 'm0', [2]));
+  success(store.saveProfile({ id: 's2', requestId: 'resume', mode: 'auto' }));
+  const resumed = success(store.getSessionPage('s2')).data.inbox;
+  assert.deepEqual(resumed?.counts, blocked);
+  assert.equal(resumed?.items[0].state, 'blocked');
+  assert.deepEqual(resumed?.pendingCounts, { ...empty, blocked: 1 });
+});
+
 test('M08-04 checks the whole chain, keeps receipts and hides unavailable prerequisites and replacements', t => {
   const { db, store } = setup(t, 1, 8);
   db.exec(`
@@ -144,7 +239,9 @@ test('M08-04 checks the whole chain, keeps receipts and hides unavailable prereq
   })));
   const inbox = success(store.getSessionPage('s0')).data.inbox;
   assert.deepEqual(inbox?.pendingCounts, blocked.counts);
-  assert.equal(inbox?.counts.received, 1);
+  assert.deepEqual(inbox?.counts, { total: 4, received: 1, paused: 0, ready: 0, approval: 0, blocked: 3 });
+  assert.deepEqual(inbox?.items.map(i => i.state), ['blocked', 'blocked', 'blocked', 'received']);
+  assert.equal(inbox?.items[2].evidence, 'handedOff');
   assert.ok(inbox?.items.every(i => i.prerequisiteCheck === 'unavailable'));
   const restored = success(store.setSubscriptions({ ...target, requestId: 'show', topics: ['api','model'] }));
   assert.deepEqual(success(store.getPendingPage({ ...query, expectedStateRevision: restored.stateRevision })).data, initial);
@@ -169,8 +266,15 @@ test('M08-04 a shared dependency graph still checks every recipient against the 
   const group = success(store.getPendingPage({ ...query, kind: 'blocked', limit: 100 })).data;
   assert.deepEqual(group.items.filter(i => i.seq === 7).map(i => [i.membershipId, !!i.received]),
     [['m1', true], ['m2', false], ['m3', false]]);
+  const overview = success(store.projectGroupOverview('main')).data;
+  assert.equal(overview.counts.blocked, group.items.filter(i => !i.received).length);
+  assert.deepEqual(success(store.getRevision('main', 7)).data.deliveries?.map(d => d.state),
+    ['approval', 'received', 'blocked', 'blocked']);
   for (const membershipId of ['m0', 'm1', 'm2', 'm3']) {
     const inbox = success(store.projectInbox(query.groupId, membershipId)).data;
+    assert.deepEqual(inbox.counts, overview.members.find(m => m.membershipId === membershipId)?.counts);
+    assert.deepEqual(inbox.items.map(i => i.state), inbox.items.map(i =>
+      i.evidence === 'manual' ? 'received' : i.prerequisiteCheck === 'unavailable' ? 'blocked' : 'approval'));
     assert.deepEqual(group.items.filter(i => i.membershipId === membershipId).map(i => i.seq),
       inbox.items.filter(i => i.prerequisiteCheck === 'unavailable').map(i => i.seq));
   }
@@ -190,6 +294,16 @@ test('M08-04 counts shared ancestors once and bounds a legacy chain at the inbox
   const inbox = success(store.getSessionPage('s0', undefined, 2)).data.inbox;
   assert.deepEqual(inbox?.pendingCounts, page.counts);
   assert.deepEqual(inbox?.items.map(i => i.prerequisiteCheck), ['overflow', undefined]);
+  assert.deepEqual(inbox?.counts, { total: 101, received: 1, approval: 0, ready: 100, paused: 0 });
+  db.exec("DELETE FROM receipts WHERE member_id = 'm0'");
+  const pending = success(store.getSessionPage('s0', undefined, 2, true)).data.inbox;
+  assert.deepEqual(pending?.items.map(i => i.state), ['blocked', 'ready']);
+  assert.deepEqual(pending?.counts, { total: 101, received: 0, approval: 0, ready: 100, paused: 0, blocked: 1 });
+  assert.deepEqual(success(store.projectGroupOverview('main')).data.counts, pending?.counts);
+  const detail = success(store.getRevision('main', 101)).data;
+  assert.equal(detail.handoffOverflow, true);
+  assert.equal(detail.deliveries?.[0].state, 'blocked');
+  assert.deepEqual(detail.deliveryCounts, { total: 1, received: 0, blocked: 1 });
 });
 
 test('M08-04 rejects malformed queries before starting a read', t => {
@@ -238,4 +352,13 @@ test('M08-04 bounds reads and pages across 50k pairs, skipping empty categories 
   assert.deepEqual(sparse.items.map(i => [i.seq, i.membershipId]), ids.map(id => [10000, id]));
   assert.equal(sparse.nextCursor, undefined);
   assert.equal(calls.length, 7);
+
+  calls.length = 0;
+  const overview = success(store.projectGroupOverview('main')).data;
+  assert.deepEqual(overview.counts, { total: 50_000, received: 0, paused: 0, approval: 25_000, ready: 24_900, blocked: 100 });
+  assert.equal(overview.members.length, 30);
+  assert.ok(overview.members.every(m => m.counts.blocked === 1 && m.counts.ready === 249));
+  assert.ok(calls.length <= 8);
+  assert.doesNotMatch(calls.join(' '), /\b(body|rules|work_note)\b|SELECT\s+\*/i);
+  assert.match(plans().flat().join('\n'), /MATERIALIZE requirements/);
 });

@@ -8,7 +8,7 @@ import type {
   Subscription
 } from './types';
 
-export type InboxItemState = 'received' | 'paused' | 'approval' | 'ready';
+export type InboxItemState = 'received' | 'paused' | 'blocked' | 'approval' | 'ready';
 
 export interface InboxItem {
   seq: number;
@@ -20,6 +20,7 @@ export interface InboxCounts {
   total: number;
   received: number;
   paused: number;
+  blocked?: number;
   approval: number;
   ready: number;
 }
@@ -65,7 +66,7 @@ export function projectInbox(input: ProjectInboxInput): InboxProjectionResult {
       input.session,
       buildTopics(input.subscriptions),
       buildReceipts(input.receipts),
-      input.revisions
+      buildRevisions(input.revisions, input.membership.groupId)
     )
   };
 }
@@ -76,12 +77,7 @@ export function projectGroupInbox(
   const sessions = new Map(input.sessions.map(session => [session.id, session]));
   const topics = buildTopics(input.subscriptions);
   const receipts = buildReceipts(input.receipts);
-  const revisionsByGroup = new Map<string, Revision[]>();
-  for (const revision of input.revisions) {
-    const revisions = revisionsByGroup.get(revision.groupId) ?? [];
-    revisions.push(revision);
-    revisionsByGroup.set(revision.groupId, revisions);
-  }
+  const revisions = buildRevisions(input.revisions);
 
   const projections: InboxProjection[] = [];
   for (const membership of input.memberships) {
@@ -92,10 +88,52 @@ export function projectGroupInbox(
       session,
       topics,
       receipts,
-      revisionsByGroup.get(membership.groupId) ?? []
+      revisions
     ));
   }
   return { ok: true, projections };
+}
+
+interface IndexedRevision {
+  revision: Revision;
+  requiredTopics?: string[] | null;
+}
+
+// The domain stays independent of storage. The boundary test uses the receipt batch limit.
+const MAX_HANDOFF_ITEMS = 100;
+
+// Resolve shared ancestors once per dependent. Only topic membership varies by recipient.
+function buildRevisions(revisions: readonly Revision[], groupId?: string) {
+  const groups = new Map<string, Map<number, IndexedRevision>>();
+  for (const revision of revisions) {
+    if ((groupId !== undefined && revision.groupId !== groupId) || !isRevisionDeliverable(revision.status)) continue;
+    const group = groups.get(revision.groupId) ?? new Map<number, IndexedRevision>();
+    group.set(revision.seq, { revision });
+    groups.set(revision.groupId, group);
+  }
+  for (const group of groups.values()) {
+    for (const entry of group.values()) {
+      if (entry.revision.requiresSeqs?.length) entry.requiredTopics = prerequisiteTopics(entry.revision, group);
+    }
+  }
+  return groups;
+}
+
+function prerequisiteTopics(root: Revision, active: ReadonlyMap<number, IndexedRevision>): string[] | null {
+  const needed = new Set([root.seq]);
+  const topics = new Set<string>();
+  // The handoff limit includes the dependent itself. Edges must point backwards.
+  for (const seq of needed) {
+    const current = active.get(seq)?.revision;
+    if (!current) return null;
+    topics.add(current.topic);
+    for (const parent of current.requiresSeqs ?? []) {
+      if (parent >= seq) return null;
+      needed.add(parent);
+      if (needed.size > MAX_HANDOFF_ITEMS) return null;
+    }
+  }
+  return [...topics];
 }
 
 function projectForMember(
@@ -103,11 +141,10 @@ function projectForMember(
   session: Session,
   topics: ReadonlyMap<string, ReadonlySet<string>>,
   receipts: ReadonlyMap<string, ReadonlySet<number>>,
-  revisions: readonly Revision[]
+  revisions: ReadonlyMap<string, ReadonlyMap<number, IndexedRevision>>
 ): InboxProjection {
-  const empty = emptyCounts();
   if (membership.leftAtMs !== undefined) {
-    return { membershipId: membership.id, items: [], counts: empty };
+    return { membershipId: membership.id, items: [], counts: emptyCounts() };
   }
 
   const memberKey = membershipKey(membership.groupId, membership.id);
@@ -116,24 +153,15 @@ function projectForMember(
   const items: InboxItem[] = [];
   const counts = emptyCounts();
 
-  for (const revision of revisions) {
-    if (
-      revision.groupId !== membership.groupId ||
-      !isRevisionDeliverable(revision.status) ||
-      revision.authorMembershipId === membership.id ||
-      !subscribedTopics.has(revision.topic)
-    ) {
-      continue;
-    }
+  for (const { revision, requiredTopics } of revisions.get(membership.groupId)?.values() ?? []) {
+    if (revision.authorMembershipId === membership.id || !subscribedTopics.has(revision.topic)) continue;
 
-    const state: InboxItemState = receivedSeqs.has(revision.seq)
-      ? 'received'
-      : session.mode === 'paused'
-        ? 'paused'
-        : requiresApproval(session.mode, revision.risk)
-          ? 'approval'
-          : 'ready';
-    counts[state] += 1;
+    let state: InboxItemState;
+    if (receivedSeqs.has(revision.seq)) state = 'received';
+    else if (session.mode === 'paused') state = 'paused';
+    else if (requiredTopics === null || requiredTopics?.some(topic => !subscribedTopics.has(topic))) state = 'blocked';
+    else state = requiresApproval(session.mode, revision.risk) ? 'approval' : 'ready';
+    counts[state] = (counts[state] ?? 0) + 1;
     counts.total += 1;
     items.push({ seq: revision.seq, title: revision.title, state });
   }

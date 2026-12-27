@@ -96,6 +96,7 @@ export function revisionSummary(row: Record<string, unknown>): RevisionSummary {
 export function inboxState(row: Record<string, unknown>) {
   if (row.received_ms !== null) return 'received' as const;
   if (text(row.mode) === 'paused') return 'paused' as const;
+  if (row.prerequisite_check === 'unavailable' || row.prerequisite_check === 'overflow') return 'blocked' as const;
   if (integer(row.critical) === 1 || text(row.mode) === 'confirm') {
     return 'approval' as const;
   }

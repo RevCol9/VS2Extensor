@@ -103,7 +103,7 @@ const activePrerequisites = `
   LEFT JOIN revisions p ON p.group_id = n.group_id AND p.seq = n.seq AND p.status = 'active'`;
 
 // Group views need the set of required topics, never a list of hidden revision IDs.
-export const prerequisiteTopics = `(
+const prerequisiteTopics = `(
   ${revisionPrerequisites}
   SELECT CASE
     WHEN COUNT(*) >= ${limits.receipts} THEN 'overflow'
@@ -112,6 +112,30 @@ export const prerequisiteTopics = `(
   END
   ${activePrerequisites}
 )`;
+
+// Resolve each active chain once per query, before joining the group's recipients.
+// A member must subscribe to every topic, including self-authored prerequisites.
+export const activeRequirements = `WITH requirements AS MATERIALIZED (
+  SELECT r.seq, ${prerequisiteTopics} AS topics
+  FROM revisions r
+  WHERE r.group_id = $groupId AND r.status = 'active'
+    AND EXISTS (SELECT 1 FROM revision_dependencies d WHERE d.group_id = r.group_id AND d.seq = r.seq)
+)`;
+
+function blockReason(topics: 'req.topics' | '$topics') {
+  return `CASE
+    WHEN ${topics} IN ('overflow', 'unavailable') THEN ${topics}
+    WHEN ${topics} IS NOT NULL AND EXISTS (
+      SELECT 1 FROM json_each(${topics}) topic
+      WHERE NOT EXISTS (
+        SELECT 1 FROM subscriptions sub
+        WHERE sub.group_id = m.group_id AND sub.member_id = m.id AND sub.topic = topic.value
+      )
+    ) THEN 'unavailable'
+  END`;
+}
+
+export const prerequisiteBlock = blockReason('req.topics');
 
 // Only return extra sequence numbers when the entire chain is in scope.
 // A recipient's own revisions can bridge to other, still selectable prerequisites.
@@ -377,6 +401,46 @@ function deliveryEvidence(value: unknown) {
   return {};
 }
 
+const audience = `
+  FROM memberships m
+  JOIN sessions s ON s.id = m.session_id
+  JOIN revisions r ON r.group_id = m.group_id
+  JOIN subscriptions t ON t.group_id = m.group_id AND t.member_id = m.id AND t.topic = r.topic
+  LEFT JOIN receipts rc ON rc.group_id = m.group_id AND rc.member_id = m.id AND rc.seq = r.seq`;
+
+const visible = `
+  WHERE m.group_id = $groupId AND m.left_ms IS NULL
+    AND r.status = 'active' AND r.author_member IS NOT m.id`;
+
+function memberStats(ctx: StoreContext, groupId: string, membershipId?: string) {
+  // Disjoint filters check subscriptions at most once per unreceived, unpaused pair.
+  return ctx.database.prepare(`
+    ${activeRequirements}
+    SELECT m.id AS member_id, COUNT(*) AS total, COUNT(rc.received_ms) AS received,
+      COUNT(*) FILTER (WHERE rc.received_ms IS NULL AND s.mode = 'paused') AS paused,
+      COUNT(*) FILTER (WHERE rc.received_ms IS NULL AND s.mode <> 'paused'
+        AND (r.critical = 1 OR s.mode = 'confirm') AND ${prerequisiteBlock} IS NULL) AS approval,
+      COUNT(*) FILTER (WHERE rc.received_ms IS NULL AND s.mode = 'auto'
+        AND r.critical = 0 AND ${prerequisiteBlock} IS NULL) AS ready,
+      MAX(r.seq) FILTER (WHERE rc.received_ms IS NOT NULL) AS max_received,
+      MIN(r.seq) FILTER (WHERE rc.received_ms IS NULL) AS min_unreceived
+    ${audience}
+    LEFT JOIN requirements req ON req.seq = r.seq
+    ${visible} ${membershipId ? 'AND m.id = $membershipId' : ''}
+    GROUP BY m.id
+  `).all({ groupId, ...(membershipId && { membershipId }) });
+}
+
+function inboxCounts(row?: Record<string, unknown>): InboxCounts {
+  const total = integer(row?.total);
+  const received = integer(row?.received);
+  const paused = integer(row?.paused);
+  const approval = integer(row?.approval);
+  const ready = integer(row?.ready);
+  const blocked = total - received - paused - approval - ready;
+  return { total, received, paused, approval, ready, ...(blocked > 0 && { blocked }) };
+}
+
 // The caller has resolved an active membership in the current read transaction.
 export function readInbox(
   ctx: StoreContext,
@@ -386,38 +450,17 @@ export function readInbox(
   limit: number,
   pendingOnly = false
 ): InboxPage {
-  const visible = `
-    FROM memberships m
-    JOIN sessions s ON s.id = m.session_id
-    JOIN revisions r ON r.group_id = m.group_id
-    JOIN subscriptions t ON t.group_id = m.group_id
-      AND t.member_id = m.id AND t.topic = r.topic
-    LEFT JOIN receipts rc ON rc.group_id = m.group_id
-      AND rc.member_id = m.id AND rc.seq = r.seq
-    WHERE m.group_id = ? AND m.id = ? AND m.left_ms IS NULL
-      AND r.status = 'active'
-      AND (r.author_member IS NULL OR r.author_member <> m.id)
-  `;
-  const counts = ctx.database.prepare(`
-    SELECT
-      COUNT(*) AS total,
-      SUM(CASE WHEN rc.received_ms IS NOT NULL THEN 1 ELSE 0 END) AS received,
-      SUM(CASE WHEN rc.received_ms IS NULL AND s.mode = 'paused' THEN 1 ELSE 0 END) AS paused,
-      SUM(CASE WHEN rc.received_ms IS NULL AND s.mode <> 'paused'
-        AND (r.critical = 1 OR s.mode = 'confirm') THEN 1 ELSE 0 END) AS approval,
-      SUM(CASE WHEN rc.received_ms IS NULL AND s.mode = 'auto'
-        AND r.critical = 0 THEN 1 ELSE 0 END) AS ready
-    ${visible}
-  `).get(groupId, membershipId);
+  const counts = inboxCounts(memberStats(ctx, groupId, membershipId)[0]);
 
   const rows = ctx.database.prepare(`
     SELECT r.seq, r.title, r.topic, r.critical, s.mode, rc.received_ms, ${evidenceColumn}, ${prerequisiteColumn},
       ${prerequisiteCheckColumn}, ${approvalExpiry} AS expires_ms
-    ${visible} ${beforeSeq === undefined ? '' : 'AND r.seq < ?'}
+    ${audience}
+    ${visible} AND m.id = $membershipId ${beforeSeq === undefined ? '' : 'AND r.seq < $beforeSeq'}
     ${pendingOnly ? 'AND rc.received_ms IS NULL' : ''}
     ORDER BY r.seq DESC
-    LIMIT ?
-  `).all(groupId, membershipId, ...(beforeSeq === undefined ? [] : [beforeSeq]), limit + 1);
+    LIMIT $take
+  `).all({ groupId, membershipId, ...(beforeSeq !== undefined && { beforeSeq }), take: limit + 1 });
 
   const hasMore = rows.length > limit;
   if (hasMore) rows.pop();
@@ -434,13 +477,7 @@ export function readInbox(
   return {
     membershipId,
     items,
-    counts: {
-      total: integer(counts?.total),
-      received: integer(counts?.received),
-      paused: integer(counts?.paused),
-      approval: integer(counts?.approval),
-      ready: integer(counts?.ready)
-    },
+    counts,
     ...(hasMore ? { nextCursor: items.at(-1)?.seq } : {})
   };
 }
@@ -518,46 +555,16 @@ function readGroupOverview(
     if (hasMoreMembers) memberRows.pop();
 
     const pageIds = new Set(memberRows.map(row => text(row.id)));
-    const aggRows = ctx.database.prepare(`
-      SELECT
-        m.id AS member_id,
-        COUNT(*) AS total,
-        SUM(CASE WHEN rc.received_ms IS NOT NULL THEN 1 ELSE 0 END) AS received,
-        SUM(CASE WHEN rc.received_ms IS NULL AND s.mode = 'paused' THEN 1 ELSE 0 END) AS paused,
-        SUM(CASE WHEN rc.received_ms IS NULL AND s.mode <> 'paused'
-          AND (r.critical = 1 OR s.mode = 'confirm') THEN 1 ELSE 0 END) AS approval,
-        SUM(CASE WHEN rc.received_ms IS NULL AND s.mode = 'auto'
-          AND r.critical = 0 THEN 1 ELSE 0 END) AS ready,
-        MAX(CASE WHEN rc.received_ms IS NOT NULL THEN r.seq ELSE NULL END) AS max_received,
-        MIN(CASE WHEN rc.received_ms IS NULL THEN r.seq ELSE NULL END) AS min_unreceived
-      FROM memberships m
-      JOIN sessions s ON s.id = m.session_id
-      JOIN revisions r ON r.group_id = m.group_id
-      JOIN subscriptions t ON t.group_id = m.group_id
-        AND t.member_id = m.id AND t.topic = r.topic
-      LEFT JOIN receipts rc ON rc.group_id = m.group_id
-        AND rc.member_id = m.id AND rc.seq = r.seq
-      WHERE m.group_id = ? AND m.left_ms IS NULL
-        AND r.status = 'active'
-        AND (r.author_member IS NULL OR r.author_member <> m.id)
-      GROUP BY m.id
-    `).all(groupId);
-
-    const groupCounts: InboxCounts = { total: 0, received: 0, paused: 0, approval: 0, ready: 0 };
+    const groupCounts = inboxCounts();
     const byMember = new Map<string, { counts: InboxCounts; hasGap: boolean; highestReceivedSeq?: number }>();
-    for (const row of aggRows) {
-      const counts: InboxCounts = {
-        total: integer(row.total),
-        received: integer(row.received),
-        paused: integer(row.paused),
-        approval: integer(row.approval),
-        ready: integer(row.ready)
-      };
+    for (const row of memberStats(ctx, groupId)) {
+      const counts = inboxCounts(row);
       groupCounts.total += counts.total;
       groupCounts.received += counts.received;
       groupCounts.paused += counts.paused;
       groupCounts.approval += counts.approval;
       groupCounts.ready += counts.ready;
+      if (counts.blocked) groupCounts.blocked = (groupCounts.blocked ?? 0) + counts.blocked;
       if (!pageIds.has(text(row.member_id))) continue;
       const maxReceived = row.max_received === null ? undefined : integer(row.max_received);
       const minUnreceived = row.min_unreceived === null ? undefined : integer(row.min_unreceived);
@@ -596,7 +603,6 @@ function readGroupOverview(
       topicsByMember.set(mId, list);
     }
 
-    const emptyCounts: InboxCounts = { total: 0, received: 0, paused: 0, approval: 0, ready: 0 };
     const members = memberRows.map(row => {
       const membershipId = text(row.id);
       const stats = byMember.get(membershipId);
@@ -610,7 +616,7 @@ function readGroupOverview(
         mode: mode(row.mode),
         joinedAtMs: integer(row.joined_ms),
         topics: topicsByMember.get(membershipId) ?? [],
-        counts: stats?.counts ?? { ...emptyCounts },
+        counts: stats?.counts ?? inboxCounts(),
         hasGap: stats?.hasGap ?? false,
         ...(stats?.highestReceivedSeq === undefined ? {} : { highestReceivedSeq: stats.highestReceivedSeq })
       };
@@ -667,7 +673,7 @@ export function getRevision(
     const row = ctx.database.prepare(`
       SELECT group_id, seq, subject, base_seq, author_member, topic,
         title, body, critical, status, published_ms, ${prerequisiteColumn},
-        (${revisionPrerequisites} SELECT COUNT(*) FROM needed) AS prerequisite_count
+        ${prerequisiteTopics} AS prerequisite_topics
       FROM revisions r WHERE group_id = ? AND seq = ?
     `).get(groupId, seq);
     if (!row) throw storeFailure('NOT_FOUND', 'Revision not found.');
@@ -683,39 +689,35 @@ export function getRevision(
     }
     return {
       ...summary,
-      ...(integer(row.prerequisite_count) >= limits.receipts && { handoffOverflow: true }),
+      ...(row.prerequisite_topics === 'overflow' && { handoffOverflow: true }),
       ...(row.base_seq === null ? {} : { baseSeq: integer(row.base_seq) }),
       ...(row.author_member === null ? {} : { authorMembershipId: text(row.author_member) }),
       body: text(row.body),
       ...(activeHeadSeq === undefined ? {} : { activeHeadSeq }),
-      ...(summary.status === 'active' ? readDeliveries(ctx, groupId, seq, after, limit) : {})
+      ...(summary.status === 'active' && readDeliveries(ctx, groupId, seq, text(row.prerequisite_topics), after, limit))
     };
   });
 }
 
 function readDeliveries(
-  ctx: StoreContext, groupId: string, seq: number, after: NameCursor | undefined, limit: number
+  ctx: StoreContext, groupId: string, seq: number, topics: string, after: NameCursor | undefined, limit: number
 ) {
-  const eligible = `
-    FROM revisions r
-    JOIN memberships m ON m.group_id = r.group_id AND m.left_ms IS NULL
-    JOIN sessions s ON s.id = m.session_id
-    JOIN subscriptions t ON t.group_id = r.group_id
-      AND t.member_id = m.id AND t.topic = r.topic
-    LEFT JOIN receipts rc ON rc.group_id = r.group_id
-      AND rc.member_id = m.id AND rc.seq = r.seq
-    WHERE r.group_id = ? AND r.seq = ?
-      AND (r.author_member IS NULL OR r.author_member <> m.id)
-  `;
+  // The revision query already resolved the chain. Reuse it across all recipients and both reads.
+  const check = blockReason('$topics');
+  const eligible = `${audience} ${visible} AND r.seq = $seq`;
+  const params = { groupId, seq, topics: topics === '[]' ? null : topics };
   const counts = ctx.database.prepare(`
-    SELECT COUNT(*) AS total, COUNT(rc.received_ms) AS received ${eligible}
-  `).get(groupId, seq);
+    SELECT COUNT(*) AS total, COUNT(rc.received_ms) AS received,
+      COUNT(*) FILTER (WHERE rc.received_ms IS NULL AND s.mode <> 'paused' AND ${check} IS NOT NULL) AS blocked
+    ${eligible}
+  `).get(params);
+  const blocked = integer(counts?.blocked);
   const rows = ctx.database.prepare(`
     SELECT m.id AS membership_id, m.session_id, s.name, s.role, s.agent, s.mode,
-      rc.received_ms, r.critical, ${evidenceColumn}
-    ${eligible} ${after ? 'AND (s.name, m.id) > (?, ?)' : ''}
-    ORDER BY s.name, m.id LIMIT ?
-  `).all(groupId, seq, ...(after ? [after.name, after.id] : []), limit + 1);
+      rc.received_ms, r.critical, ${evidenceColumn}, ${check} AS prerequisite_check
+    ${eligible} ${after ? 'AND (s.name, m.id) > ($name, $id)' : ''}
+    ORDER BY s.name, m.id LIMIT $take
+  `).all({ ...params, ...(after && { name: after.name, id: after.id }), take: limit + 1 });
   const more = rows.length > limit;
   if (more) rows.pop();
   const deliveries = rows.map(entry => ({
@@ -732,7 +734,9 @@ function readDeliveries(
   const last = deliveries.at(-1);
   return {
     deliveries,
-    deliveryCounts: { total: integer(counts?.total), received: integer(counts?.received) },
+    deliveryCounts: {
+      total: integer(counts?.total), received: integer(counts?.received), ...(blocked > 0 && { blocked })
+    },
     ...(more && last ? { nextDeliveryCursor: { name: last.name, id: last.membershipId } } : {})
   };
 }

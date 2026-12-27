@@ -1,4 +1,7 @@
+import type { InboxCounts, InboxItemState } from '../domain/inbox';
 import type { NameCursor } from './validation';
+
+export type { InboxCounts };
 
 export type StorageErrorCode =
   | 'INVALID_DATA_ROOT'
@@ -79,7 +82,7 @@ export interface RevisionDeliveryStatus {
   role: string;
   agent: string;
   mode: SessionRecord['mode'];
-  state: 'received' | 'paused' | 'approval' | 'ready';
+  state: InboxItemState;
   receivedAtMs?: number;
 }
 
@@ -90,16 +93,8 @@ export interface RevisionDetail extends RevisionSummary {
   body: string;
   activeHeadSeq?: number;
   deliveries?: RevisionDeliveryStatus[];
-  deliveryCounts?: { total: number; received: number };
+  deliveryCounts?: Pick<InboxCounts, 'total' | 'received' | 'blocked'>;
   nextDeliveryCursor?: { name: string; id: string };
-}
-
-export interface InboxCounts {
-  total: number;
-  received: number;
-  paused: number;
-  approval: number;
-  ready: number;
 }
 
 export interface SessionSummary {
@@ -202,7 +197,7 @@ export interface InboxItemSummary {
   title: string;
   topic: string;
   risk: 'normal' | 'critical';
-  state: 'received' | 'paused' | 'approval' | 'ready';
+  state: InboxItemState;
 }
 
 export interface InboxPage {
