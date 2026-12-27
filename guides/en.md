@@ -45,22 +45,28 @@ The screenshots show a synthetic project. Only the test session has confirmed th
 In Shared memory (`共享记忆`), search the current group for `model.box xyxy` or a version such as `v2`. Press Enter to search immediately. All space-separated terms must match the same revision. Titles, keys, bodies and topic labels are searchable, including two-character Chinese terms, identifiers like `next_cursor`, and literals like `0.45`. Use up to eight terms and 128 UTF-16 code units. Select `全部历史` to include superseded and withdrawn revisions. Cleared text, private notes and profile rules stay out of results.
 
 - Set a category, tags and a favorite on a specific version. Filters combine with AND, including multiple tags. You can filter without keywords. These choices never affect subscriptions or approvals.
-- Open a hit and select `比较版本` to compare the title, body and direct prerequisites with the preceding version. A cleared base is marked unavailable.
-- Use `前置及下游` to walk dependencies in either direction. `影响分析` follows the current and immediately preceding versions to active downstream decisions. Each count covers current subscribers other than the author, with up to five names shown. Review dependencies and receipts manually.
+- Open a revision and select `比较版本` to compare its title, body and direct prerequisites with the revision it replaced (its direct base). Republishing under the same key after withdrawal creates a revision with no base. A cleared base is marked unavailable.
+- Use `前置及下游` to walk dependencies in either direction. `影响分析` traces active downstream decisions from the selected revision and its direct base, if any. Each count covers current subscribers other than the author, with up to five names shown. Review dependencies and receipts manually.
 
 The local worker builds an in-memory FTS5 index on demand. Short terms, large indexes and runtimes without FTS5 use literal matching. Narrow the topic or status filter if this requires scanning more than 50,000 revisions. Search does not authorize an agent to read results.
 
 ## Move decisions between projects
 
-Open `导入导出` under Shared memory. Export includes **all active decisions in the selected group**, regardless of list filters. Review each key, body, risk and prerequisite. Choose a new local `.json` file. Existing files are never overwritten. The file is plain text. Check it for sensitive information before sharing. Profiles, private notes, labels, bindings, approvals and receipts are excluded.
+Open `导入导出` under Shared memory. Export includes **all active decisions in the selected group**, regardless of list filters. Review each key, body, risk and prerequisite. Profiles, private notes, labels, bindings, approvals and receipts are excluded.
 
-In the destination group, preview the file and check conflicts. An existing key, even in history, blocks the whole import. Try an empty group or revise the keys and references. Confirm to assign new revision numbers in dependency order. Cancelling leaves the group unchanged. Changes since the preview require another review.
+After confirming the export, choose a new `.json` filename in a local directory that supports hard links. Existing files are never overwritten. The file is plain text. Check it for sensitive information before sharing.
+
+In the destination group, preview the file and check conflicts. An existing key, even in history, blocks the whole import. Try an empty group or revise the keys and references. Confirm to assign new revision numbers in dependency order. Cancelling leaves the group unchanged.
+
+Import and export previews expire after five minutes or when the project's collaboration data changes. Confirming an import uses the previewed content without rereading the file. To import later edits, select the file again and review a new preview.
 
 The `extensor-memory-v1` format accepts up to 100 entries and 512 KiB. Missing prerequisites, cycles and malformed documents block the entire operation.
 
 ## Restore after compaction
 
-Expand `上下文预算` in a handoff or restore preview to see estimated tokens and UTF-8 bytes by section. Shared prerequisites count once. Review omissions before continuing. If required material exceeds the budget, narrow the scope or adjust the limit before copying. Estimates may differ from billed usage.
+Expand `上下文预算` in a manual handoff, restore or cross-tool handoff preview to see estimated tokens and UTF-8 bytes by section. Shared prerequisites count once. Estimates may differ from billed usage.
+
+For manual handoffs, token and byte counts are informational and do not block copying. Manual restores and cross-tool handoffs explain omissions and block copying when required content exceeds the budget.
 
 Before a long session compacts, save its role, rules and working notes. Add outstanding questions as blockers. They remain open across compactions until you close them.
 
@@ -128,7 +134,9 @@ Pairing uses the tool's environment or default root independently of usage setti
 
 ## Storage and troubleshooting
 
-The collaboration database lives at `plugin_data/extensor/collaboration/v1/<projectId>/state.sqlite` below the selected data root. Verified upgrade backups live in the adjacent `backups/` directory. Usage caches stay under each source's `plugin_data/extensor/`.
+The collaboration database lives at `plugin_data/extensor/collaboration/v1/<projectId>/state.sqlite` below the selected data root. Usage caches stay under each source's `plugin_data/extensor/`.
+
+**After the upgrade to v11**, older versions of Extensor that support only database formats up to v10 cannot open the upgraded database directly. Keep the verified pre-upgrade backup in the adjacent `backups/` directory.
 
 - An explicit Antigravity directory or `ANTIGRAVITY_APP_DATA_DIR` must point to an existing local directory. Changing that setting does not move databases.
 - With no explicit root, an existing Extensor store in VS Code's extension storage takes precedence. Otherwise Extensor uses the default Antigravity directory if present, or creates its private store. Installing Antigravity later does not hide an existing private store.
