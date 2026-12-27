@@ -198,6 +198,42 @@ test('M08-06 revocation, pause and identical re-pair invalidate a pending send a
   }
 });
 
+test('R04 Claude reports retain valid siblings after partial revocation without accepting a mixed receipt', t => {
+  for (const outcome of /** @type {const} */ (['handedOff', 'failed', 'unknown'])) {
+    const { store, a, approval, request, claim, revision } = setup(t);
+    ok(store.approveContext(approval));
+    ok(store.pull({ ...connect, ...a }));
+    const planId = claim();
+    assert.ok(ok(store.pull({ action: 'send', ...request, planId })).data);
+    ok(store.revokeApproval({ ...target, seq: 1, requestId: 'revoke', expectedStateRevision: revision() }));
+    const report = { ...a, action: /** @type {const} */ ('settle'), planId, seqs: [1, 2], outcome };
+    assert.equal(ok(store.pull({ ...report, seqs: [2, 3] })).data, null);
+    assert.equal(ok(store.pull({ ...a, action: 'ack', planId, seqs: [1, 2] })).data, null);
+    assert.equal(ok(store.pull(report)).data, true);
+    assert.equal(ok(store.pull({ ...report, outcome: 'failed' })).data, true);
+    const inbox = ok(store.projectInbox('g', 'ma')).data;
+    assert.equal(inbox.counts.received, 0);
+    assert.deepEqual(inbox.items.map(item => item.evidence), [undefined, outcome, 'unknown']);
+  }
+});
+
+test('R01 approved pull never includes password-only URL credentials', t => {
+  const { store, a, approval, request, claim } = setup(t);
+  ok(store.publishRevision({ requestId: 'url', groupId: 'g', subject: 'cache', topic: 'api',
+    title: 'Cache', body: 'rediss://:example-only@cache.invalid:6379/0',
+    status: 'active', risk: 'normal', publishedAtMs: 4 }));
+  const batch = ok(store.getDeliverableRevisions('g', 'ma', [4]));
+  const preview = formatHandoffPayload(batch.data, batch.stateRevision);
+  assert.doesNotMatch(preview.text, /example-only/);
+  ok(store.approveContext({ ...approval, seqs: [4], criticalSeqs: [], digest: preview.digest,
+    expectedStateRevision: batch.stateRevision }));
+  ok(store.pull({ ...connect, ...a }));
+  const sent = ok(store.pull({ action: 'send', ...request, planId: claim() })).data;
+  assert.ok(sent && typeof sent === 'object' && 'text' in sent);
+  assert.match(sent.text, /rediss:\/\/:\[redacted:url-password\]@cache\.invalid/);
+  assert.doesNotMatch(sent.text, /example-only/);
+});
+
 test('M08-06 a revoked item or a new connection cannot settle a sent plan', t => {
   const { store, a, approval, request, claim, revision } = setup(t);
   ok(store.approveContext(approval));

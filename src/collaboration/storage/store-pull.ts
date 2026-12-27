@@ -47,15 +47,20 @@ function settle({ database: db }: StoreContext, groupId: string, memberId: strin
   const scope = `group_id = ? AND member_id = ? AND binding_id = ? AND owner = ? AND plan_id = ?
     AND lease_until_ms IS NULL AND seq IN (${seqs.map(() => '?').join(',')})`;
   const args = [groupId, memberId, bindingId, owner, planId, ...seqs];
-  // Explicit revocation removes the Claude grant. Expiry alone does not erase delivery evidence.
-  const grant = adapterId === 'claude-code' ? 'JOIN approvals USING (group_id, member_id, seq, binding_id)' : '';
-  const matched = db.prepare(`SELECT count(*) AS n FROM context_claims ${grant} WHERE ${scope}
+  // Validate every submitted sequence against this plan. A Claude revocation can
+  // race the channel report; it must not erase evidence for its siblings. Explicit
+  // acknowledgements remain all-or-nothing, and expiry does not revoke evidence.
+  const grant = adapterId === 'claude-code' ? `EXISTS (
+    SELECT 1 FROM approvals a WHERE a.group_id = context_claims.group_id AND a.member_id = context_claims.member_id
+      AND a.seq = context_claims.seq AND a.binding_id = context_claims.binding_id)` : '1';
+  const matched = db.prepare(`SELECT count(*) AS n, sum(${grant}) AS eligible FROM context_claims WHERE ${scope}
     ${input.action === 'ack' ? "AND outcome IS NOT 'failed'" : ''}`).get(...args);
-  if (matched?.n !== seqs.length) return null;
+  if (matched?.n !== seqs.length || !matched.eligible ||
+      (input.action === 'ack' && matched.eligible !== seqs.length)) return null;
 
   if (input.action === 'settle') {
     // First transport report wins. A receipt always takes precedence, even if it arrived first.
-    db.prepare(`UPDATE context_claims SET outcome = ? WHERE ${scope} AND outcome IS NULL
+    db.prepare(`UPDATE context_claims SET outcome = ? WHERE ${scope} AND outcome IS NULL AND ${grant}
       AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.group_id = context_claims.group_id
         AND r.member_id = context_claims.member_id AND r.seq = context_claims.seq)`).run(input.outcome, ...args);
     return true;

@@ -19,7 +19,8 @@ const PROVIDER_TOKEN_RE =
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{8,}\b/g;
 const BEARER_RE = /\b(Bearer|Basic)(\s+)([A-Za-z0-9._~+/=-]{16,})/gi;
 const AUTH_TOKEN_RE = /\b(authorization['"]?\s*[:=]\s*['"]?\s*token)(\s+)([A-Za-z0-9._~+/=-]{16,})/gi;
-const URL_CRED_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)([^/\s:@]{1,64}):([^/\s@]{1,128})(@)/gi;
+// Redis and other services accept password-only userinfo (scheme://:password@host).
+const URL_CRED_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)([^/\s:@]*):([^/\s@]+)(@)/gi;
 const KV_VALUE = '[A-Za-z0-9/+=._!#$%^*~@-](?:[A-Za-z0-9/+=._!#$%^*~@-]{14,}[A-Za-z0-9/+=_!#$%^*~@-])';
 const GENERIC_KV_RE = new RegExp(
   `\\b([\\w.-]{0,64}?(?:(?:api|access|secret|private|auth)[_-]?key|secret[_-]?access[_-]?key|secret|token|passwd|password|authorization))(['"]?\\s*[:=]\\s*)(['"]?)(${KV_VALUE})(['"]?)`,

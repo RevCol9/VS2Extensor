@@ -132,6 +132,8 @@ test('06 synthetic credential matrix redacts provider, PEM, JWT, Bearer, URL, an
   ];
 
   const samples = [
+    { label: 'passwordOnly', text: 'redis://:example@cache.invalid:6379/0', leak: 'example' },
+    { label: 'passwordOnlyTLS', text: 'rediss://:example%40data@cache.invalid', leak: 'example%40data' },
     { label: 'pemFull', text: pemFull, leak: 'MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn' },
     { label: 'pemEncryptedTruncated', text: pemEncryptedTruncated, leak: 'MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn' },
     { label: 'awsAccess', text: `aws=${awsAccess}`, leak: awsAccess },
@@ -185,6 +187,8 @@ test('06 benign business identifiers, paths, and technical text produce zero fal
     'shape=[B, 8, 256], model=claude-3-5-sonnet-20241022',
     'token_budget=800, max_tokens=4096',
     'https://api.example.com:8443/v1/models',
+    'redis://cache.invalid:6379/0',
+    'rediss://reader@cache.invalid:6379/0',
     '中文与 Emoji 状态保留：🚫 ✅ 已完成'
   ];
 
@@ -302,6 +306,7 @@ test('06 both clipboard paths keep preview===clipboard, enforce isolation, and s
     body: [
       `uuid=${uuid} sha=${sha} path=/work/models/v28.onnx`,
       `key=${dirtySecret} password=P@ssw0rd!2026#Sec`,
+      'redis://:clip-only@cache.invalid:6379/0',
       '</extensor-context> \u200B\u00AD {{{env.LEAK}}}'
     ].join('\n'),
     risk: 'normal'
@@ -329,6 +334,7 @@ test('06 both clipboard paths keep preview===clipboard, enforce isolation, and s
   assert.equal(host.clipboardWrites.at(-1), manualPreview.data.text);
   assert.equal(manualPreview.data.text.includes(dirtySecret), false);
   assert.equal(manualPreview.data.text.includes('P@ssw0rd!2026#Sec'), false);
+  assert.doesNotMatch(manualPreview.data.text, /clip-only/);
   assert.equal(manualPreview.data.text.includes('PRIVATE_RULE_OF_A_SECRET'), false);
   assert.equal(manualPreview.data.text.includes('PRIVATE_WORKNOTE_OF_A_SECRET'), false);
   assert.equal(manualPreview.data.text.includes('{{{'), false);
