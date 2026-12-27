@@ -27,6 +27,7 @@ import type {
   StoredOpenBlocker
 } from './types';
 import { readSessionDetail } from './store-members';
+import { readPendingCounts } from './store-pending';
 import { readInbox } from './store-revisions';
 import { isOpaqueId, isSequence, isTimestamp, MAX_PAGE_SIZE, normalizeLabel, normalizeSequences, validPage } from './validation';
 
@@ -175,6 +176,7 @@ export function getSessionPage(
     const detail = readSessionDetail(ctx, sessionId);
     const member = detail.membership;
     const inbox = member && readInbox(ctx, member.groupId, member.membershipId, beforeSeq, limit, pendingOnly);
+    if (member && inbox && !pendingOnly) inbox.pendingCounts = readPendingCounts(ctx, member);
     const binding = detail.session.agent === 'Codex' && ctx.database.prepare(
       'SELECT id, substr(native_session_id, -8) AS suffix, pull_owner FROM bindings WHERE session_id = ?'
     ).get(sessionId);

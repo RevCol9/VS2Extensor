@@ -209,6 +209,7 @@ export interface InboxPage {
   membershipId: string;
   items: InboxItemSummary[];
   counts: InboxCounts;
+  pendingCounts?: import('./store-pending').PendingCounts;
   nextCursor?: number;
 }
 

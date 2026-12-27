@@ -96,22 +96,29 @@ const revisionPrerequisites = prerequisiteClosure(
   'SELECT group_id, required_seq FROM revision_dependencies WHERE group_id = r.group_id AND seq = r.seq'
 );
 
-// Only return extra sequence numbers when the entire chain is in scope.
-// A recipient's own revisions can bridge to other, still selectable prerequisites.
-const prerequisiteCheckColumn = `(
+function prerequisiteCheck(whenVisible: string) {
+  return `(
   ${revisionPrerequisites}
   SELECT CASE
     WHEN COUNT(*) >= ${limits.receipts} THEN 'overflow'
     WHEN COUNT(sub.member_id) < COUNT(*) THEN 'unavailable'
-    WHEN MAX(p.author_member = t.member_id) THEN json_object(
-      'knownSeqs', json_group_array(n.seq ORDER BY n.seq) FILTER (WHERE p.author_member = t.member_id),
-      'selectSeqs', json_group_array(n.seq ORDER BY n.seq) FILTER (WHERE p.author_member IS NOT t.member_id)
-    )
+    ${whenVisible}
   END
   FROM needed n
   LEFT JOIN revisions p ON p.group_id = n.group_id AND p.seq = n.seq AND p.status = 'active'
   LEFT JOIN subscriptions sub ON sub.group_id = p.group_id AND sub.member_id = t.member_id AND sub.topic = p.topic
-) AS prerequisite_check`;
+)`;
+}
+
+export const prerequisiteFailure = prerequisiteCheck('');
+
+// Only return extra sequence numbers when the entire chain is in scope.
+// A recipient's own revisions can bridge to other, still selectable prerequisites.
+const prerequisiteCheckColumn = prerequisiteCheck(`
+  WHEN MAX(p.author_member = t.member_id) THEN json_object(
+    'knownSeqs', json_group_array(n.seq ORDER BY n.seq) FILTER (WHERE p.author_member = t.member_id),
+    'selectSeqs', json_group_array(n.seq ORDER BY n.seq) FILTER (WHERE p.author_member IS NOT t.member_id)
+  )`) + ' AS prerequisite_check';
 
 function handoffPrerequisites(row: Record<string, unknown>): Pick<InboxItemSummary, 'requiresSeqs' | 'prerequisiteCheck'> {
   const fields = prerequisiteFields(row);
@@ -338,11 +345,17 @@ export function projectInbox(
   });
 }
 
-// Look up evidence only for the displayed page, never for every row in the aggregate.
-const evidenceColumn = `coalesce(rc.source, (
+export const sentOutcome = `(
   SELECT coalesce(c.outcome, 'unknown') FROM context_claims c
   WHERE c.group_id = m.group_id AND c.member_id = m.id AND c.seq = r.seq AND c.lease_until_ms IS NULL
-)) AS evidence`;
+)`;
+export const approvalExpiry = `(
+  SELECT a.expires_ms FROM approvals a
+  WHERE a.group_id = m.group_id AND a.member_id = m.id AND a.seq = r.seq
+)`;
+
+// The inbox only looks up evidence for the displayed page.
+const evidenceColumn = `coalesce(rc.source, ${sentOutcome}) AS evidence`;
 
 function deliveryEvidence(value: unknown) {
   if (value === 'manual' || value === 'agent' || value === 'handedOff' || value === 'failed' || value === 'unknown') {
@@ -386,9 +399,7 @@ export function readInbox(
 
   const rows = ctx.database.prepare(`
     SELECT r.seq, r.title, r.topic, r.critical, s.mode, rc.received_ms, ${evidenceColumn}, ${prerequisiteColumn},
-      ${prerequisiteCheckColumn},
-      (SELECT a.expires_ms FROM approvals a
-       WHERE a.group_id = m.group_id AND a.member_id = m.id AND a.seq = r.seq) AS expires_ms
+      ${prerequisiteCheckColumn}, ${approvalExpiry} AS expires_ms
     ${visible} ${beforeSeq === undefined ? '' : 'AND r.seq < ?'}
     ${pendingOnly ? 'AND rc.received_ms IS NULL' : ''}
     ORDER BY r.seq DESC
