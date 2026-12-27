@@ -27,6 +27,7 @@ function host(t) {
     StatusBarAlignment: {}, RelativePattern: class {},
     Uri: { file: String, joinPath: () => ({ fsPath: 'unused' }) },
     window: {
+      onDidChangeWindowState: listen('focus'),
       createStatusBarItem: () => status,
       registerWebviewViewProvider: (/** @type {string} */ id, /** @type {any} */ p) => {
         callbacks.resolve = p.resolveWebviewView.bind(p);

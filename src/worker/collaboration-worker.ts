@@ -129,6 +129,9 @@ function handleQuery(
     case 'getBinding':
       if (!matches(payload, { sessionId: string })) break;
       return current.getBinding(payload.sessionId);
+    case 'getPullOwners':
+      if (!matches(payload, { bindingIds: strings })) break;
+      return current.getPullOwners(payload.bindingIds);
     case 'hasCommand':
       if (!matches(payload, { commandId: string })) break;
       return current.hasCommand(payload.commandId);
@@ -210,7 +213,7 @@ const integer: Check<number> = (value): value is number => Number.isSafeInteger(
 const time: Check<CommandTime> = (value): value is CommandTime => value === 'now' || integer(value);
 const namePage = { after: optional(isNameCursor), limit: optional(integer) };
 const page = { groupId: string, beforeSeq: optional(integer), limit: optional(integer) };
-const topics: Check<string[]> = (value): value is string[] =>
+const strings: Check<string[]> = (value): value is string[] =>
   Array.isArray(value) && value.every(string);
 const seqs: Check<number[]> = (value): value is number[] =>
   Array.isArray(value) && value.every(integer);
@@ -220,7 +223,7 @@ const base = { requestId: string, expectedStateRevision: optional(integer) };
 const member = { ...base, groupId: string, membershipId: string };
 type SubscriptionUpdate = NonNullable<SaveProfileInput['subscriptions']>;
 const subscriptions: Check<SubscriptionUpdate> = (value): value is SubscriptionUpdate =>
-  isRecord(value) && matches<SubscriptionUpdate>(value, { groupId: string, membershipId: string, topics });
+  isRecord(value) && matches<SubscriptionUpdate>(value, { groupId: string, membershipId: string, topics: strings });
 
 function handleMutation(
   current: CollaborationStore,
@@ -279,12 +282,12 @@ function handleMutation(
       return current.saveProfile(payload);
     case 'joinGroup':
       if (!matches<JoinGroupInput>(payload, {
-        ...member, sessionId: string, topics, joinedAtMs: time
+        ...member, sessionId: string, topics: strings, joinedAtMs: time
       })) break;
       return current.joinGroup(payload);
     case 'switchGroup':
       if (!matches<SwitchGroupInput>(payload, {
-        ...member, targetGroupId: string, newMembershipId: string, topics,
+        ...member, targetGroupId: string, newMembershipId: string, topics: strings,
         leftAtMs: time, joinedAtMs: time
       })) break;
       return current.switchGroup(payload);
@@ -294,7 +297,7 @@ function handleMutation(
       })) break;
       return current.leaveGroup(payload);
     case 'setSubscriptions':
-      if (!matches<SetSubscriptionsInput>(payload, { ...member, topics })) break;
+      if (!matches<SetSubscriptionsInput>(payload, { ...member, topics: strings })) break;
       return current.setSubscriptions(payload);
     case 'publishRevision':
       if (!matches<PublishRevisionInput>(payload, {

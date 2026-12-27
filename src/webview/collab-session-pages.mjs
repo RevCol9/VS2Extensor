@@ -510,20 +510,22 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           });
           controls.append(button);
         }
-        if (page.bindingSuffix && membership && session.mode !== 'paused' && !page.pullAvailable) {
+        const canStart = page.pullAvailable && page.bindingSuffix && membership && session.mode !== 'paused';
+        if (page.bindingSuffix && membership && session.mode !== 'paused' && !page.pullAvailable && page.pullStatus !== 'connected') {
           idBanner.append(element('div', 'field-hint', '当前环境不支持 Codex 终端拉取，可使用手工交接。'));
         }
-        if (page.pullAvailable && page.bindingSuffix && membership && session.mode !== 'paused') {
-          const open = element('button', 'link-button', '启动 Codex 拉取');
+        // Pausing receipt or losing the launcher must not strand a live channel.
+        if (canStart || page.pullStatus === 'connected' || page.pullAction) {
+          const open = canStart && element('button', 'link-button', '启动 Codex 拉取');
           const stop = element('button', 'link-button', '停止拉取');
           const update = () => {
-            open.disabled = Boolean(page.pullAction);
+            if (open) open.disabled = Boolean(page.pullAction);
             stop.disabled = page.pullAction?.start === false;
           };
           // Re-rendering a detail page must not lose a pending stop or leave new buttons disabled.
           if (page.pullAction) page.pullAction.update = update;
           update();
-          for (const button of [open, stop]) {
+          for (const button of open ? [open, stop] : [stop]) {
             const start = button === open;
             button.type = 'button';
             button.id = start ? 'btn-open-pull' : 'btn-stop-pull';

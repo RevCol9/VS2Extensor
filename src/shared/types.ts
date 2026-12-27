@@ -2,6 +2,7 @@ import type { UsageSummary } from '../model/usage';
 import type { UsageScopeMode } from '../workspace/scope';
 import type {
   CollabInitMessage,
+  CollabPullStatusMessage,
   CollabRequest,
   CollabResponseMessage
 } from '../collaboration/host/protocol';
@@ -18,6 +19,7 @@ export type {
 
 export type {
   CollabInitMessage,
+  CollabPullStatusMessage,
   CollabRequest,
   CollabResponseMessage
 } from '../collaboration/host/protocol';
@@ -89,4 +91,5 @@ export type ExtensionToWebviewMessage =
   | LoadingMessage
   | SnapshotMessage
   | CollabInitMessage
+  | CollabPullStatusMessage
   | CollabResponseMessage;

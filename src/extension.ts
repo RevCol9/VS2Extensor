@@ -68,8 +68,13 @@ class UsageViewProvider implements vscode.Disposable {
       workerClient: collabWorker,
       approvePairing: pairingDialog(vscode.Uri.joinPath(context.extensionUri, 'dist', 'pairing-worker.cjs').fsPath),
       codexAvailable,
-      openPull: (active, binding, signal, current, closed) => startCodexTerminal(
-        vscode.Uri.joinPath(context.extensionUri, 'dist', 'context-mcp.cjs').fsPath, active, binding, signal, current, closed),
+      openPull: (active, binding, signal, current, closed, owner) => startCodexTerminal(
+        vscode.Uri.joinPath(context.extensionUri, 'dist', 'context-mcp.cjs').fsPath, active, binding, signal, current, closed, owner),
+      onPullStatus: message => {
+        if (!this.disposed && this.webviewReady && this.collab.viewId === message.viewId) {
+          void this.view?.webview.postMessage(message);
+        }
+      },
       getWorkspaceState: () => this.readWorkspaceState(),
       onProjectChanged: () => this.postCollabInit(),
       getDataRoot: () => {
@@ -133,6 +138,9 @@ class UsageViewProvider implements vscode.Disposable {
         } else if (isCollabMessage(message)) {
           void this.handleCollabMessage(view, currentViewId, message);
         }
+      }),
+      vscode.window.onDidChangeWindowState(event => {
+        if (event.focused && this.view === view && this.webviewReady) void this.collab.recheckPulls();
       }),
       view.onDidChangeVisibility(() => {
         if (view.visible) {

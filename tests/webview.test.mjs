@@ -104,6 +104,24 @@ test('M06-07 only an available bound Codex terminal offers pull, independent of 
   }
 });
 
+test('M08-02 an existing channel can be stopped even when new launches are unavailable', async () => {
+  for (const mode of ['paused', 'confirm']) {
+    const { nodes, requests, ui } = sessionUi();
+    const opening = ui.openSessionDetail('A');
+    const data = inboxResponse('A').data;
+    Object.assign(data.detail.session, { agent: 'Codex', mode });
+    requests[0].resolve({ ok: true, stateRevision: 7, data: { ...data, bindingSuffix: 'abcd',
+      pullAvailable: mode === 'paused', pullStatus: 'connected', pullVersion: 1 } });
+    await opening;
+    assert.equal(nodes.has('btn-open-pull'), false);
+    assert.equal(nodes.has('btn-stop-pull'), true);
+    const stop = nodes.get('btn-stop-pull')();
+    assert.equal(requests[1].type, 'collab.stopPull');
+    requests[1].resolve({ ok: true, stateRevision: 7 });
+    await stop;
+  }
+});
+
 test('M06-03 sidebar sends only a profile reference and keeps drafts during approval', async () => {
   const { state, nodes, requests, ui } = sessionUi();
   const opening = ui.openSessionDetail('A');

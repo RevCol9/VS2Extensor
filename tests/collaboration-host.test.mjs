@@ -1134,6 +1134,18 @@ test('M08-02 natural close notifies the current view, while explicit stop return
   assert.deepEqual(messages.map(m => m.pullStatus), ['connected', 'interrupted', 'connected', 'bound']);
 });
 
+test('M08-02 an invalidated worker immediately withdraws local connection evidence', async t => {
+  const { env, start, messages, status } = await setupPullStatus(t);
+  const channel = await start();
+  const closing = env.workerClient.close();
+  assert.equal(channel.signal.aborted, true);
+  assert.equal(messages.at(-1)?.pullStatus, 'unknown');
+  await closing;
+  channel.onClose();
+  await status('unknown');
+  assert.deepEqual(messages.map(m => m.pullStatus), ['connected', 'unknown']);
+});
+
 test('M08-02 switching projects discards authentication even if the old owner persists', async t => {
   const { env, view, peer, start, status, messages } = await setupPullStatus(t);
   const first = await start();

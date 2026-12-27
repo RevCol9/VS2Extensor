@@ -100,7 +100,22 @@ export interface CollabConfirmReceiptData {
   replayed: boolean;
 }
 
-export type CollabSessionDetailData = SessionPage & { pullAvailable?: boolean };
+export type PullStatus = 'bound' | 'connected' | 'interrupted' | 'unknown';
+
+export interface CollabPullStatusMessage {
+  protocol: 1;
+  type: 'collab.pullStatus';
+  viewId: string;
+  sessionId: string;
+  pullStatus: PullStatus;
+  pullVersion: number;
+}
+
+export type CollabSessionDetailData = Omit<SessionPage, 'pullBinding'> & {
+  pullAvailable?: boolean;
+  pullStatus?: PullStatus;
+  pullVersion?: number;
+};
 
 export interface CollabRestorePreviewData {
   previewId: string;

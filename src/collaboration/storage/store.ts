@@ -213,6 +213,10 @@ export class CollaborationStore {
     return bindings.getBinding(this.ctx, sessionId);
   }
 
+  getPullOwners(bindingIds: string[]) {
+    return bindings.getPullOwners(this.ctx, bindingIds);
+  }
+
   bindSession(input: bindings.BindSessionInput) {
     return bindings.bindSession(this.ctx, input);
   }

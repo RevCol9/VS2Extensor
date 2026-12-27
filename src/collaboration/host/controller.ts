@@ -4,7 +4,7 @@ import { safeRecord, type DiagnosticsSink } from '../../shared/diagnostics';
 import { resolveProjectIdentity } from '../domain/identity';
 import type { WorkspacePlatform } from '../../workspace/scope';
 import type { CollaborationWorkerClient } from '../storage/worker-client';
-import type { NativeSource } from '../storage/store-bindings';
+import { PullConnections, type OpenPull } from './pull-connections';
 import { failureResponse, sanitizeStorageError, successResponse } from './errors';
 import {
   buildSnapshot,
@@ -19,6 +19,7 @@ import { RestorePreviewStore } from './restore-previews';
 import type {
   CollabError,
   CollabProjectContext,
+  CollabPullStatusMessage,
   CollabRequest,
   CollabResponseMessage,
   WorkspaceRootOption
@@ -46,8 +47,8 @@ export interface CollaborationHostDependencies {
   writeClipboard(text: string): Promise<void>;
   approvePairing?: ApprovePairing;
   codexAvailable?(): Promise<boolean>;
-  openPull?(active: ActiveProjectBinding, binding: NativeSource & { id: string },
-    signal: AbortSignal, current: () => Promise<boolean>, onClose: () => void): Promise<boolean>;
+  openPull?: OpenPull;
+  onPullStatus?(message: CollabPullStatusMessage): void;
   resolveRealPath?(path: string): Promise<string>;
   now?(): number;
   newId?(): string;
@@ -73,19 +74,16 @@ function unresolvedResponse(
   return failureResponse(request.requestId, request.viewId, 0, target.error);
 }
 
-interface PullChannel {
-  controller: AbortController;
-  bindingId: string;
-  connected: boolean;
-}
-
 export class CollaborationHostController {
   private readonly resolveRealPath: (path: string) => Promise<string>;
   private readonly clipboard: ClipboardRequests;
   private readonly previews: PreviewStore;
   private readonly pairing = new Pairing();
   private readonly pullStarts = new Map<string, symbol>();
-  private readonly channels = new Map<string, PullChannel>();
+  private readonly pulls = new PullConnections((sessionId, pullStatus, pullVersion) => {
+    const viewId = this.activeViewId;
+    if (viewId) this.deps.onPullStatus?.({ protocol: 1, type: 'collab.pullStatus', viewId, sessionId, pullStatus, pullVersion });
+  });
   private readonly restorePreviews: RestorePreviewStore;
   private activeViewId: string | undefined;
   private selectedRootId: string | undefined;
@@ -106,31 +104,14 @@ export class CollaborationHostController {
     this.selectedRootId = deps.getPersistedRootId?.();
   }
 
-  private stopPull(sessionId: string) {
-    this.pullStarts.delete(sessionId);
-    const channel = this.channels.get(sessionId);
-    this.channels.delete(sessionId);
-    channel?.controller.abort();
-  }
-
-  // A write can revoke a binding even when its Webview is gone by the time it completes.
-  private async closeRevokedPulls(active: ActiveProjectBinding, sessionId?: string) {
-    for (const [id, channel] of this.channels) {
-      if (this.activeProject !== active) return;
-      if (sessionId !== undefined && sessionId !== id) continue;
-      const binding = await active.connection.query('getBinding', { sessionId: id });
-      if ((!binding.ok || binding.data?.id !== channel.bindingId) && this.channels.get(id) === channel) {
-        this.stopPull(id);
-      }
-    }
+  recheckPulls() {
+    if (this.activeProject) return this.pulls.recheck(this.activeProject);
   }
 
   private clearViewRequests(reason: 'rotate' | 'reset' = 'reset'): void {
     // A discarded Webview loses pending approvals. Established terminals survive page rotation.
     this.pullStarts.clear();
-    for (const [id, channel] of this.channels) {
-      if (reason === 'reset' || !channel.connected) this.stopPull(id);
-    }
+    this.pulls.clear(reason);
     this.pairing.clear();
     this.previews.clear();
     this.restorePreviews.clear();
@@ -274,7 +255,8 @@ export class CollaborationHostController {
     }
     if (request.type === 'collab.stopPull') {
       // Stop is local. Do not let a delayed project lookup cancel a later start.
-      this.stopPull(request.payload.sessionId);
+      this.pullStarts.delete(request.payload.sessionId);
+      this.pulls.stop(request.payload.sessionId, 'bound');
       return successResponse(request.requestId, request.viewId, request.expectedStateRevision, null);
     }
     if (request.type === 'collab.openPull') {
@@ -297,10 +279,10 @@ export class CollaborationHostController {
         await this.sameProject(resolved.active, versionAtStart) && this.isStillCurrent(request.viewId, versionAtStart);
       const response = await this.pairing.change(request, resolved.active,
         this.deps.getWorkspaceState().environmentId, this.deps.approvePairing, stillCurrent);
-      if (response.ok) {
-        await this.closeRevokedPulls(resolved.active, request.payload.sessionId);
-      } else if (response.error.outcome === 'unknown' && this.activeProject === resolved.active) {
-        this.stopPull(request.payload.sessionId);
+      if (response.ok && this.activeProject === resolved.active) {
+        await this.pulls.recheck(resolved.active, request.payload.sessionId);
+      } else if (!response.ok && response.error.outcome === 'unknown' && this.activeProject === resolved.active) {
+        this.pulls.stop(request.payload.sessionId, 'unknown');
       }
       if (!this.isStillCurrent(request.viewId, versionAtStart)) {
         return failureResponse(request.requestId, request.viewId, 0, { code: 'INVALID_VIEW', message: '项目已切换。' });
@@ -316,13 +298,14 @@ export class CollaborationHostController {
       const response = await dispatchCollabCommand(request, {
         active: target.active,
         roots: target.roots,
+        pulls: this.pulls,
         previews: this.previews,
         restorePreviews: this.restorePreviews,
         clipboard: this.clipboard
       });
       if (response.ok && (request.type === 'collab.leave' || request.type === 'collab.switchGroup' ||
           request.type === 'collab.deleteSession' || request.type === 'collab.deleteGroup')) {
-        await this.closeRevokedPulls(target.active);
+        if (this.activeProject === target.active) await this.pulls.recheck(target.active);
       }
       return response;
     };
@@ -391,7 +374,7 @@ export class CollaborationHostController {
     });
     // Reserve the session before the first await. Supersede pending launches immediately,
     // but leave an established connection intact until its replacement is validated.
-    if (!this.channels.get(sessionId)?.connected) this.stopPull(sessionId);
+    if (!this.pulls.connected(sessionId)) this.pulls.stop(sessionId);
     const start = Symbol();
     this.pullStarts.set(sessionId, start);
     const ownsStart = () => this.pullStarts.get(sessionId) === start;
@@ -407,22 +390,11 @@ export class CollaborationHostController {
       if (!result.ok || !result.data || result.stateRevision !== expectedStateRevision) return unavailable();
 
       // From here the channel itself owns cancellation, including the native prompt and handshake.
-      this.stopPull(sessionId);
-      const controller = new AbortController();
-      const channel = { controller, bindingId: result.data.id, connected: false };
-      this.channels.set(sessionId, channel);
-      const ownsChannel = () => this.channels.get(sessionId) === channel;
-      const current = async () => ownsChannel() && await this.sameProject(active, version) && ownsChannel();
-      const closed = () => {
-        if (ownsChannel()) this.channels.delete(sessionId);
-      };
-      const connected = await open(active, result.data, controller.signal, current, closed).catch(() => false);
-      if (controller.signal.aborted) return cancelled();
-      if (!connected || !ownsChannel()) {
-        if (ownsChannel()) this.stopPull(sessionId);
-        return unavailable();
-      }
-      channel.connected = true;
+      this.pullStarts.delete(sessionId);
+      const resultStatus = await this.pulls.open(sessionId, active, result.data, open,
+        () => this.sameProject(active, version));
+      if (resultStatus === 'cancelled') return cancelled();
+      if (resultStatus !== 'connected') return unavailable();
       return successResponse(requestId, viewId, expectedStateRevision, null);
     } finally {
       if (ownsStart()) this.pullStarts.delete(sessionId);
@@ -565,6 +537,11 @@ export class CollaborationHostController {
       return { ok: true, active: this.activeProject, roots: options };
     }
     this.lastBoundProjectId = identity.projectId;
+    opened.data.invalidated.addEventListener('abort', () => {
+      if (this.activeProject?.connection !== opened.data) return;
+      this.pullStarts.clear();
+      this.pulls.clear('invalidated');
+    }, { once: true });
     this.activeProject = {
       rootId,
       rootLabel: chosen.label,

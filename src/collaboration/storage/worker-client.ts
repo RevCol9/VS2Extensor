@@ -21,6 +21,7 @@ export interface CollaborationWorkerClientOptions {
 export interface ProjectConnection {
   readonly projectId: string;
   readonly databasePath: string;
+  readonly invalidated: AbortSignal;
   isActive(): boolean;
   query<A extends QueryArgs>(...args: A): Promise<WorkerQueryResult<OperationData<A[0]>>>;
   mutate<A extends MutationArgs>(...args: A): Promise<WorkerQueryResult<OperationData<A[0]>>>;
@@ -52,6 +53,7 @@ export class CollaborationWorkerClient {
   private readonly lateReplyGraceMs: number;
   private worker?: Worker;
   private generation = 0;
+  private lifetime?: AbortController;
   private nextCallId = 0;
   private opening?: { dataRoot: string; projectId: string; promise: Promise<OpenResult> };
   private disposing?: Promise<void>;
@@ -104,8 +106,9 @@ export class CollaborationWorkerClient {
       return invalidResponse();
     }
     // Capture the binding here. A delayed UI action must never pick up the next project.
+    this.lifetime = new AbortController();
     const connection: ProjectConnection = {
-      projectId, databasePath: data.databasePath,
+      projectId, databasePath: data.databasePath, invalidated: this.lifetime.signal,
       isActive: () => !this.disposing && Boolean(this.worker) && generation === this.generation,
       query: (...args) => this.call(generation, { type: 'query', args }, args[2]),
       mutate: (...args) => this.call(generation, {
@@ -295,7 +298,10 @@ export class CollaborationWorkerClient {
     for (const id of this.pending.keys()) this.rejectCall(id, reason);
     if (this.active?.graceTimer) clearTimeout(this.active.graceTimer);
     this.active = undefined;
-    return ++this.generation;
+    const generation = ++this.generation;
+    this.lifetime?.abort();
+    this.lifetime = undefined;
+    return generation;
   }
 
   private rejectCall(id: number, failure: WorkerCallFailure): void {

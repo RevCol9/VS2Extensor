@@ -9,6 +9,7 @@ import { setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import { buildSync } from 'esbuild';
 import * as identity from '../src/collaboration/domain/identity';
+import { PullConnections } from '../src/collaboration/host/pull-connections';
 import { CollaborationHostController } from '../src/collaboration/host/controller';
 import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
 import { isOpaqueId } from '../src/collaboration/storage/validation';
@@ -488,6 +489,75 @@ test('07 controller rejects ambiguous roots, closes on root/dataRoot/trust chang
   }
 });
 
+test('M08-02 focus checks batch only live bindings and ignore superseded channels', { timeout: 15_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-pull-window-'));
+  const client = new CollaborationWorkerClient(WORKER_PATH);
+  const states = /** @type {string[]} */ ([]);
+  const pulls = new PullConnections((id, status) => states.push(id + ':' + status));
+  const gate = pauseOnce();
+  t.after(async () => {
+    gate.release();
+    pulls.clear('reset');
+    await client.dispose();
+    await rm(root, { recursive: true, force: true });
+  });
+  const projectId = 'a'.repeat(64);
+  const opened = await client.open(root, projectId);
+  if (!opened.ok) assert.fail(opened.message);
+  const connection = opened.data;
+  const active = { rootId: 'r', rootLabel: 'root', rootFsPath: root, dataRoot: root, projectId, connection };
+  const groupId = 'g';
+  assert.ok((await connection.mutate('createGroup', { id: groupId, name: 'team' })).ok);
+  /** @type {Map<string, AbortSignal>} */
+  const signals = new Map();
+  const connect = async (/** @type {string} */ id) => {
+    const binding = await connection.query('getBinding', { sessionId: id });
+    assert.ok(binding.ok && binding.data);
+    const status = await pulls.open(id, active, binding.data, async (_, b, signal, _current, _closed, owner) => {
+      signals.set(id, signal);
+      const result = await connection.mutate('pull', { action: 'connect', bindingId: b.id, owner });
+      return result.ok && result.data === true;
+    }, async () => true);
+    assert.equal(status, 'connected');
+    return binding.data.id;
+  };
+  for (const id of ['a', 'b']) {
+    assert.ok((await connection.mutate('createSession', { id, name: id, agent: 'Codex', role: 'dev' })).ok);
+    const member = await connection.mutate('joinGroup', {
+      groupId, membershipId: 'm' + id, sessionId: id, topics: ['api'], joinedAtMs: 1
+    });
+    assert.ok(member.ok);
+    assert.ok((await connection.mutate('bindSession', {
+      sessionId: id, expectedStateRevision: member.stateRevision, source: { adapterId: 'codex',
+        environmentId: 'local:' + process.platform, installationId: 'install', nativeSessionId: id, nativeAgentId: null }
+    })).ok);
+  }
+  let queries = 0;
+  const query = connection.query;
+  connection.query = async (...args) => {
+    const reply = await query(...args);
+    if (args[0] === 'getPullOwners') {
+      queries++;
+      await gate.pause();
+    }
+    return reply;
+  };
+  await pulls.recheck(active);
+  assert.equal(queries, 0);
+  const bindingId = await connect('a');
+  await connect('b');
+  assert.ok((await connection.mutate('pull', { action: 'connect', bindingId, owner: 'another-window' })).ok);
+  const pending = pulls.recheck(active);
+  await gate.waiting;
+  await connect('b');
+  gate.release();
+  await pending;
+  assert.equal(queries, 1);
+  assert.equal(signals.get('a')?.aborted, true);
+  assert.equal(signals.get('b')?.aborted, false);
+  assert.equal(states.at(-1), 'a:unknown');
+});
+
 test('07 extension binding survives root reordering, drops removed root, isolates dataRoot, and rejects untrusted disk writes', async () => {
   const base = await mkdtemp(join(tmpdir(), 'extensor-pb-ext-'));
   const dataRoot1 = join(base, 'data-root-1');
@@ -542,6 +612,7 @@ test('07 extension binding survives root reordering, drops removed root, isolate
       },
       env: { clipboard: { writeText: async () => {} } },
       window: {
+        onDidChangeWindowState: (/** @type {Function} */ fn) => { callbacks.focus = fn; return disposable; },
         createStatusBarItem: () => ({ ...disposable, text: '', tooltip: '', command: '', name: '', show() {} }),
         registerWebviewViewProvider: (/** @type {string} */ _id, /** @type {any} */ provider) => {
           providerRef = provider;
@@ -581,6 +652,7 @@ test('07 extension binding survives root reordering, drops removed root, isolate
     const mod = { exports: /** @type {any} */ ({}) };
     runInNewContext(outputFiles[0].text, {
       module: mod,
+      AbortController,
       process,
       console,
       Buffer,
@@ -643,6 +715,7 @@ test('07 extension binding survives root reordering, drops removed root, isolate
 
     // 1. Untrusted startup: no disk writes allowed
     const untrustedInit = await openPanel();
+    callbacks.focus({ focused: true });
     assert.equal(untrustedInit.context.status, 'untrusted');
     const untrustedCreate = await sendCollab(untrustedInit.viewId, 'collab.createGroup', { name: 'Blocked' });
     assert.equal(untrustedCreate.ok, false);

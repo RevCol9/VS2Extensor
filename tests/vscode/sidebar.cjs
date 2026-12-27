@@ -102,6 +102,18 @@ exports.exercise = async (puppeteer, root, child) => {
     const firstScans = scans();
     console.log('First view', coldMs, firstMs, firstScans);
     assert.equal(firstScans, 1);
+    await frame.click('#tab-sessions');
+    for (const [id, label] of [['model', '已绑定'], ['backend', '状态未知']]) {
+      await frame.waitForSelector('#member-row-' + id, { visible: true });
+      await frame.click('#member-row-' + id);
+      await wait('pull status ' + id, () => frame.evaluate(expected =>
+        !!document.getElementById('btn-unpair-session') &&
+        document.querySelector('#collab-main')?.innerText.includes(expected), label));
+      const text = await frame.$eval('#collab-main', el => el.innerText);
+      assert.doesNotMatch(text, /已连接|synthetic-previous-window|synthetic-foreign-thread|019bf87c-c342/);
+      await frame.click('[aria-label="返回上一页"]');
+    }
+    await openStats();
     await frame.click('[data-scope="all"]');
     await totals('all', 4, 52);
     assert.equal(await frame.$$eval('.provider-row.ok', rows => rows.length), 3);
@@ -235,7 +247,7 @@ exports.exercise = async (puppeteer, root, child) => {
     await delay(300);
     assert.equal(scans(), idle + 1);
     assert.deepEqual(errors, []);
-    return { checkedViews, coldMs, firstMs, feedbackMs, warmP50P95Max, firstScans, reopenScans, burstMs, burstScans, errors };
+    return { pullStates: ['bound', 'unknown'], checkedViews, coldMs, firstMs, feedbackMs, warmP50P95Max, firstScans, reopenScans, burstMs, burstScans, errors };
   } catch (error) {
     console.error('Page errors', errors, 'scans', scans());
     if (page) console.error('Status', await status().catch(() => 'unavailable'));

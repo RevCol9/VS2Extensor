@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { resultRef } from './command';
 import { changed, invalidInput, invalidState, notAuthorized, text, type StoreContext } from './store-helpers';
-import { isOpaqueId, isTimestamp } from './validation';
+import { isOpaqueId, isPageSize, isTimestamp } from './validation';
 
 const agents = { codex: 'Codex', 'claude-code': 'Claude Code', 'antigravity-app': 'Antigravity', agy: 'Antigravity' };
 
@@ -44,6 +44,17 @@ export function getBinding(ctx: StoreContext, sessionId: string) {
       nativeAgentId: text(row.native_agent_id) || null
     };
   });
+}
+
+// Focus checks need only the exact binding generation and owner, never the native identity.
+export function getPullOwners(ctx: StoreContext, bindingIds: string[]) {
+  if (!Array.isArray(bindingIds) || !isPageSize(bindingIds.length) ||
+      !bindingIds.every(isOpaqueId) || new Set(bindingIds).size !== bindingIds.length) {
+    return invalidInput('Invalid binding selection.');
+  }
+  return ctx.read(() => ctx.database.prepare(`
+    SELECT id, pull_owner FROM bindings WHERE id IN (SELECT value FROM json_each(?))
+  `).all(JSON.stringify(bindingIds)).map(row => ({ id: text(row.id), owner: text(row.pull_owner) })));
 }
 
 export function bindSession(ctx: StoreContext, input: BindSessionInput) {

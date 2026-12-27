@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,6 +8,8 @@ import type { Worker } from 'node:worker_threads';
 import { canonical } from '../../src/collaboration/adapters/codex-file';
 import { discoverCodexSessions, pairCodexFile } from '../../src/collaboration/adapters/local-pipe';
 import { pairingDialog } from '../../src/collaboration/host/pairing-dialog';
+import { resolveProjectIdentity } from '../../src/collaboration/domain/identity';
+import type { NativeSource } from '../../src/collaboration/storage/store-bindings';
 import { CollaborationWorkerClient } from '../../src/collaboration/storage/worker-client';
 import { ensureCollaborationStorage } from '../../src/collaboration/storage/paths';
 import type { WorkerQueryResult } from '../../src/collaboration/storage/worker-protocol';
@@ -22,6 +24,41 @@ function success<T>(result: WorkerQueryResult<T>) {
 function stats(values: number[]) {
   const sorted = values.sort((a, b) => a - b);
   return [0.5, 0.95, 1].map(p => +sorted[Math.ceil(sorted.length * p) - 1].toFixed(2));
+}
+
+// Use only the isolated test home and project. Leave an owner in SQLite for one
+// profile without opening a channel in the UI's Extension Host.
+async function seedPullStates(worker: string, root: string, source: NativeSource) {
+  const project = resolveProjectIdentity({
+    rootPath: realpathSync(root), environmentId: source.environmentId,
+    platform: process.platform === 'win32' ? 'win32' : 'posix'
+  });
+  assert.ok(project.ok);
+  const client = new CollaborationWorkerClient(worker);
+  try {
+    const db = success(await client.open(join(__dirname, 'antigravity'), project.projectId)).data;
+    const groupId = 'vision';
+    success(await db.mutate('createGroup', { id: groupId, name: '视觉模型' }));
+    for (const id of ['model', 'backend']) {
+      const name = id === 'model' ? '模型优化' : '后处理';
+      success(await db.mutate('createSession', { id, name, agent: 'Codex', role: '开发' }));
+      const member = success(await db.mutate('joinGroup', {
+        groupId, membershipId: id, sessionId: id, topics: ['api'], joinedAtMs: 1
+      }));
+      success(await db.mutate('bindSession', {
+        sessionId: id, expectedStateRevision: member.stateRevision,
+        source: id === 'model' ? source : { ...source, nativeSessionId: 'synthetic-foreign-thread' }
+      }));
+    }
+    const binding = success(await db.query('getBinding', { sessionId: 'backend' })).data;
+    assert.ok(binding);
+    const connected = success(await db.mutate('pull', {
+      action: 'connect', bindingId: binding.id, owner: 'synthetic-previous-window'
+    }));
+    assert.equal(connected.data, true);
+  } finally {
+    await client.dispose();
+  }
 }
 
 async function collaboration(workerPath: string) {
@@ -132,6 +169,8 @@ export async function run() {
     const source = await pairCodexFile(worker, root, home, file, signal);
     assert.equal(source?.nativeSessionId, id);
     const pairingMs = +(performance.now() - startPair).toFixed(2);
+    assert.ok(source);
+    await seedPullStates(join(extension.extensionPath, 'dist', 'collaboration-worker.cjs'), root, source);
     const info = { vscode: vscode.version, node: process.version, sqlite: process.versions.sqlite, activateApiMs, discoveryMs, pairingMs };
     writeFileSync(report, JSON.stringify(info));
     const results = await collaboration(join(extension.extensionPath, 'dist', 'collaboration-worker.cjs'));

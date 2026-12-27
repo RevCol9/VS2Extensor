@@ -11,6 +11,7 @@ import {
   successResponse
 } from './errors';
 import type { PreviewStore } from './previews';
+import type { PullConnections } from './pull-connections';
 import { resourceId, type ClipboardRequests } from './requests';
 import type { RestorePreviewStore } from './restore-previews';
 import type {
@@ -37,6 +38,7 @@ export interface CommandRuntime {
   readonly previews: PreviewStore;
   readonly restorePreviews: RestorePreviewStore;
   readonly clipboard: ClipboardRequests;
+  readonly pulls: Pick<PullConnections, 'snapshot'>;
 }
 
 // Request one extra row where possible. Only a full maximum-size page needs a second probe.
@@ -123,9 +125,15 @@ export async function dispatchCollabCommand(
     }
 
     case 'collab.getSession': {
+      const { sessionId, pendingOnly, beforeSeq } = request.payload;
+      const snapshot = !pendingOnly && !beforeSeq && runtime.pulls.snapshot(sessionId);
       const result = await connection.query('getSessionPage', request.payload);
       if (!result.ok) return mapFailure(request, result);
-      return successResponse(request.requestId, request.viewId, result.stateRevision, result.data);
+      // Never forward the binding ID or the transport owner to the Webview.
+      const { pullBinding, ...page } = result.data;
+      const status = snapshot && snapshot(pullBinding);
+      return successResponse(request.requestId, request.viewId, result.stateRevision,
+        page.bindingSuffix && status ? { ...page, ...status } : page);
     }
 
     case 'collab.createGroup': {

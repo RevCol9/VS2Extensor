@@ -9,6 +9,7 @@ type SessionTarget = { sessionId: string };
 export interface QueryPayloads {
   getStateRevision: Record<string, never>;
   getBinding: SessionTarget;
+  getPullOwners: { bindingIds: string[] };
   hasCommand: { commandId: string };
   getOverviewPage: OverviewQuery & { expectedStateRevision?: number };
   listGroups: NamePage;

@@ -351,6 +351,9 @@ test('worker rejects unknown message types and obsolete generations before dispa
     assert.equal(malformed.code, 'INVALID_INPUT');
     for (const [index, request] of [
       { type: 'query', operation: 'getSessionPage', payload: { sessionId: 's', pendingOnly: 1 } },
+      ...[[], ['x', 'x'], ['x', 2], Array.from({ length: 101 }, (_, i) => 'b' + i)].map(bindingIds => ({
+        type: 'query', operation: 'getPullOwners', payload: { bindingIds }
+      })),
       { type: 'query', operation: 'getRestoreBundle', payload: { sessionId: 's', targetSessionId: 1 } },
       { type: 'mutate', operation: 'pull', requestId: 'r', payload: {
         action: 'send', bindingId: 'b', owner: 'owner', tokens: 2048, deadline: Date.now()
@@ -473,12 +476,14 @@ test('in-flight query dropped reply retires worker after grace and reconnects cl
     const queuedResult = await queued;
     assert.equal(queuedResult.ok, false);
     assert.equal(opened.data.isActive(), false);
+    assert.equal(opened.data.invalidated.aborted, true);
     const afterDead = await opened.data.query('listGroups', {}, 100);
     assert.equal(afterDead.ok ? null : afterDead.code, 'WORKER_CANCELLED');
 
     const reopened = await client.open(root, PROJECT_ID);
     if (!reopened.ok) assert.fail(reopened.message);
     assert.equal(reopened.data.isActive(), true);
+    assert.equal(reopened.data.invalidated.aborted, false);
     assert.equal(fault.readState().spawnCount, 2);
     const groups = await reopened.data.query('listGroups');
     assert.deepEqual(groups.ok && groups.data, []);
