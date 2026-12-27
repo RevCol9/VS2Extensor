@@ -4,11 +4,10 @@ import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { buildSync } from 'esbuild';
 
 const require = createRequire(import.meta.url);
-const args = process.argv.slice(2).filter(arg => arg !== '--blocked-only');
+const args = process.argv.slice(2).filter(arg => arg !== '--blocked-only' && arg !== '--no-clipboard');
 const executableArg = args[0] || process.env.VSCODE_EXECUTABLE_PATH;
 if (!executableArg || !existsSync(executableArg)) {
   throw new Error('Pass the local VS Code executable path as argv[2] or VSCODE_EXECUTABLE_PATH.');
@@ -16,26 +15,14 @@ if (!executableArg || !existsSync(executableArg)) {
 /** @type {string} */
 const executable = executableArg;
 const puppeteer = require(require.resolve('puppeteer-core', { paths: [args[1] || process.cwd()] }));
-const { exerciseMain, exerciseBlocked } = require(resolve('tests/vscode/m04-sidebar.cjs'));
+const { exerciseMain, exerciseStorage } = require(resolve('tests/vscode/m04-sidebar.cjs'));
 
 const testRoot = resolve('.vscode-test');
 mkdirSync(testRoot, { recursive: true });
 
 /**
- * @param {string} dir
- * @param {string} name
- * @param {number} tokens
- */
-function seedDb(dir, name, tokens) {
-  const db = new DatabaseSync(join(dir, 'conversations', name + '.db'));
-  db.exec('PRAGMA journal_mode=WAL; CREATE TABLE steps(idx,metadata); CREATE TABLE gen_metadata(idx,data)');
-  db.prepare('INSERT INTO gen_metadata VALUES(1, ?)').run(Buffer.from([10, 4, 34, 2, 16, tokens]));
-  db.close();
-}
-
-/**
  * @typedef {{
- *   mode: 'multiroot' | 'untrusted' | 'empty';
+ *   mode: 'multiroot' | 'untrusted' | 'empty' | 'standalone';
  *   trusted: boolean;
  *   run: (puppeteer: unknown, root: string, child: import('node:child_process').ChildProcess) => Promise<unknown>;
  * }} ScenarioOptions
@@ -49,15 +36,13 @@ async function runScenario(name, options) {
   const sandbox = mkdtempSync(join(testRoot, `m04-${name}-`));
   const user = join(sandbox, 'user');
   const extensions = join(sandbox, 'extensions');
-  const desktop = join(sandbox, 'antigravity');
-  const cli = join(sandbox, 'antigravity-cli');
+  const home = join(sandbox, 'home');
   const codex = join(sandbox, 'codex');
   const claude = join(sandbox, 'claude');
 
   for (const dir of [
     join(user, 'User'), extensions,
-    join(codex, 'sessions'), join(claude, 'projects'),
-    join(desktop, 'conversations'), join(cli, 'conversations')
+    home, join(codex, 'sessions'), join(claude, 'projects')
   ]) {
     mkdirSync(dir, { recursive: true });
   }
@@ -77,13 +62,11 @@ async function runScenario(name, options) {
       { type: 'token_usage_record', payload: { model: 'gpt-5-codex', usage: { input_tokens: 100, output_tokens: 50 } } }
     ].map(line => JSON.stringify(line)).join('\n'));
     targetArgs.push(wsFile);
-  } else if (options.mode === 'untrusted') {
-    const rootA = join(sandbox, 'untrusted-root');
+  } else if (options.mode !== 'empty') {
+    const rootA = join(sandbox, options.mode + '-root');
     mkdirSync(rootA, { recursive: true });
     targetArgs.push(rootA);
   }
-
-  seedDb(desktop, 'desktop', 5);
 
   const settings = {
     'telemetry.telemetryLevel': 'off',
@@ -95,7 +78,9 @@ async function runScenario(name, options) {
     'chat.disableAIFeatures': true,
     'window.title': `Extensor M04-10 (${name})`,
     'extensor.refreshIntervalMinutes': 5,
-    'extensor.antigravityDataDir': desktop,
+    'extensor.includeCli': false,
+    'extensor.includeCodex': options.mode === 'multiroot',
+    'extensor.includeClaude': options.mode === 'multiroot',
     'extensor.codexDataDir': codex,
     'extensor.claudeDataDir': claude,
     ...(options.mode === 'untrusted' ? {
@@ -118,11 +103,11 @@ async function runScenario(name, options) {
 
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (/^(VSCODE_|ELECTRON_)/i.test(key)) delete env[key];
+    if (/^(VSCODE_|ELECTRON_|ANTIGRAVITY_(?:APP|CLI)_DATA_DIR$)/i.test(key)) delete env[key];
   }
   Object.assign(env, {
-    ANTIGRAVITY_APP_DATA_DIR: desktop,
-    ANTIGRAVITY_CLI_DATA_DIR: cli,
+    HOME: home,
+    USERPROFILE: home,
     CODEX_HOME: codex,
     CLAUDE_CONFIG_DIR: claude
   });
@@ -158,7 +143,8 @@ async function runScenario(name, options) {
     if (code !== 0 || !hostReport.completed) {
       throw new Error(`Host exited with code=${code}, report=${JSON.stringify(hostReport)}`);
     }
-    const collabDir = join(desktop, 'plugin_data', 'extensor', 'collaboration');
+    if (existsSync(join(home, '.gemini', 'antigravity'))) throw new Error('Unexpected Antigravity data root');
+    const collabDir = join(user, 'User', 'globalStorage', 'revcol.extensor', 'plugin_data', 'extensor', 'collaboration');
     const collabDbFiles = existsSync(collabDir)
       ? readdirSync(collabDir, { recursive: true, encoding: 'utf8' })
           .filter(entry => String(entry).endsWith('state.sqlite'))
@@ -194,6 +180,15 @@ const summary = {};
 
 // Allow storage-boundary checks without the main scenario's system clipboard writes.
 if (!process.argv.includes('--blocked-only')) {
+  summary.standalone = await runScenario('standalone', {
+    mode: 'standalone',
+    trusted: true,
+    run: (p, root, child) => exerciseStorage(p, root, child, '尚未创建协作组', true)
+  });
+  if (summary.standalone.collabDbCount !== 1) throw new Error('Expected exactly one extension-private database.');
+}
+
+if (!process.argv.includes('--blocked-only') && !process.argv.includes('--no-clipboard')) {
   summary.main = await runScenario('main', {
     mode: 'multiroot',
     trusted: true,
@@ -207,7 +202,7 @@ if (!process.argv.includes('--blocked-only')) {
 summary.untrusted = await runScenario('untrusted', {
   mode: 'untrusted',
   trusted: false,
-  run: (p, root, child) => exerciseBlocked(p, root, child, '工作区未受信任，协作已暂停')
+  run: (p, root, child) => exerciseStorage(p, root, child, '工作区未受信任，协作已暂停')
 });
 if (summary.untrusted.hostReport.isTrusted !== false) {
   throw new Error('Untrusted scenario did not actually run in restricted mode!');
@@ -219,7 +214,7 @@ if (summary.untrusted.collabDbCount !== 0) {
 summary.noProject = await runScenario('no-project', {
   mode: 'empty',
   trusted: true,
-  run: (p, root, child) => exerciseBlocked(p, root, child, '打开项目后可建立协作组')
+  run: (p, root, child) => exerciseStorage(p, root, child, '打开项目后可建立协作组')
 });
 if (summary.noProject.collabDbCount !== 0) {
   throw new Error('Empty workspace unexpectedly created a collaboration SQLite database!');

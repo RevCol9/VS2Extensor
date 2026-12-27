@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
+import { homedir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Worker } from 'node:worker_threads';
 
@@ -26,6 +27,7 @@ export async function run(): Promise<void> {
   let totalWorkersSpawned = 0;
   let peakLiveWorkers = 0;
   let scanCount = 0;
+  let missingScans = 0;
 
   const trackWorker = (worker: Worker) => {
     totalWorkersSpawned += 1;
@@ -35,6 +37,7 @@ export async function run(): Promise<void> {
     worker.on('message', response => {
       if (response && typeof response === 'object' && 'type' in response && response.type === 'result') {
         scanCount += 1;
+        if (response.snapshot?.code === 'DATA_DIRECTORY_NOT_FOUND') missingScans++;
       }
     });
     worker.on('exit', () => {
@@ -44,6 +47,11 @@ export async function run(): Promise<void> {
   process.on('worker', trackWorker);
 
   try {
+    // VS Code can refresh the process environment before the test runner starts.
+    const home = join(__dirname, 'home');
+    process.env.USERPROFILE = process.env.HOME = home;
+    delete process.env.ANTIGRAVITY_APP_DATA_DIR;
+    assert.equal(relative(home, homedir()), '', 'Refusing to scan outside the isolated test home');
     const start = performance.now();
     await extension.activate();
     const activateMs = +(performance.now() - start).toFixed(2);
@@ -73,7 +81,7 @@ export async function run(): Promise<void> {
           totalWorkersSpawned,
           peakLiveWorkers,
           liveWorkers: countLive(workers),
-          scanCount
+          scanCount, missingScans
         }));
         writeFileSync(replyPath, JSON.stringify({ id: cmd.id, ...reply }));
       }

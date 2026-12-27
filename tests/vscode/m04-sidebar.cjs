@@ -386,10 +386,11 @@ exports.exerciseMain = async (puppeteer, root, child) => {
     await draftTitleInput.focus();
     await draftTitleInput.type('UNSAVED_DRAFT_TITLE_U09');
 
-    // Trigger usage scan failure via invalid codex/claude settings (should NOT clear draft or steal focus)
+    // Neither desktop nor CLI is installed in this isolated profile.
+    const before = (await h.hostCall('metrics')).missingScans;
     await h.hostCall('updateSetting', { key: 'extensor.includeCodex', value: false });
     await h.hostCall('updateSetting', { key: 'extensor.includeClaude', value: false });
-    await delay(500);
+    await h.wait('missing usage sources', async () => (await h.hostCall('metrics')).missingScans > before);
     const draftState = await frame.evaluate(() => ({
       value: document.querySelectorAll('#collab-main form input.text-input')[1]?.value || '',
       activeTag: document.activeElement?.tagName || ''
@@ -469,9 +470,11 @@ exports.exerciseMain = async (puppeteer, root, child) => {
         JSON.stringify({ before: metricsBeforeCycles, after: metricsAfterCycles })
     );
 
-    // 9. U05 + U06: Complete manual receipt confirmation after reopen (even with zero usage providers enabled)
+    // 9. U05 + U06: Reopen without available usage data.
+    const failures = (await h.hostCall('metrics')).missingScans;
     await h.hostCall('updateSetting', { key: 'extensor.includeCodex', value: false });
     await h.hostCall('updateSetting', { key: 'extensor.includeClaude', value: false });
+    await h.wait('missing usage on reopen', async () => (await h.hostCall('metrics')).missingScans > failures);
     await frame.click('#btn-open-sync');
     await waitText(h.wait, frame, '待交接修订', 'checklist after reopen');
     await frame.evaluate(() => {
@@ -512,12 +515,23 @@ exports.exerciseMain = async (puppeteer, root, child) => {
   }
 };
 
-exports.exerciseBlocked = async (puppeteer, root, child, expectedTitle) => {
+exports.exerciseStorage = async (puppeteer, root, child, expectedTitle, standalone = false) => {
   const h = createHarness(puppeteer, root, child);
   const { browser, page } = await h.connect();
   try {
     const frame = await h.openExtensor(page);
-    await waitText(h.wait, frame, expectedTitle, 'blocked context: ' + expectedTitle);
+    await waitText(h.wait, frame, expectedTitle);
+    if (standalone) {
+      await h.wait('empty usage sources', async () => (await h.hostCall('metrics')).missingScans > 0);
+      await frame.click('#btn-empty-create-group');
+      await frame.type('input.text-input', 'Standalone');
+      await frame.click('button[type="submit"]');
+      await waitText(h.wait, frame, 'Standalone');
+      const before = (await h.hostCall('metrics')).missingScans;
+      await h.hostCall('executeCommand', { command: 'extensor.refresh' });
+      await h.wait('refresh without agents', async () => (await h.hostCall('metrics')).missingScans > before);
+      await waitText(h.wait, frame, 'Standalone');
+    }
     const layout = await checkLayout(page, frame, [240, 340]);
     const a11y = await checkA11yNames(frame);
     assert.deepEqual(a11y.missing, []);
