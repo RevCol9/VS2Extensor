@@ -192,8 +192,12 @@ export const COLLAB_CORE_SCRIPT = `
       return '待复核';
     }
 
+    function receiptSourceLabel(source) {
+      return source === 'agent' ? 'Agent 回执' : '手工核实';
+    }
+
     function inboxStateLabel(item) {
-      if (item.state === 'received') return item.evidence === 'agent' ? '已接收 · Agent 回执' : '已接收 · 手工核实';
+      if (item.state === 'received') return '已接收 · ' + receiptSourceLabel(item.evidence);
       if (item.state === 'paused') return '暂停接收';
       if (item.evidence === 'failed') return '发送失败';
       if (item.evidence === 'handedOff') return '已交给通道 · 待核实';
@@ -218,7 +222,8 @@ export const COLLAB_CORE_SCRIPT = `
       return (Math.max(0, Math.min(1, Number(value) || 0)) * 100).toFixed(1) + '%';
     }
 
-    function formatTime(timestampMs) {
+    function formatTime(timestampMs, full = false) {
+      if (full) return Number.isSafeInteger(timestampMs) ? new Date(timestampMs).toLocaleString('zh-CN') : '未记录';
       if (!timestampMs) return '未知';
       return new Date(timestampMs).toLocaleString('zh-CN', {
         month: '2-digit',
@@ -305,6 +310,14 @@ export const COLLAB_CORE_SCRIPT = `
       revisionSerial++;
       state.revisions = [];
       state.revisionsCursor = undefined;
+    }
+
+    function discardRevisionHistory() {
+      // Remove cached bodies and previews below the timeline, keeping any newer form and draft intact.
+      const last = state.stack.findLastIndex(({ page }) => page.kind === 'revisionTimeline' || page.kind === 'revisionDetail');
+      state.stack.splice(0, last + 1);
+      clearRevisions();
+      if (state.activeGroup) state.activeGroup.recentRevisions = [];
     }
 
     function resetCollaboration(context) {
@@ -463,6 +476,18 @@ export const COLLAB_CORE_SCRIPT = `
         context.roots = state.context.roots;
         context.projectLabel = context.roots.find(root => root.id === context.selectedRootId)?.label;
       }
+      const expired = state.stack.some(({ page }) => page.kind === 'revisionTimeline' &&
+        (!res.ok || page.version !== res.stateRevision));
+      if (expired) {
+        const current = state.stack.at(-1).page;
+        discardRevisionHistory();
+        if (res.ok && current.kind === 'revisionTimeline') {
+          // Recheck the anchor. applySnapshotData will discard this page too if the project or group changed.
+          state.stack.push({ page: { kind: current.kind, groupId: current.groupId, seq: current.seq, version: res.stateRevision } });
+        } else if (res.ok && current.kind === 'revisionDetail') {
+          setNotice('warn', '修订已更新', '请重新打开修订，核对最新内容。');
+        }
+      }
       if (!res.ok || (hasDraft() && context?.status === 'unavailable' &&
           context.selectedRootId === state.context.selectedRootId)) {
         setNotice('error', '协作状态读取失败', res.error?.message || context?.error?.message || '请重试。');
@@ -502,6 +527,7 @@ export const COLLAB_CORE_SCRIPT = `
         return;
       }
       if (state.tab === 'memory' && state.activeGroupId && !options?.skipRevisions) {
+        if (expired) renderWorkspace();
         await loadRevisions(false);
         return;
       }
@@ -798,6 +824,7 @@ export const COLLAB_CORE_SCRIPT = `
       if (page.kind === 'sessionDetail') return renderSessionDetailPage(page, focusHeading);
       if (page.kind === 'publish') return renderPublishPage(page, focusHeading);
       if (page.kind === 'syncChecklist') return renderSyncChecklistPage(page, focusHeading);
+      if (page.kind === 'revisionTimeline') return renderRevisionTimelinePage(page, focusHeading);
       if (page.kind === 'revisionDetail') return renderRevisionDetailPage(page, focusHeading);
       if (page.kind === 'restorePreview') return renderRestorePreviewPage(page, focusHeading);
       if (page.kind === 'handoffTool') return renderHandoffToolPage(page, focusHeading);

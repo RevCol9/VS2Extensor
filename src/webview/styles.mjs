@@ -170,6 +170,7 @@ export const WEBVIEW_STYLES = `
     .row-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 8px; min-width: 0; }
     .row-title { font-size: 12px; font-weight: 600; min-width: 0; word-break: break-word; overflow-wrap: anywhere; }
     .row-sub { color: var(--vscode-descriptionForeground); font-size: 11px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; min-width: 0; }
+    .timeline-source { display: block; overflow-wrap: anywhere; }
     .tag {
       display: inline-flex;
       align-items: center;

@@ -729,15 +729,140 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       collabMain.append(pSec);
     }
 
+    function revisionButton(id, label, action, style = 'secondary-button') {
+      const button = element('button', style, label);
+      button.id = id;
+      button.type = 'button';
+      button.addEventListener('click', () => {
+        if (!button.disabled && button.isConnected) return action(button);
+      });
+      return button;
+    }
+
+    function revisionPager(id, cursors, next, load) {
+      const nav = element('div', 'btn-row');
+      if (cursors.length) nav.append(revisionButton('btn-prev-' + id, '上一页', () => load(cursors.slice(0, -1))));
+      nav.append(element('span', 'field-hint', '第 ' + (cursors.length + 1) + ' 页'));
+      if (next) nav.append(revisionButton('btn-next-' + id, '下一页', () => load([...cursors, next])));
+      return nav;
+    }
+
+    function leaveRevisionTimeline() {
+      discardRevisionHistory();
+      if (state.stack.length) return;
+      setNotice('warn', '协作时间线已失效', '请在刷新后重新打开可见修订。');
+      renderWorkspace();
+      void refreshCollaboration();
+    }
+
+    async function loadTimelinePage(page, cursors, receiptSeq) {
+      const { groupId, seq, version } = page;
+      const key = receiptSeq ? 'receipts' : 'timeline';
+      const first = !page.timeline;
+      const part = { cursors, seq: receiptSeq };
+      if (!receiptSeq) page.receipts = undefined;
+      page[key] = part;
+      if (!first) renderWorkspace(!receiptSeq);
+      const cursor = cursors.at(-1);
+      const options = { expectedStateRevision: version };
+      const res = receiptSeq
+        ? await sendCollab('collab.getRevisionReceipts', { groupId, seq: receiptSeq, ...(cursor && { after: cursor }) }, options)
+        : await sendCollab('collab.getRevisionTimeline', { groupId, seq, ...(cursor && { beforeSeq: cursor }) }, options);
+      if (page[key] !== part || groupId !== state.activeGroupId || !state.stack.some(entry => entry.page === page)) return;
+      if (!res.ok || res.stateRevision !== version || state.stateRevision !== version || !res.data?.[key]) {
+        return leaveRevisionTimeline();
+      }
+      part.data = res.data[key];
+      if (state.stack.at(-1)?.page === page) {
+        renderWorkspace();
+        if (receiptSeq) document.getElementById('timeline-receipts-' + receiptSeq)?.focus();
+      }
+    }
+
+    function revisionSessionLabel(member) {
+      return member.name + ' #' + shortId(member.sessionId) + ' · ' + member.agent;
+    }
+
+    function renderTimelineReceipts(row, page, seq) {
+      const { data, cursors } = page.receipts;
+      if (!data) return row.append(element('div', 'field-hint', '正在读取回执…'));
+      for (const item of data.items) {
+        const receipt = element('div', 'static-row');
+        receipt.append(
+          element('div', 'row-title', revisionSessionLabel(item)),
+          element('div', 'row-sub', receiptSourceLabel(item.source) + ' · ' + formatTime(item.receivedAtMs, true))
+        );
+        row.append(receipt);
+      }
+      if (cursors.length || data.nextCursor) row.append(revisionPager('timeline-receipts', cursors, data.nextCursor,
+        next => loadTimelinePage(page, next, seq)));
+    }
+
+    function renderRevisionTimelinePage(page, focusHeading) {
+      if (page.version !== state.stateRevision || page.groupId !== state.activeGroupId) return leaveRevisionTimeline();
+      collabMain.append(pageHeader('协作时间线', focusHeading));
+      if (!page.timeline?.data) {
+        collabMain.append(element('div', 'loading', '正在读取修订记录…'));
+        if (!page.timeline) void loadTimelinePage(page, []);
+        return;
+      }
+      const { data, cursors } = page.timeline;
+      const list = section('从 v' + page.seq + ' 追踪', '由新到旧');
+      const hint = element('div', 'card-body');
+      hint.append(element('div', 'field-hint', '仅显示当前仍在组内并订阅对应主题的会话。回执仅确认接收，适配和测试需另行核实。'));
+      list.append(hint);
+      for (const item of data.items) {
+        const { seq } = item;
+        const row = element('div', 'static-row');
+        const head = element('div', 'row-head');
+        head.append(element('span', 'row-title', 'v' + seq + ' · ' + item.title),
+          element('span', 'tag', revisionStatusLabel(item.status)));
+        row.append(head, element('div', 'row-sub', '发布 · ' + formatTime(item.publishedAtMs, true) +
+          (item.baseSeq ? ' · 替代 v' + item.baseSeq : '')));
+        if (item.source) row.append(element('div', 'row-sub timeline-source', '来源会话 · ' + revisionSessionLabel(item.source)));
+        if (item.status === 'withdrawn') row.append(element('div', 'row-sub', '撤回 · ' + formatTime(item.withdrawnAtMs, true)));
+        const actions = element('div', 'btn-row');
+        const expanded = page.receipts?.seq === seq;
+        const toggle = revisionButton('timeline-receipts-' + seq, (expanded ? '收起回执' : '回执') + ' ' + item.receiptCount, button => {
+          if (!expanded) return loadTimelinePage(page, [], seq);
+          page.receipts = undefined;
+          renderWorkspace();
+          document.getElementById(button.id)?.focus();
+        });
+        toggle.disabled = !item.receiptCount || (expanded && !page.receipts.data);
+        toggle.setAttribute('aria-expanded', String(expanded));
+        actions.append(toggle, revisionButton('timeline-revision-' + seq, '查看 v' + seq,
+          button => openRevisionDetail(page.groupId, seq, button), 'link-button'));
+        row.append(actions);
+        if (expanded) renderTimelineReceipts(row, page, seq);
+        list.append(row);
+      }
+      if (cursors.length || data.nextBeforeSeq) {
+        const nav = element('div', 'card-body');
+        nav.append(revisionPager('timeline', cursors, data.nextBeforeSeq, next => loadTimelinePage(page, next)));
+        list.append(nav);
+      }
+      collabMain.append(list);
+    }
+
     async function openRevisionDetail(groupId, seq, triggerEl) {
+      const origin = state.stack.at(-1)?.page;
+      if (triggerEl?.disabled) return;
+      if (triggerEl) triggerEl.disabled = true;
       const res = await sendCollab('collab.getRevision', { groupId, seq });
-      if (groupId !== state.activeGroupId || (triggerEl && !triggerEl.isConnected)) return;
-      if (!res.ok) {
+      if (triggerEl) triggerEl.disabled = false;
+      if (groupId !== state.activeGroupId || state.stack.at(-1)?.page !== origin || (triggerEl && !triggerEl.isConnected)) return;
+      const revision = res.data?.revision;
+      const valid = res.ok && revision?.groupId === groupId && revision.seq === seq && res.stateRevision >= state.stateRevision;
+      if (origin?.kind === 'revisionTimeline' && (!valid || !revision.body || res.stateRevision !== origin.version)) {
+        return leaveRevisionTimeline();
+      }
+      if (!valid) {
         setNotice('error', '读取修订详情失败', res.error?.message || '');
         return;
       }
       state.stateRevision = res.stateRevision;
-      pushPage({ kind: 'revisionDetail', revision: res.data.revision, version: res.stateRevision,
+      pushPage({ kind: 'revisionDetail', revision, version: res.stateRevision,
         cursors: [], confirmAction: null }, triggerEl);
     }
 
@@ -761,6 +886,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         }
       }
       page.cursors = cursors;
+      state.stateRevision = Math.max(state.stateRevision, res.stateRevision);
       page.version = res.stateRevision;
       page.revision = next;
       if (state.stack.at(-1)?.page === page) renderWorkspace();
@@ -786,6 +912,17 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       );
 
       const actions = element('div', 'btn-row');
+      if (rev.body) {
+        const open = button => {
+          if (state.stack.at(-1)?.page !== page || page.revision !== rev || page.saving) return;
+          if (hasDraft()) return requestNavigation(() => open(button));
+          page.confirmAction = null;
+          page.loadingRequest = undefined;
+          if (state.stack.at(-2)?.page.kind === 'revisionTimeline') return popPage();
+          pushPage({ kind: 'revisionTimeline', groupId: rev.groupId, seq: rev.seq, version: page.version }, button);
+        };
+        actions.append(revisionButton('btn-revision-timeline', '协作时间线', open));
+      }
       if (rev.status !== 'active' && rev.activeHeadSeq) {
         const jumpBtn = element('button', 'primary-button', '查看现行版本 v' + rev.activeHeadSeq);
         jumpBtn.id = 'btn-jump-active-head';
@@ -818,6 +955,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       }
 
       const deleteBtn = element('button', 'secondary-button danger', '清除正文');
+      deleteBtn.id = 'btn-delete-revision';
       deleteBtn.type = 'button';
       deleteBtn.addEventListener('click', () => { page.confirmAction = 'delete'; renderWorkspace(); });
       actions.append(deleteBtn);
@@ -834,12 +972,18 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         );
         const row = element('div', 'btn-row');
         const okBtn = element('button', 'secondary-button danger', isDelete ? '确认清除' : '确认撤回');
+        okBtn.id = 'btn-confirm-revision-action';
         okBtn.type = 'button';
         okBtn.addEventListener('click', async () => {
+          if (page.saving || !okBtn.isConnected || state.stack.at(-1)?.page !== page || page.revision !== rev ||
+              page.confirmAction !== (isDelete ? 'delete' : 'withdraw')) return;
+          page.saving = okBtn.disabled = true;
           const res = await sendCollab(isDelete ? 'collab.deleteContent' : 'collab.withdraw', {
             groupId: rev.groupId,
             seq: rev.seq
           }, { expectedStateRevision: page.version });
+          page.saving = okBtn.disabled = false;
+          if (state.stack.at(-1)?.page !== page || page.revision !== rev) return;
           if (!res.ok) {
             setNotice('error', '操作失败', res.error?.message || '');
             return;
@@ -873,7 +1017,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
             const row = element('div', 'static-row');
             const head = element('div', 'row-head');
             head.append(
-              element('span', 'row-title', item.name + ' #' + shortId(item.sessionId) + ' · ' + item.agent),
+              element('span', 'row-title', revisionSessionLabel(item)),
               element('span', 'tag' + (item.state === 'received' ? ' ok' : item.state === 'paused' ? '' : ' critical'), inboxStateLabel(item))
             );
             const sub = element('div', 'row-sub');
@@ -897,18 +1041,8 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         }
         delSec.append(list);
         if (page.cursors.length || rev.nextDeliveryCursor) {
-          const nav = element('div', 'btn-row');
-          function addPageButton(id, text, cursors) {
-            const button = element('button', 'secondary-button', text);
-            button.id = id;
-            button.type = 'button';
-            button.addEventListener('click', () => loadDeliveryPage(page, cursors));
-            nav.append(button);
-          }
-          if (page.cursors.length) addPageButton('btn-prev-deliveries', '上一页', page.cursors.slice(0, -1));
-          nav.append(element('span', 'field-hint', '第 ' + (page.cursors.length + 1) + ' 页'));
-          if (rev.nextDeliveryCursor) addPageButton('btn-next-deliveries', '下一页', [...page.cursors, rev.nextDeliveryCursor]);
-          delSec.append(nav);
+          delSec.append(revisionPager('deliveries', page.cursors, rev.nextDeliveryCursor,
+            cursors => loadDeliveryPage(page, cursors)));
         }
         collabMain.append(delSec);
       }

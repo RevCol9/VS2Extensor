@@ -721,6 +721,7 @@ function scopeUi() {
   const listeners = new Map();
   const node = () => ({
     id: '', value: '', childNodes: /** @type {Array<{id?: string}>} */ ([]), setAttribute() {}, focus() {},
+    get isConnected() { return !this.id || elements.get(this.id) === this; },
     get firstChild() { return this.childNodes[0]; },
     append(/** @type {Array<{id?: string}>} */ ...children) {
       this.childNodes.push(...children);
@@ -748,17 +749,18 @@ function scopeUi() {
     renderWorkspace = () => {
       renders.count++;
       const page = state.stack.at(-1)?.page;
-      if (['manageGroup', 'sessionDetail', 'restorePreview', 'publish'].includes(page?.kind)) {
+      if (!page || ['manageGroup', 'sessionDetail', 'restorePreview', 'publish', 'revisionDetail', 'revisionTimeline'].includes(page.kind)) {
         events.clear();
         elements.clear();
+        collabMain.replaceChildren();
         renderContextBar();
-        renderSubPage(page);
+        if (page) renderSubPage(page);
       }
     };
     renderCollabStats = () => {};
     updateTabCounts = () => {};
     ({ state, applySnapshotData, loadRevisions, refreshCollaboration, initCollaboration, pendingRequests,
-       switchTab, pushPage, popPage, persistUiState, renderContextBar, openSessionDetail })
+       switchTab, pushPage, popPage, persistUiState, renderContextBar, openSessionDetail, openRevisionDetail, collabMain })
   `).runInNewContext({
     events, elements, renders, setTimeout, clearTimeout, crypto,
     window: { scrollTo() {}, addEventListener: listeners.set.bind(listeners) },
@@ -781,6 +783,200 @@ function scopeUi() {
   const receive = (/** @type {object} */ data) => listeners.get('message')({ data });
   return { ...ui, events, elements, receive, renders, snapshot, takeRequest, getSaved: () => persisted };
 }
+
+const publishedAtMs = new Date(2025, 4, 16, 12, 34, 56).getTime();
+const timelineItems = [
+  { seq: 8, title: '重发', status: 'active', publishedAtMs, receiptCount: 2,
+    source: { name: '来源甲', agent: 'Codex', sessionId: 'session-abc123' } },
+  { seq: 4, title: '新格式', status: 'withdrawn', publishedAtMs, baseSeq: 1, receiptCount: 1 }
+];
+const receipt = { membershipId: 'member-b', name: '同名', agent: 'Codex', sessionId: 'session-123456',
+  source: 'manual', receivedAtMs: publishedAtMs };
+
+/** @typedef {{textContent?: string, childNodes: TestElement[]}} TestElement */
+/** @param {TestElement} node @returns {string} */
+function visibleText(node) {
+  return [node.textContent, ...node.childNodes.map(visibleText)].join(' ');
+}
+
+async function timelineUi(body = '旧正文') {
+  const ui = scopeUi();
+  const revision = { groupId: 'A', ...timelineItems[1], body };
+  const opening = ui.openRevisionDetail('A', 4);
+  ui.takeRequest().resolve({ ok: true, stateRevision: 7, data: { revision } });
+  await opening;
+  const click = (/** @type {string} */ id) => ui.events.get(id)();
+  function request(/** @type {string} */ type, seq = 4, cursor = {}, version = 7) {
+    const { message, resolve } = ui.takeRequest();
+    assert.equal(message.type, 'collab.' + type);
+    assert.deepEqual(message.payload, { groupId: 'A', seq, ...cursor });
+    if (type !== 'getRevision') assert.equal(message.expectedStateRevision, version);
+    return resolve;
+  }
+  function showTimeline() {
+    click('btn-revision-timeline');
+    request('getRevisionTimeline')({ ok: true, stateRevision: 7, data: { timeline: { items: timelineItems, nextBeforeSeq: 4 } } });
+    return setImmediate();
+  }
+  return { ...ui, revision, click, request, showTimeline, text: () => visibleText(ui.collabMain) };
+}
+
+test('M08-03 timeline is opt-in, follows explicit bases only and pages versions without retaining earlier rows', async () => {
+  const cleared = await timelineUi('');
+  assert.equal(cleared.events.has('btn-revision-timeline'), false);
+  const ui = await timelineUi();
+  assert.equal(ui.pendingRequests.size, 0);
+  const open = ui.events.get('btn-revision-timeline');
+  await ui.showTimeline();
+  open();
+  assert.equal(ui.pendingRequests.size, 0);
+  const text = ui.text();
+  assert.match(text, /v8 · 重发.*发布 · 2025.*12:34.*来源会话 · 来源甲 #abc123 · Codex.*v4 · 新格式.*替代 v1.*撤回 · 未记录/);
+  assert.doesNotMatch(text, /替代 v4|旧正文/);
+  const more = ui.click('btn-next-timeline');
+  ui.request('getRevisionTimeline', 4, { beforeSeq: 4 })({ ok: true, stateRevision: 7, data: { timeline: {
+    items: [{ seq: 1, status: 'replaced', title: '旧格式', publishedAtMs, receiptCount: 0 }]
+  } } });
+  await more;
+  assert.match(ui.text(), /v1 · 旧格式.*已替代/);
+  assert.doesNotMatch(ui.text(), /重发|新格式|来源甲/);
+  assert.equal(ui.elements.get('timeline-receipts-1').disabled, true);
+  const back = ui.click('btn-prev-timeline');
+  ui.request('getRevisionTimeline')({ ok: true, stateRevision: 7, data: { timeline: { items: timelineItems } } });
+  await back;
+  assert.doesNotMatch(ui.text(), /旧格式/);
+  ui.persistUiState();
+  assert.doesNotMatch(JSON.stringify(ui.getSaved()), /旧正文|新格式|来源甲/);
+});
+
+test('M08-03 only the expanded version owns the receipt cursor, and late replies cannot replace it', async () => {
+  const ui = await timelineUi();
+  await ui.showTimeline();
+  const late = ui.click('timeline-receipts-4');
+  const resolveLate = ui.request('getRevisionReceipts');
+  const first = ui.click('timeline-receipts-8');
+  ui.click('timeline-receipts-8');
+  const after = { receivedAtMs: publishedAtMs, membershipId: receipt.membershipId };
+  ui.request('getRevisionReceipts', 8)({ ok: true, stateRevision: 7, data: { receipts: { items: [receipt], nextCursor: after } } });
+  await first;
+  resolveLate({ ok: true, stateRevision: 7, data: { receipts: { items: [{ ...receipt, name: '过期成员' }] } } });
+  await late;
+  assert.match(ui.text(), /同名 #123456.*手工核实 · 2025.*12:34/);
+  assert.doesNotMatch(ui.text(), /过期成员|已完成/);
+  const next = ui.click('btn-next-timeline-receipts');
+  ui.request('getRevisionReceipts', 8, { after })({ ok: true, stateRevision: 7, data: { receipts: {
+    items: [{ ...receipt, source: 'agent', sessionId: 'session-654321', membershipId: 'member-c' }]
+  } } });
+  await next;
+  assert.match(ui.text(), /同名 #654321.*Agent 回执/);
+  assert.doesNotMatch(ui.text(), /手工核实|123456/);
+  const back = ui.click('btn-prev-timeline-receipts');
+  ui.request('getRevisionReceipts', 8)({ ok: true, stateRevision: 7, data: { receipts: { items: [receipt], nextCursor: after } } });
+  await back;
+  assert.match(ui.text(), /手工核实/);
+  ui.click('timeline-receipts-8');
+  assert.doesNotMatch(ui.text(), /同名/);
+  assert.equal(ui.pendingRequests.size, 0);
+});
+
+test('M08-03 opening a revision returns to the same timeline and drops any earlier confirmation', async () => {
+  const ui = await timelineUi();
+  ui.click('btn-delete-revision');
+  assert.match(ui.text(), /确认清除/);
+  const confirm = ui.events.get('btn-confirm-revision-action');
+  await ui.showTimeline();
+  const open = ui.click('timeline-revision-8');
+  ui.click('timeline-revision-8');
+  ui.request('getRevision', 8)({ ok: true, stateRevision: 7, data: { revision: {
+    ...ui.revision, ...timelineItems[0], body: '新正文'
+  } } });
+  await open;
+  assert.match(ui.text(), /新正文/);
+  ui.click('btn-revision-timeline');
+  assert.match(ui.text(), /v8 · 重发/);
+  ui.popPage();
+  assert.match(ui.text(), /旧正文/);
+  assert.doesNotMatch(ui.text(), /确认清除/);
+  await confirm();
+  assert.equal(ui.pendingRequests.size, 0);
+});
+
+test('M08-03 a denied background receipt clears cached history without closing a newer draft', async () => {
+  const ui = await timelineUi();
+  await ui.showTimeline();
+  const pending = ui.click('timeline-receipts-8');
+  const reply = ui.request('getRevisionReceipts', 8);
+  ui.state.overviewRevision = 7;
+  ui.click('btn-manage-group-top');
+  const draft = ui.state.stack.at(-1).page;
+  draft.draftName = '未提交组名';
+  ui.state.draftDirty = true;
+  ui.popPage();
+  reply({ ok: false, error: { code: 'NOT_FOUND' } });
+  await pending;
+  assert.equal(ui.state.stack.at(-1).page, draft);
+  assert.equal(ui.state.draftDirty, true);
+  assert.equal(ui.pendingRequests.size, 0);
+  assert.doesNotMatch(JSON.stringify(ui.state.stack), /旧正文|来源甲/);
+  ui.click('btn-keep-draft');
+  assert.equal(draft.draftName, '未提交组名');
+});
+
+test('M08-03 a conflict, denied read or inconsistent detail evicts the timeline and its cached anchor', async () => {
+  for (const type of ['getRevisionTimeline', 'getRevisionReceipts', 'getRevision']) {
+    const ui = await timelineUi();
+    await ui.showTimeline();
+    ui.state.revisions = ui.state.activeGroup.recentRevisions = [ui.revision];
+    const action = ui.click(type === 'getRevisionTimeline' ? 'btn-next-timeline' :
+      type === 'getRevisionReceipts' ? 'timeline-receipts-4' : 'timeline-revision-4');
+    ui.request(type, 4, type === 'getRevisionTimeline' ? { beforeSeq: 4 } : {})(type === 'getRevision'
+      ? { ok: true, stateRevision: 8, data: { revision: ui.revision } }
+      : { ok: false, error: { code: type === 'getRevisionTimeline' ? 'CONFLICT' : 'NOT_FOUND' } });
+    await action;
+    assert.equal(ui.state.stack.length, 0);
+    assert.doesNotMatch(JSON.stringify(ui.state) + ui.text(), /新格式|旧正文|来源甲/);
+    assert.match(ui.state.notice.title, /失效/);
+    const refresh = ui.takeRequest();
+    assert.equal(refresh.message.type, 'collab.snapshot');
+    refresh.resolve({ ok: true, stateRevision: 8, data: ui.snapshot('A') });
+    await setImmediate();
+    assert.equal(ui.state.stateRevision, 8);
+  }
+});
+
+test('M08-03 a failed refresh cannot leave a cleared revision on screen or in back navigation', async () => {
+  const ui = await timelineUi();
+  await ui.showTimeline();
+  const open = ui.click('timeline-revision-4');
+  ui.request('getRevision')({ ok: true, stateRevision: 7, data: { revision: ui.revision } });
+  await open;
+  const refresh = ui.refreshCollaboration();
+  ui.takeRequest().resolve({ ok: false, error: { code: 'CONFLICT' } });
+  await refresh;
+  assert.equal(ui.state.stack.length, 0);
+  assert.doesNotMatch(ui.text(), /旧正文|新格式/);
+});
+
+test('M08-03 refresh rechecks visibility before returning to a changed anchor and ignores late project replies', async () => {
+  const ui = await timelineUi();
+  await ui.showTimeline();
+  const loading = ui.click('timeline-receipts-4');
+  const late = ui.request('getRevisionReceipts');
+  const refresh = ui.refreshCollaboration();
+  ui.takeRequest().resolve({ ok: true, stateRevision: 8, data: ui.snapshot('A') });
+  await refresh;
+  assert.doesNotMatch(ui.text() + JSON.stringify(ui.state.stack), /新格式|旧正文|来源甲/);
+  const previous = ui.request('getRevisionTimeline', 4, {}, 8);
+  ui.initCollaboration({ viewId: 'new', context: ui.snapshot('A').context });
+  ui.takeRequest().resolve({ ok: true, stateRevision: 7, data: ui.snapshot('A') });
+  await setImmediate();
+  previous({ ok: true, stateRevision: 8, data: { timeline: { items: timelineItems } } });
+  late({ ok: true, stateRevision: 7, data: { receipts: { items: [receipt] } } });
+  await loading;
+  assert.equal(ui.state.stack.length, 0);
+  assert.equal(ui.state.stateRevision, 7);
+  assert.doesNotMatch(ui.text(), /新格式|旧正文|同名/);
+});
 
 test('F05 publish reserves one handoff slot and explains the transitive limit on rejection', async () => {
   const { state, events, pushPage, takeRequest, pendingRequests } = scopeUi();
