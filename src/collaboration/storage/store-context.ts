@@ -10,6 +10,7 @@ import {
   prerequisiteColumn,
   prerequisiteFields,
   revisionStatus,
+  visibleAuthorJoin,
   storeFailure,
   text,
   unchanged,
@@ -519,8 +520,7 @@ export function getRestoreBundle(
       FROM revisions r
       LEFT JOIN receipts rc ON rc.group_id = r.group_id
         AND rc.member_id = ? AND rc.seq = r.seq
-      LEFT JOIN memberships am ON am.group_id = r.group_id AND am.id = r.author_member
-      LEFT JOIN sessions author_s ON author_s.id = am.session_id
+      ${visibleAuthorJoin}
       WHERE r.group_id = ? AND r.seq IN (SELECT value FROM json_each(?))
       ORDER BY r.seq ASC
     `).all(membershipId, groupId, selected);

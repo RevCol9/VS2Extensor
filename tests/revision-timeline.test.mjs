@@ -129,6 +129,7 @@ test('handoff text follows timeline source visibility through topic, group and p
   const author = { groupId: 'main', membershipId: 'm0' };
   success(store.publishRevision({ ...revision, sourceMemberId: 'm0' }));
   success(store.publishRevision({ ...revision, subject: 'item.2', requestId: 'second', sourceMemberId: 'm2' }));
+  success(store.confirmReceipts({ groupId: 'main', membershipId: 'm1', requestId: 'ack', seqs: [1, 2], receivedAtMs: 30 }));
 
   /** @param {string} [name] */
   function checkSource(name) {
@@ -137,11 +138,16 @@ test('handoff text follows timeline source visibility through topic, group and p
     assert.equal(timeline.data.items[0].source?.name, name);
     assert.equal('authorName' in batch.data.revisions[0], name !== undefined);
     assert.deepEqual(batch.data.revisions.map(r => r.authorName), [name, 'Session 2']);
+    const restore = success(store.getRestoreBundle('s1'));
+    assert.deepEqual(restore.data.revisions.map(r => r.authorName), [name, 'Session 2']);
     const { text } = formatHandoffPayload(batch.data, batch.stateRevision);
     assert.match(text, /来源: Session 2/);
     assert.ok(text.includes(revision.body));
     if (name) assert.ok(text.includes('来源: ' + name));
-    else assert.doesNotMatch(text, /Session 0|TeamB-name/);
+    else {
+      assert.match(text, /来源未标注/);
+      assert.doesNotMatch(text, /Session 0|TeamB-name|项目管理者/);
+    }
   }
 
   checkSource('Session 0');

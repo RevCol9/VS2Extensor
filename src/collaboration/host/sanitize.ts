@@ -184,7 +184,7 @@ export function formatHandoffPayload(
 
   for (const rev of batch.revisions) {
     const riskLabel = rev.risk === 'critical' ? '关键变更 [需确认]' : '普通更新';
-    const author = rev.authorName ? ` · 来源: ${clean(rev.authorName)}` : ' · 来源: 项目管理者';
+    const author = rev.authorName ? ` · 来源: ${clean(rev.authorName)}` : ' · 来源未标注';
     lines.push(`### v${rev.seq} · ${clean(rev.title)}`);
     lines.push(`- 业务键: ${clean(rev.subject)} · 主题: ${clean(rev.topic)} · ${riskLabel}${author}`);
     if (rev.requiresSeqs?.length) lines.push('- 前置修订: ' + rev.requiresSeqs.map(seq => 'v' + seq).join('、'));
