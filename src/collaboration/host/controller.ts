@@ -93,6 +93,7 @@ export class CollaborationHostController {
     const viewId = this.activeViewId;
     if (viewId) this.deps.onPullStatus?.({ protocol: 1, type: 'collab.pullStatus', viewId, sessionId, pullStatus, pullVersion });
   });
+  private pendingTransfer?: { requestId: string };
   private readonly transfers: MemoryTransfers;
   private readonly restorePreviews: RestorePreviewStore;
   private activeViewId: string | undefined;
@@ -129,6 +130,7 @@ export class CollaborationHostController {
     this.pairing.clear();
     this.previews.clear();
     this.restorePreviews.clear();
+    this.pendingTransfer = undefined;
     this.transfers.clear();
     this.clipboard.clear();
   }
@@ -265,6 +267,12 @@ export class CollaborationHostController {
     }
 
     const versionAtStart = this.bindingVersion;
+    if (request.type === 'collab.cancelMemoryTransfer') {
+      const { previewRequestId } = request.payload;
+      if (this.pendingTransfer?.requestId === previewRequestId) this.pendingTransfer = undefined;
+      this.transfers.cancel(request.viewId, previewRequestId);
+      return successResponse(request.requestId, request.viewId, request.expectedStateRevision ?? 0, null);
+    }
     if (request.type === 'collab.selectRoot') {
       return this.handleSelectRoot(request);
     }
@@ -278,6 +286,12 @@ export class CollaborationHostController {
       return this.startPull(request, versionAtStart);
     }
 
+    // Cancellation must also cover the gap before the picker or Worker is started.
+    const pending = request.type === 'collab.previewMemoryTransfer' ? { requestId: request.requestId } : undefined;
+    if (pending) {
+      this.transfers.clear();
+      this.pendingTransfer = pending;
+    }
     const resolved = await this.ensureProject(versionAtStart);
     if (!this.isStillCurrent(request.viewId, versionAtStart)) {
       return failureResponse(request.requestId, request.viewId, 0, {
@@ -286,6 +300,12 @@ export class CollaborationHostController {
       });
     }
 
+    if (pending) {
+      if (pending !== this.pendingTransfer) {
+        return successResponse(request.requestId, request.viewId, request.expectedStateRevision ?? 0, { cancelled: true });
+      }
+      this.pendingTransfer = undefined;
+    }
     if (!resolved.ok) return unresolvedResponse(request, resolved);
 
     if (request.type === 'collab.previewMemoryTransfer' || request.type === 'collab.confirmMemoryTransfer') {
@@ -354,6 +374,12 @@ export class CollaborationHostController {
     const dispatch = async (target: Extract<ResolvedTarget, { ok: true }>) => {
       const response = await dispatchCollabCommand(request, {
         active: target.active,
+        memoryScope: {
+          sameProject: async () => this.isStillCurrent(request.viewId, versionAtStart) &&
+            await this.sameProject(target.active, versionAtStart),
+          isCurrent: () => this.isStillCurrent(request.viewId, versionAtStart) &&
+            this.activeProject === target.active && this.checkProject(this.readWorkspace().key)
+        },
         roots: target.roots,
         pulls: this.pulls,
         previews: this.previews,

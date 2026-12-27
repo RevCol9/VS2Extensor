@@ -1,3 +1,5 @@
+import { sameStrings } from '../storage/store-helpers';
+import type { RevisionLabels } from '../storage/store-labels';
 import type { OverviewQuery, RevisionSummary } from '../storage/types';
 import { MAX_PAGE_SIZE } from '../storage/validation';
 import type { ProjectConnection } from '../storage/worker-client';
@@ -35,6 +37,7 @@ export interface ActiveProjectBinding {
 
 export interface CommandRuntime {
   readonly active: ActiveProjectBinding;
+  readonly memoryScope?: { sameProject(): Promise<boolean>; isCurrent(): boolean };
   readonly roots: WorkspaceRootOption[];
   readonly previews: PreviewStore;
   readonly restorePreviews: RestorePreviewStore;
@@ -86,15 +89,22 @@ export async function buildSnapshot(
   return successResponse(requestId, viewId, result.stateRevision, data);
 }
 
-// A clear in another window can overtake a Worker snapshot in transit.
+// Resolve the project before the final read. A clear can overtake either the page or realpath.
 async function checkedMemoryPage<T>(
-  request: CollabRequest, connection: ProjectConnection, result: WorkerQueryResult<T>,
+  request: CollabRequest, runtime: CommandRuntime, result: WorkerQueryResult<T>,
   wrap: (data: T) => CollabResponseData
 ): Promise<CollabResponseMessage> {
   if (!result.ok) return mapFailure(request, result);
+  const { active: { connection }, memoryScope } = runtime;
+  const stale = () => failureResponse(request.requestId, request.viewId, 0, {
+    code: 'INVALID_VIEW', message: '项目已切换。'
+  });
+  if (!connection.isActive() || (memoryScope && !await memoryScope.sameProject())) return stale();
   const latest = await connection.query('getStateRevision');
   if (!latest.ok) return mapFailure(request, latest);
-  if (result.stateRevision !== request.expectedStateRevision || latest.stateRevision !== result.stateRevision) {
+  if (!connection.isActive() || (memoryScope && !memoryScope.isCurrent())) return stale();
+  if ((request.expectedStateRevision !== undefined && result.stateRevision !== request.expectedStateRevision) ||
+      latest.stateRevision !== result.stateRevision) {
     return failureResponse(request.requestId, request.viewId, latest.stateRevision, {
       code: 'CONFLICT', message: '共享记忆已变化，请刷新后重新查看。'
     });
@@ -102,10 +112,22 @@ async function checkedMemoryPage<T>(
   return successResponse(request.requestId, request.viewId, result.stateRevision, wrap(result.data));
 }
 
+// Match the store's NFC trimming and first spelling for SQLite NOCASE duplicates.
+function matchesLabels(input: RevisionLabels, current: RevisionLabels): boolean {
+  if (input.favorite !== current.favorite || input.category.normalize('NFC').trim() !== current.category) return false;
+  const tags = new Map<string, string>();
+  for (const raw of input.tags) {
+    const tag = raw.normalize('NFC').trim();
+    const key = tag.replace(/[A-Z]/g, letter => letter.toLowerCase());
+    if (!tags.has(key)) tags.set(key, tag);
+  }
+  return sameStrings([...tags.values()], current.tags);
+}
+
 export async function dispatchCollabCommand(
   request: Exclude<CollabRequest, { type: 'collab.selectRoot' | 'collab.openPull' | 'collab.stopPull' |
     'collab.pairSession' | 'collab.unpairSession' | 'collab.compactCodex' |
-    'collab.previewMemoryTransfer' | 'collab.confirmMemoryTransfer' }>,
+    'collab.previewMemoryTransfer' | 'collab.confirmMemoryTransfer' | 'collab.cancelMemoryTransfer' }>,
   runtime: CommandRuntime
 ): Promise<CollabResponseMessage> {
   const { active, roots, previews, restorePreviews } = runtime;
@@ -135,32 +157,27 @@ export async function dispatchCollabCommand(
       });
     }
 
-    case 'collab.getRevision': {
-      const result = await connection.query('getRevision', request.payload);
-      if (!result.ok) return mapFailure(request, result);
-      return successResponse(request.requestId, request.viewId, result.stateRevision, {
-        revision: result.data
-      });
-    }
-
+    case 'collab.getRevision':
+      return checkedMemoryPage(request, runtime, await connection.query('getRevision', request.payload),
+        revision => ({ revision }));
     case 'collab.searchRevisions':
-      return checkedMemoryPage(request, connection, await connection.query('searchRevisions', {
+      return checkedMemoryPage(request, runtime, await connection.query('searchRevisions', {
         ...request.payload, expectedStateRevision: request.expectedStateRevision
       }), search => ({ search }));
     case 'collab.getRevisionDiff':
-      return checkedMemoryPage(request, connection, await connection.query('getRevisionDiff', {
+      return checkedMemoryPage(request, runtime, await connection.query('getRevisionDiff', {
         ...request.payload, expectedStateRevision: request.expectedStateRevision
       }), diff => ({ diff }));
     case 'collab.getRevisionGraph':
-      return checkedMemoryPage(request, connection, await connection.query('getRevisionGraph', {
+      return checkedMemoryPage(request, runtime, await connection.query('getRevisionGraph', {
         ...request.payload, expectedStateRevision: request.expectedStateRevision
       }), graph => ({ graph }));
     case 'collab.getRevisionImpact':
-      return checkedMemoryPage(request, connection, await connection.query('getRevisionImpact', {
+      return checkedMemoryPage(request, runtime, await connection.query('getRevisionImpact', {
         ...request.payload, expectedStateRevision: request.expectedStateRevision
       }), impact => ({ impact }));
     case 'collab.getRevisionLabels':
-      return checkedMemoryPage(request, connection, await connection.query('getRevisionLabels', {
+      return checkedMemoryPage(request, runtime, await connection.query('getRevisionLabels', {
         ...request.payload, expectedStateRevision: request.expectedStateRevision
       }), labels => ({ labels }));
 
@@ -170,6 +187,18 @@ export async function dispatchCollabCommand(
       }, request.requestId);
       if (!result.ok) return mapFailure(request, result);
       const { groupId, seq } = request.payload;
+      if (result.replayed) {
+        // A prior commit proves the request ran, not that another window kept its labels.
+        const expectedStateRevision = result.stateRevision;
+        const current = await connection.query('getRevisionLabels', { groupId, seq, expectedStateRevision });
+        if (!current.ok) return mapFailure(request, current);
+        if (!matchesLabels(request.payload, current.data)) {
+          return failureResponse(request.requestId, request.viewId, current.stateRevision, {
+            code: 'CONFLICT', message: '分类与标签已变化，请刷新后重新核对。'
+          });
+        }
+        return checkedMemoryPage({ ...request, expectedStateRevision }, runtime, current, () => ({ groupId, seq }));
+      }
       return successResponse(request.requestId, request.viewId, result.stateRevision, { groupId, seq });
     }
 

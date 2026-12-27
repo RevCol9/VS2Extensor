@@ -239,6 +239,12 @@ function decodePayload(
       return invalid(requestId, viewId, 'Invalid memory request.');
     }
 
+    case 'collab.cancelMemoryTransfer':
+      if (!hasOnlyKeys(payload, ['previewRequestId']) || !isOpaqueId(payload.previewRequestId)) {
+        return invalid(requestId, viewId, 'Invalid transfer cancellation.');
+      }
+      return { ok: true, request: { ...envelope, type, payload: { previewRequestId: payload.previewRequestId } } };
+
     case 'collab.previewMemoryTransfer':
     case 'collab.confirmMemoryTransfer': {
       const { groupId, direction, previewId } = payload;
