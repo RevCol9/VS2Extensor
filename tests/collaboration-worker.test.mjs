@@ -382,6 +382,147 @@ test('M08-03 worker requires a snapshot version and rejects forged timeline sele
   assert.equal(state.data, published.stateRevision);
 });
 
+/** @param {import('node:test').TestContext} t */
+async function setupPendingWorker(t) {
+  requireBuiltWorker();
+  const root = await mkdtemp(join(tmpdir(), 'extensor-pending-'));
+  const client = new CollaborationWorkerClient(workerPath);
+  t.after(async () => {
+    await client.dispose();
+    await rm(root, { recursive: true, force: true });
+  });
+  const opened = await client.open(root, PROJECT_ID);
+  assert.ok(opened.ok);
+  const connection = opened.data;
+  assert.ok((await connection.mutate('createGroup', { id: 'g', name: 'Model' })).ok);
+  assert.ok((await connection.mutate('createSession', { id: 's', name: '后处理', agent: 'Codex', role: 'private' })).ok);
+  const joined = await connection.mutate('joinGroup', {
+    groupId: 'g', membershipId: 'm', sessionId: 's', topics: ['api'], joinedAtMs: 1
+  });
+  assert.ok(joined.ok);
+  return { connection, query: { groupId: 'g', expectedStateRevision: joined.stateRevision } };
+}
+
+test('M08-04 worker rejects stale or forged pending queries and keeps mutations separate', async t => {
+  const { connection, query } = await setupPendingWorker(t);
+  const after = { seq: 1, membershipId: 'm' };
+  const empty = await connection.query('getPendingPage', query);
+  assert.ok(empty.ok);
+  assert.deepEqual(empty.data, { counts: { approval: 0, verify: 0, blocked: 0 }, items: [] });
+  for (const extra of [
+    { expectedStateRevision: undefined }, { expectedStateRevision: -1 }, { groupId: '' }, { membershipId: '' },
+    { kind: 'received' }, { limit: 0 }, { limit: 101 }, { offset: 1 }, { seq: 1 }, { beforeSeq: 1 },
+    { sessionId: 's' }, { projectId: PROJECT_ID }, { actor: 'manager' }, { bindingId: 'private' },
+    { after: null }, { after: { seq: 1 } }, { after: { ...after, seq: 0 } }, { after: { ...after, seq: 1.5 } },
+    { after: { ...after, membershipId: '' } }, { after: { ...after, owner: 'private' } },
+    { after: { receivedAtMs: 1, membershipId: 'm' } }, { after, membershipId: 'other' }
+  ]) {
+    // @ts-expect-error Exercise malformed structured clones at the Worker boundary.
+    const result = await connection.query('getPendingPage', { ...query, ...extra });
+    assert.ok(!result.ok && result.code === 'INVALID_INPUT', JSON.stringify(extra));
+  }
+  // @ts-expect-error A query cannot be dispatched as a write.
+  const write = await connection.mutate('getPendingPage', query);
+  assert.ok(!write.ok && write.code === 'INVALID_INPUT');
+  const published = await connection.mutate('publishRevision', {
+    ...query, subject: 'model', title: '检测框', body: 'private-body', topic: 'api', status: 'active',
+    risk: 'critical', publishedAtMs: 1
+  });
+  assert.ok(published.ok);
+  const active = { ...query, expectedStateRevision: published.stateRevision };
+  const forged = { ...active, membershipId: 'm', seqs: [1], receivedAtMs: 1, after };
+  const receipt = await connection.mutate('confirmReceipts', forged);
+  assert.ok(!receipt.ok && receipt.code === 'INVALID_INPUT');
+  const pending = await connection.query('getPendingPage', active);
+  assert.ok(pending.ok && pending.data.counts.approval === 1);
+  const paused = await connection.mutate('saveProfile', {
+    id: 's', mode: 'paused', expectedStateRevision: active.expectedStateRevision
+  });
+  assert.ok(paused.ok);
+  const stale = await connection.query('getPendingPage', { ...active, after });
+  assert.ok(!stale.ok && stale.code === 'CONFLICT' && !('data' in stale));
+  const hidden = await connection.query('getPendingPage', { ...query, expectedStateRevision: paused.stateRevision });
+  assert.ok(hidden.ok);
+  assert.deepEqual(hidden.data, empty.data);
+  const left = await connection.mutate('leaveGroup', { groupId: 'g', membershipId: 'm', leftAtMs: 2 });
+  assert.ok(left.ok);
+  const gone = await connection.query('getPendingPage', {
+    ...query, membershipId: 'm', expectedStateRevision: left.stateRevision
+  });
+  assert.ok(!gone.ok && gone.code === 'NOT_FOUND' && !('data' in gone));
+});
+
+test('M08-04 worker pages count the whole scope, recheck expiry and never write delivery state', async t => {
+  const { connection, query } = await setupPendingWorker(t);
+  const db = new DatabaseSync(connection.databasePath);
+  try {
+    // Legacy dependencies beyond the publication limit and transport evidence at a fixed snapshot.
+    db.exec(`
+      INSERT INTO groups VALUES ('other', 'Other');
+      INSERT INTO sessions(id, agent, name, role) VALUES ('other-s', 'Codex', 'Other', 'private');
+      INSERT INTO memberships VALUES ('other', 'other-m', 'other-s', 1, NULL);
+      INSERT INTO subscriptions VALUES ('other', 'other-m', 'api');
+      INSERT INTO revisions(group_id, seq, subject, topic, title, body, critical, status, published_ms)
+        VALUES ('other', 100, 'model', 'api', 'other-title', 'other-body', 1, 'active', 1);
+      WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 103)
+      INSERT INTO revisions(group_id, seq, subject, topic, title, body, critical, status, published_ms)
+        SELECT 'g', n, 'subject-' || n, 'api', 'item-' || n, 'private-body', 0,
+          CASE n WHEN 102 THEN 'review' WHEN 103 THEN 'withdrawn' ELSE 'active' END, n FROM numbers;
+      INSERT INTO revision_dependencies SELECT 'g', 101, seq FROM revisions WHERE group_id = 'g' AND seq <= 100;
+      INSERT INTO bindings VALUES ('s', 'b', 'local:test', 'codex', 'private-install', 'private-session', '', 'owner');
+      INSERT INTO approvals SELECT 'g', 'm', seq, 'b', hex(zeroblob(32)), 9007199254740991
+        FROM revisions WHERE group_id = 'g' AND seq IN (99, 100);
+      INSERT INTO context_claims(group_id, member_id, seq, binding_id, plan_id, owner, digest, lease_until_ms, outcome)
+        SELECT 'g', 'm', seq, 'b', 'plan-' || seq, 'owner', hex(zeroblob(32)),
+          CASE WHEN seq = 99 THEN 9007199254740991 END,
+          CASE seq WHEN 97 THEN 'failed' WHEN 98 THEN 'unknown' END FROM revisions WHERE seq BETWEEN 97 AND 99;
+    `);
+    const version = db.prepare('PRAGMA data_version');
+    const before = version.get();
+    const foreign = await connection.query('getPendingPage', { ...query, membershipId: 'other-m' });
+    assert.ok(!foreign.ok && foreign.code === 'NOT_FOUND' && !('data' in foreign));
+    const first = await connection.query('getPendingPage', query);
+    assert.ok(first.ok);
+    assert.equal(first.stateRevision, query.expectedStateRevision);
+    const counts = { approval: 96, verify: 4, blocked: 1 };
+    assert.deepEqual(first.data.counts, counts);
+    assert.deepEqual(first.data.items.map(item => item.seq), Array.from({ length: 20 }, (_, i) => 101 - i));
+    assert.deepEqual(first.data.nextCursor, { seq: 82, membershipId: 'm' });
+    const member = { membershipId: 'm', sessionId: 's', name: '后处理', agent: 'Codex' };
+    assert.deepEqual(first.data.items[0], { ...member, seq: 101, title: 'item-101', kind: 'blocked', reason: 'overflow' });
+    const approvals = await connection.query('getPendingPage', { ...query, kind: 'approval', limit: 100 });
+    assert.ok(approvals.ok);
+    assert.deepEqual(approvals.data.counts, counts);
+    assert.deepEqual(approvals.data.items.map(item => item.seq), Array.from({ length: 96 }, (_, i) => 96 - i));
+    const filter = /** @type {const} */ ({ ...query, membershipId: 'm', kind: 'verify' });
+    const top = await connection.query('getPendingPage', { ...filter, limit: 1 });
+    assert.ok(top.ok);
+    const after = { seq: 100, membershipId: 'm' };
+    assert.deepEqual(top.data, { counts, nextCursor: after, items: [
+      { ...member, seq: 100, title: 'item-100', kind: 'verify', reason: 'authorized' }
+    ] });
+    assert.deepEqual(version.get(), before);
+
+    // Expire the grant without advancing state_rev. The lease still precedes the send barrier.
+    db.exec('UPDATE approvals SET expires_ms = 1 WHERE seq = 99');
+    const expired = version.get();
+    const remaining = await connection.query('getPendingPage', { ...filter, after, limit: 100 });
+    assert.ok(remaining.ok);
+    assert.equal(remaining.stateRevision, query.expectedStateRevision);
+    const updated = { approval: 97, verify: 3, blocked: 1 };
+    assert.deepEqual(remaining.data, { counts: updated, items: [
+      { ...member, seq: 98, title: 'item-98', kind: 'verify', reason: 'unknown' },
+      { ...member, seq: 97, title: 'item-97', kind: 'verify', reason: 'failed' }
+    ] });
+    const detail = await connection.query('getSessionPage', { sessionId: 's', beforeSeq: 50, limit: 1 });
+    assert.ok(detail.ok);
+    assert.deepEqual(detail.data.inbox?.pendingCounts, updated);
+    assert.deepEqual(version.get(), expired);
+  } finally {
+    db.close();
+  }
+});
+
 test('worker rejects unknown message types and obsolete generations before dispatch', async () => {
   const root = await mkdtemp(join(tmpdir(), 'extensor-protocol-'));
   const worker = new Worker(workerPath);

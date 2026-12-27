@@ -357,6 +357,32 @@ test('M08-03 timeline reads require the envelope revision and accept only their 
   }
 });
 
+test('M08-04 pending reads require an envelope revision and a cursor in the selected scope', () => {
+  const payload = { groupId: 'g' };
+  const request = { protocol: 1, type: 'collab.getPendingPage', requestId: 'req', viewId: 'v', payload };
+  const valid = { ...request, expectedStateRevision: 0 };
+  const after = { seq: 2, membershipId: 'm' };
+  assert.equal(decodeCollabRequest(request).ok, false);
+  const filters = ['approval', 'verify', 'blocked'].map(kind => ({ kind, membershipId: 'm', after, limit: 100 }));
+  for (const extra of [{}, ...filters]) {
+    const message = { ...valid, payload: { ...payload, ...extra } };
+    assert.deepEqual(decodeCollabRequest(message), { ok: true, request: message });
+  }
+  for (const extra of [
+    { groupId: '' }, { expectedStateRevision: 0 }, { kind: 'ready' }, { membershipId: '' }, { membershipId: 'other', after },
+    { limit: 0 }, { limit: 101 }, { offset: 1 }, { beforeSeq: 3 }, { after: null }, { after: { seq: 2 } },
+    { after: { ...after, seq: 0 } }, { after: { ...after, seq: 1.5 } }, { after: { ...after, membershipId: '' } },
+    { after: { receivedAtMs: 1, membershipId: 'm' } }, { after: { ...after, sessionId: 's' } },
+    { sessionId: 's' }, { actor: 'manager' }, { projectId: 'p' }, { bindingId: 'b' }, { pendingOnly: true }
+  ]) {
+    const decoded = decodeCollabRequest({ ...valid, payload: { ...payload, ...extra } });
+    assert.ok(!decoded.ok && decoded.error.code === 'INVALID_INPUT', JSON.stringify(extra));
+  }
+  const receipt = { ...valid, type: 'collab.confirmReceipt', payload: { ...payload, membershipId: 'm', seqs: [2] } };
+  assert.ok(decodeCollabRequest(receipt).ok);
+  assert.equal(decodeCollabRequest({ ...receipt, payload: { ...receipt.payload, after } }).ok, false);
+});
+
 test('F07 joining during an overview read never shows one session as both independent and a member', async t => {
   const env = await setupHost(t);
   const view = 'overview';
@@ -1135,11 +1161,11 @@ async function setupPullStatus(t) {
   return { env, view, sessionId, peer, bind, send, start, status, messages };
 }
 
-test('M08-03 model history shows actual acknowledgements without granting the new format to postprocessing', async t => {
+/** @param {import('node:test').TestContext} t */
+async function setupModelHandoff(t) {
   const { env, view, sessionId, peer, start } = await setupPullStatus(t);
   const { connection, bindingId, owner } = await start();
   const target = { groupId: 'g', membershipId: 'm' };
-  const anchor = { groupId: 'g', seq: 1 };
   assert.ok((await env.send(view, 'collab.saveProfile', { sessionId, name: '后处理', workNote: 'private-note' })).ok);
   assert.ok((await peer.mutate('createSession', {
     id: 'model', name: '模型优化', agent: 'Codex', role: 'private-role'
@@ -1157,17 +1183,28 @@ test('M08-03 model history shows actual acknowledgements without granting the ne
     ...model, subject: 'postprocess.nms', title: '后处理', body: 'nms_iou_threshold = 0.45',
     requiresSeqs: [1], publishedAtMs: 2
   })).ok);
-  assert.ok((await peer.mutate('publishRevision', {
+  const control = await peer.mutate('publishRevision', {
     ...model, subject: 'other.run', title: '检测框', body: 'hidden-control', publishedAtMs: 3
-  })).ok);
-  const preview = await env.send(view, 'collab.preview', { ...target, seqs: [1, 2] });
-  assert.ok(preview.ok && preview.data && 'previewId' in preview.data);
-  const approved = await env.send(view, 'collab.approveContext', { previewId: preview.data.previewId, criticalSeqs: [] });
-  assert.ok(approved.ok);
+  });
+  assert.ok(control.ok);
+  async function approve(/** @type {number[]} */ seqs) {
+    const preview = await env.send(view, 'collab.preview', { ...target, seqs });
+    assert.ok(preview.ok && preview.data && 'previewId' in preview.data);
+    const approved = await env.send(view, 'collab.approveContext', { previewId: preview.data.previewId, criticalSeqs: [] });
+    assert.ok(approved.ok);
+    return approved;
+  }
+  return { env, view, sessionId, peer, connection, channel: { bindingId, owner }, target, model, approve,
+    stateRevision: control.stateRevision };
+}
+
+test('M08-03 model history shows actual acknowledgements without granting the new format to postprocessing', async t => {
+  const { env, view, sessionId, peer, connection, channel, model, approve } = await setupModelHandoff(t);
+  const anchor = { groupId: 'g', seq: 1 };
+  const approved = await approve([1, 2]);
   const before = await env.send(view, 'collab.getRevisionTimeline', anchor, approved.stateRevision);
   assert.ok(before.ok && before.data && 'timeline' in before.data);
   assert.equal(before.data.timeline.items[0].receiptCount, 0);
-  const channel = { bindingId, owner };
   const budget = { ...channel, tokens: 4096, deadline: Date.now() + 30_000 };
   const claim = await connection.mutate('pull', { ...budget, action: 'claim' });
   assert.ok(claim.ok && claim.data && typeof claim.data === 'object');
@@ -1308,6 +1345,164 @@ test('M08-03 both cursors expire on membership changes and deleted anchors canno
     const denied = await env.send('untrusted', type, { groupId: 'g', seq: 2 }, cleared.stateRevision);
     assert.ok(!denied.ok && denied.error.code === 'UNTRUSTED');
   }
+});
+
+test('M08-04 postprocessing tracks approval, sending and Agent receipts through a model replacement', async t => {
+  const { env, view, sessionId, peer, connection, channel, target, model, approve, stateRevision } =
+    await setupModelHandoff(t);
+  /** @typedef {import('../src/collaboration/storage/store-pending').PendingPage['items']} PendingItems */
+  const box = /** @type {const} */ ({
+    seq: 1, title: '检测框', membershipId: 'm', sessionId, name: '后处理', agent: 'Codex', kind: 'approval'
+  });
+  const nms = { ...box, seq: 2, title: '后处理' };
+  const control = { ...box, seq: 3 };
+  /** @param {'authorized' | 'unknown' | 'handedOff'} reason @returns {PendingItems} */
+  const verifying = reason => [control, { ...nms, kind: 'verify', reason }, { ...box, kind: 'verify', reason }];
+
+  /** @param {number} revision @param {number} received @param {PendingItems} items */
+  async function check(revision, received, items) {
+    const [page, detail] = await Promise.all([
+      env.send(view, 'collab.getPendingPage', target, revision),
+      env.send(view, 'collab.getSession', { sessionId, limit: 1 })
+    ]);
+    assert.ok(page.ok && detail.ok && detail.data && 'inbox' in detail.data && detail.data.inbox);
+    assert.equal(page.stateRevision, revision);
+    assert.equal(detail.stateRevision, revision);
+    const counts = { approval: 0, verify: 0, blocked: 0 };
+    for (const item of items) counts[item.kind]++;
+    assert.deepEqual(page.data, { pending: { counts, items } });
+    assert.deepEqual(detail.data.inbox.pendingCounts, counts);
+    assert.deepEqual(detail.data.inbox.counts, { total: 3, approval: 3 - received, received, ready: 0, paused: 0 });
+    assert.doesNotMatch(JSON.stringify(page), /private-|binding|owner|xyxy|cxcywh|hidden-control|nms_iou_threshold/i);
+  }
+
+  const budget = () => ({ ...channel, tokens: 4096, deadline: Date.now() + 30_000 });
+  const claim = () => connection.mutate('pull', { ...budget(), action: 'claim' });
+  await check(stateRevision, 0, [control, nms, box]);
+  const denied = await claim();
+  assert.ok(denied.ok && denied.data === null);
+  const { stateRevision: version } = await approve([1, 2]);
+  await check(version, 0, verifying('authorized'));
+  const leased = await claim();
+  assert.ok(leased.ok && leased.data && typeof leased.data === 'object');
+  const { planId } = leased.data;
+  assert.deepEqual(leased.data, { planId });
+  await check(version, 0, verifying('authorized'));
+  const sent = await connection.mutate('pull', { ...budget(), action: 'send', planId });
+  assert.ok(sent.ok && sent.data && typeof sent.data === 'object' && 'seqs' in sent.data);
+  assert.deepEqual(sent.data.seqs, [1, 2]);
+  assert.match(sent.data.text, /xyxy/);
+  assert.match(sent.data.text, /nms_iou_threshold = 0.45/);
+  assert.doesNotMatch(sent.data.text, /hidden-control|private-/);
+  await check(version, 0, verifying('unknown'));
+  const settled = await connection.mutate('pull', {
+    ...channel, action: 'settle', planId, seqs: [1, 2], outcome: 'handedOff'
+  });
+  assert.ok(settled.ok && settled.data === true);
+  const forged = await connection.mutate('pull', { ...channel, action: 'ack', planId, seqs: [2, 3] });
+  assert.ok(forged.ok && forged.data === null);
+  const handedOff = verifying('handedOff');
+  await check(version, 0, handedOff);
+  for (const [seq, received] of [[1, 1], [1, 1], [2, 2]]) {
+    const ack = await connection.mutate('pull', { ...channel, action: 'ack', planId, seqs: [seq] });
+    assert.ok(ack.ok && ack.data === true);
+    await check(version + received, received, handedOff.filter(item => item.seq > seq));
+  }
+
+  const changed = await peer.mutate('publishRevision', {
+    ...model, baseSeq: 1, title: '新检测框', body: 'cxcywh', publishedAtMs: 4
+  });
+  assert.ok(changed.ok);
+  const nextBox = { ...box, seq: 4, title: '新检测框' };
+  const blocked = /** @type {const} */ ({ ...nms, kind: 'blocked', reason: 'unavailable', received: true });
+  await check(changed.stateRevision, 1, [nextBox, control, blocked]);
+  const filtered = await env.send(view, 'collab.getPendingPage', { ...target, kind: 'blocked' }, changed.stateRevision);
+  assert.ok(filtered.ok);
+  assert.deepEqual(filtered.data, { pending: { counts: { approval: 2, verify: 0, blocked: 1 }, items: [blocked] } });
+  const receipts = await env.send(view, 'collab.getRevisionReceipts', { groupId: 'g', seq: 2 }, changed.stateRevision);
+  assert.ok(receipts.ok && receipts.data && 'receipts' in receipts.data);
+  assert.deepEqual(receipts.data.receipts.items.map(r => [r.membershipId, r.source]), [['m', 'agent']]);
+  const retry = await claim();
+  assert.ok(retry.ok && retry.data === null);
+  const fixed = await peer.mutate('publishRevision', {
+    ...model, subject: 'postprocess.nms', baseSeq: 2, requiresSeqs: [4], publishedAtMs: 5,
+    title: '转换后再做 NMS', body: 'cxcywh -> xyxy'
+  });
+  assert.ok(fixed.ok);
+  await check(fixed.stateRevision, 0, [{ ...nms, seq: 5, title: '转换后再做 NMS' }, nextBox, control]);
+  const renewed = await approve([4, 5]);
+  const next = await claim();
+  assert.ok(next.ok && next.data && typeof next.data === 'object');
+  const revised = await connection.mutate('pull', { ...budget(), action: 'send', planId: next.data.planId });
+  assert.ok(revised.ok && revised.data && typeof revised.data === 'object' && 'seqs' in revised.data);
+  assert.deepEqual(revised.data.seqs, [4, 5]);
+  assert.match(revised.data.text, /cxcywh/);
+  assert.doesNotMatch(revised.data.text, /hidden-control|nms_iou_threshold|private-/);
+  const ack = await connection.mutate('pull', { ...channel, action: 'ack', planId: next.data.planId, seqs: [4, 5] });
+  assert.ok(ack.ok && ack.data === true);
+  await check(renewed.stateRevision + 1, 2, [control]);
+  assert.deepEqual(env.clipboardWrites, []);
+});
+
+test('M08-04 pending pages isolate memberships, hidden ancestors and stale views', async t => {
+  const { env, view, peer, sessionId } = await setupPullStatus(t);
+  const group = { groupId: 'g' };
+  const twin = { ...group, membershipId: 'a' };
+  assert.ok((await peer.mutate('createSession', {
+    id: 'twin', name: 'A', agent: 'Codex', role: 'private-role', mode: 'auto'
+  })).ok);
+  assert.ok((await peer.mutate('joinGroup', { ...twin, sessionId: 'twin', topics: ['model', 'api'], joinedAtMs: 1 })).ok);
+  const revision = /** @type {const} */ ({ ...group, status: 'active', topic: 'api', risk: 'normal', publishedAtMs: 1 });
+  for (const fields of [
+    { subject: 'model', topic: 'model', title: 'hidden-title' },
+    { subject: 'bridge', sourceMemberId: 'm', title: '转换', requiresSeqs: [1] },
+    { subject: 'post', title: '后处理', requiresSeqs: [2] }
+  ]) {
+    assert.ok((await peer.mutate('publishRevision', { ...revision, ...fields, body: 'private-body' })).ok);
+  }
+  const critical = await peer.mutate('publishRevision', {
+    ...revision, subject: 'risk', title: '阈值', risk: 'critical', body: 'critical-value'
+  });
+  assert.ok(critical.ok);
+  const version = critical.stateRevision;
+  const type = 'collab.getPendingPage';
+  const first = await env.send(view, type, { ...group, limit: 1 }, version);
+  const counts = { approval: 2, verify: 0, blocked: 1 };
+  const after = { seq: 4, membershipId: 'a' };
+  const manual = { ...after, sessionId: 'twin', name: 'A', agent: 'Codex', title: '阈值', kind: 'approval' };
+  assert.ok(first.ok);
+  assert.deepEqual(first.data, { pending: { counts, items: [manual], nextCursor: after } });
+  const next = await env.send(view, type, { ...group, after }, version);
+  const own = { ...manual, membershipId: 'm', sessionId };
+  assert.ok(next.ok);
+  assert.deepEqual(next.data, { pending: { counts, items: [
+    own, { ...own, seq: 3, title: '后处理', kind: 'blocked', reason: 'unavailable' }
+  ] } });
+  const scoped = await env.send(view, type, twin, version);
+  assert.ok(scoped.ok);
+  assert.deepEqual(scoped.data, { pending: { counts: { approval: 1, verify: 0, blocked: 0 }, items: [manual] } });
+  const preview = await env.send(view, 'collab.preview', { ...twin, seqs: [4] });
+  assert.ok(preview.ok && preview.data && 'previewId' in preview.data && !('approval' in preview.data));
+  const grant = await env.send(view, 'collab.approveContext', { previewId: preview.data.previewId, criticalSeqs: [4] });
+  assert.ok(!grant.ok && grant.error.code === 'PREVIEW_STALE');
+
+  const subscribed = await peer.mutate('setSubscriptions', { ...group, membershipId: 'm', topics: ['api', 'model'] });
+  assert.ok(subscribed.ok);
+  const stale = await env.send(view, type, { ...group, after }, version);
+  assert.ok(!stale.ok && stale.error.code === 'CONFLICT' && !('data' in stale));
+  const visible = await env.send(view, type, { ...group, membershipId: 'm', kind: 'blocked' }, subscribed.stateRevision);
+  assert.ok(visible.ok);
+  assert.deepEqual(visible.data, { pending: { counts: { approval: 3, verify: 0, blocked: 0 }, items: [] } });
+  const left = await env.send(view, 'collab.leave', twin);
+  assert.ok(left.ok);
+  for (const payload of [twin, { groupId: 'missing' }]) {
+    const missing = await env.send(view, type, payload, left.stateRevision);
+    assert.ok(!missing.ok && missing.error.code === 'NOT_FOUND' && !('data' in missing));
+  }
+  env.setTrusted(false);
+  env.controller.bindView('untrusted');
+  const denied = await env.send('untrusted', type, group, left.stateRevision);
+  assert.ok(!denied.ok && denied.error.code === 'UNTRUSTED' && !('data' in denied));
 });
 
 test('M08-02 natural close notifies the current view, while explicit stop returns to bound', async t => {

@@ -1,8 +1,9 @@
 import type { ProjectConnection } from '../../src/collaboration/storage/worker-client';
 import type { WorkerCommand } from '../../src/collaboration/storage/worker-protocol';
+import type { PendingCounts, PendingPage } from '../../src/collaboration/storage/store-pending';
 import type { RevisionReceiptPage, RevisionTimelinePage } from '../../src/collaboration/storage/store-timeline';
 import type { RestoreBundle, SessionPage } from '../../src/collaboration/storage/types';
-import type { ReceiptCursor } from '../../src/collaboration/storage/validation';
+import type { PendingCursor, ReceiptCursor } from '../../src/collaboration/storage/validation';
 
 // Compile only. An unused @ts-expect-error makes typecheck fail if an API is widened.
 declare const connection: ProjectConnection;
@@ -11,6 +12,7 @@ declare function expectType<T>(value: T): void;
 const page = await connection.query('getSessionPage', { sessionId: 's', pendingOnly: true });
 if (page.ok) {
   expectType<SessionPage>(page.data);
+  expectType<PendingCounts | undefined>(page.data.inbox?.pendingCounts);
   // @ts-expect-error a page is not a restore bundle
   expectType<RestoreBundle>(page.data);
 }
@@ -37,6 +39,44 @@ await connection.query('getRevisionReceipts', anchor);
 await connection.query('getRevisionReceipts', { ...target, after: { name: 'A', id: 'm' } });
 // @ts-expect-error the subject is resolved from the anchor
 expectType<WorkerCommand>({ type: 'query', operation: 'getRevisionTimeline', payload: { ...target, subject: 'x' } });
+
+const scope = { groupId: 'g', expectedStateRevision: 0 };
+const cursor: PendingCursor = { seq: 1, membershipId: 'm' };
+const pending = await connection.query('getPendingPage', {
+  ...scope, membershipId: 'm', kind: 'verify', after: cursor, limit: 1
+});
+if (pending.ok) {
+  expectType<PendingPage>(pending.data);
+  expectType<PendingCounts>(pending.data.counts);
+  expectType<PendingCursor | undefined>(pending.data.nextCursor);
+  const item = pending.data.items[0];
+  expectType<'approval' | 'verify' | 'blocked'>(item.kind);
+  expectType<'unavailable' | 'overflow' | 'handedOff' | 'failed' | 'unknown' | 'authorized' | undefined>(item.reason);
+  expectType<true | undefined>(item.received);
+  // @ts-expect-error only the Host wraps the page
+  pending.data.pending;
+  // @ts-expect-error pending summaries cannot deliver content
+  item.body;
+  // @ts-expect-error even a blocked item cannot reveal its prerequisites
+  item.requiresSeqs;
+  // @ts-expect-error private binding identity stays out of pending summaries
+  item.bindingId;
+  // @ts-expect-error private session notes stay out of pending summaries
+  item.workNote;
+}
+// @ts-expect-error pending pages require a snapshot revision
+await connection.query('getPendingPage', { groupId: 'g' });
+// @ts-expect-error a receipt cursor cannot page pending items
+await connection.query('getPendingPage', { ...scope, after });
+// @ts-expect-error inbox readiness is not a pending kind
+await connection.query('getPendingPage', { ...scope, kind: 'ready' });
+// @ts-expect-error member filtering cannot be replaced with a session selector
+expectType<WorkerCommand>({ type: 'query', operation: 'getPendingPage', payload: { ...scope, sessionId: 's' } });
+// @ts-expect-error pending pages are read-only
+await connection.mutate('getPendingPage', scope);
+const receiptWrite = { ...scope, membershipId: 'm', seqs: [1], receivedAtMs: 1 };
+// @ts-expect-error a pending cursor must never extend the receipt write contract
+expectType<WorkerCommand>({ type: 'mutate', requestId: 'r', operation: 'confirmReceipts', payload: { ...receiptWrite, after: cursor } });
 
 // @ts-expect-error a raw query must carry the payload for its specific operation
 expectType<WorkerCommand>({ type: 'query', operation: 'getRestoreBundle', payload: { groupId: 'g' } });
