@@ -5,6 +5,7 @@ import { join, normalize } from 'node:path';
 import { cpus, platform, release, totalmem } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Worker } from 'node:worker_threads';
+import type { UsageSnapshot } from '../../src/shared/types';
 
 interface HostCommand {
   id: string;
@@ -14,12 +15,19 @@ interface HostCommand {
   command?: string;
 }
 
-interface ScanRecord {
-  at: number;
-  durationMs: number;
-  totalRecords: number;
-  scope: string;
-  ok: boolean;
+export function scanRecord(snapshot: UsageSnapshot) {
+  const result = { at: Date.now(), durationMs: snapshot.durationMs, ok: snapshot.ok };
+  if (!snapshot.ok) return { ...result, code: snapshot.code };
+  return {
+    ...result,
+    scope: snapshot.scope,
+    totalRecords: snapshot.totalRecords,
+    totalRequests: snapshot.data.totalRequests,
+    totalTokens: snapshot.data.totalTokens,
+    codexRecords: snapshot.providers.find(provider => provider.providerId === 'codex')?.recordCount,
+    healthy: snapshot.providers.every(provider => provider.status === 'ok' && !provider.stale),
+    cacheHits: snapshot.data.models.find(model => model.model === 'vsix-cache-hit')?.requests ?? 0
+  };
 }
 
 export async function run(): Promise<void> {
@@ -40,7 +48,7 @@ export async function run(): Promise<void> {
   const workers = new Set<Worker>();
   let totalWorkersSpawned = 0;
   let peakLiveWorkers = 0;
-  const scans: ScanRecord[] = [];
+  const scans: ReturnType<typeof scanRecord>[] = [];
 
   const trackWorker = (worker: Worker) => {
     totalWorkersSpawned += 1;
@@ -49,16 +57,8 @@ export async function run(): Promise<void> {
     if (live > peakLiveWorkers) peakLiveWorkers = live;
     worker.on('message', response => {
       if (response && typeof response === 'object' && 'type' in response && response.type === 'result') {
-        const snap = (response as { snapshot?: Record<string, unknown> }).snapshot;
-        if (snap) {
-          scans.push({
-            at: Date.now(),
-            durationMs: Number(snap.durationMs) || 0,
-            totalRecords: Number(snap.totalRecords) || 0,
-            scope: String(snap.scope || ''),
-            ok: Boolean(snap.ok)
-          });
-        }
+        const snap = (response as { snapshot?: UsageSnapshot }).snapshot;
+        if (snap) scans.push(scanRecord(snap));
       }
     });
     worker.on('exit', () => {

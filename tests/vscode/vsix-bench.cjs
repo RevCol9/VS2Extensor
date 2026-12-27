@@ -1,18 +1,31 @@
 const assert = require('node:assert/strict');
-const { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
+const { existsSync, readFileSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
+/** @typedef {import('puppeteer-core').Page} Page */
+/** @typedef {import('puppeteer-core').Frame} Frame */
+/** @typedef {ReturnType<typeof createHarness>} Harness */
+/** @typedef {Pick<Harness, 'wait' | 'hostCall'>} ScanHarness */
+
+/** @param {number[]} values */
 function stats(values) {
   const sorted = values.slice().sort((a, b) => a - b);
-  const at = p => +sorted[Math.max(0, Math.ceil(sorted.length * p) - 1)].toFixed(2);
+  const at = (/** @type {number} */ p) => +sorted[Math.max(0, Math.ceil(sorted.length * p) - 1)].toFixed(2);
   return { n: sorted.length, p50: at(0.5), p95: at(0.95), max: at(1) };
 }
 
+/**
+ * @param {typeof import('puppeteer-core')} puppeteer
+ * @param {string} root
+ * @param {import('node:child_process').ChildProcess} child
+ */
 function createHarness(puppeteer, root, child) {
   let cmdSeq = 0;
+  /** @type {string[]} */
   const errors = [];
 
+  /** @template T @param {string} label @param {() => T | Promise<T>} probe */
   async function wait(label, probe, timeout = 25000) {
     const end = performance.now() + timeout;
     while (performance.now() < end) {
@@ -29,6 +42,7 @@ function createHarness(puppeteer, root, child) {
     throw new Error('Timed out waiting for ' + label);
   }
 
+  /** @param {string} action @param {{command?: string, key?: string, value?: unknown}} [extra] */
   async function hostCall(action, extra = {}) {
     const id = 'cmd-' + (++cmdSeq);
     const replyPath = join(root, 'reply.json');
@@ -55,7 +69,7 @@ function createHarness(puppeteer, root, child) {
     });
     const page = await wait('VS Code page', async () =>
       (await browser.pages()).find(p => p.url().startsWith('vscode-file://vscode-app/')), 50000);
-    page.on('pageerror', error => errors.push('pageerror: ' + error.message));
+    page.on('pageerror', error => errors.push('pageerror: ' + String(error)));
     page.on('console', message => {
       if (message.type() === 'error' && message.location().url?.startsWith('vscode-webview:')) {
         errors.push('console: ' + message.text().slice(0, 200));
@@ -65,6 +79,7 @@ function createHarness(puppeteer, root, child) {
     return { browser, page };
   }
 
+  /** @param {Page} page */
   async function findExtensorFrame(page) {
     return wait('visible Extensor Webview', async () => {
       for (const candidate of page.frames()) {
@@ -80,6 +95,7 @@ function createHarness(puppeteer, root, child) {
     }, 20000);
   }
 
+  /** @param {Page} page @param {string} selector */
   async function openSidebar(page, selector) {
     const start = performance.now();
     await page.click(selector);
@@ -90,6 +106,7 @@ function createHarness(puppeteer, root, child) {
   return { wait, hostCall, connect, findExtensorFrame, openSidebar, errors };
 }
 
+/** @param {Harness['wait']} wait @param {Frame} frame @param {string} expected @param {string} label */
 async function waitText(wait, frame, expected, label, timeout = 20000) {
   return wait(label || ('text: ' + expected), async () => {
     const text = await frame.evaluate(() => document.body.innerText);
@@ -97,10 +114,11 @@ async function waitText(wait, frame, expected, label, timeout = 20000) {
   }, timeout);
 }
 
+/** @param {Frame} frame @param {string} label */
 async function selectRoot(frame, label) {
   const ok = await frame.evaluate(target => {
     const sel = document.querySelector('#context-bar select[aria-label="选择项目工作区"]');
-    if (!sel) return false;
+    if (!(sel instanceof HTMLSelectElement)) return false;
     const opt = Array.from(sel.options).find(o => o.textContent?.trim() === target);
     if (!opt) return false;
     sel.value = opt.value;
@@ -110,6 +128,7 @@ async function selectRoot(frame, label) {
   assert.ok(ok, 'Could not select root ' + label);
 }
 
+/** @param {Harness['wait']} wait @param {Page} page @param {Frame} frame @param {string} label */
 async function hideSidebar(wait, page, frame, label) {
   const explorer = '.action-label[aria-label^="Explorer ("]';
   await wait('hide ' + label, async () => {
@@ -125,6 +144,83 @@ async function hideSidebar(wait, page, frame, label) {
   });
 }
 
+/** @param {ScanHarness} h @param {number} before @param {string} label @param {number} requests */
+async function waitForScan(h, before, label, requests, hits = 0, timeout = 20000) {
+  const metrics = await h.wait(label, async () => {
+    const m = await h.hostCall('metrics');
+    return m.scanCount > before ? m : null;
+  }, timeout);
+  assert.equal(metrics.scanCount, before + 1, label + ': overlapping scans');
+  const scan = metrics.lastScan;
+  assert.equal(scan?.ok, true, label + ': scan failed ' + (scan?.code || ''));
+  assert.equal(scan.healthy, true, label + ': stale or failed provider');
+  assert.equal(scan.scope, 'current', label + ': scope');
+  // The desktop fixture contributes one unscoped record. Only Codex matches root-s.
+  assert.equal(scan.totalRecords, requests + 1, label + ': raw records');
+  assert.equal(scan.codexRecords, requests, label + ': Codex records');
+  assert.equal(scan.totalRequests, requests, label + ': scoped requests');
+  assert.equal(scan.totalTokens, requests * 150, label + ': scoped tokens');
+  assert.equal(scan.cacheHits, hits, label + ': cached files');
+  assert.ok(Number.isFinite(scan.durationMs) && scan.durationMs >= 0, label + ': duration');
+  return scan;
+}
+
+/** @param {ScanHarness} h @param {Pick<Frame, 'click'>} frame @param {string} codexSmall */
+async function measureSampleS(h, frame, codexSmall) {
+  // Tag one cached model per synthetic file outside the timed scan. The JSONL inputs,
+  // request counts and token totals are unchanged. A reparse cannot return these tags.
+  const path = join(codexSmall, 'plugin_data', 'extensor', 'codex-usage-cache.json');
+  const cache = JSON.parse(readFileSync(path, 'utf8'));
+  const files = Object.values(cache.files);
+  assert.equal(files.length, 100, 'Sample S cache file count');
+  for (const file of files) {
+    assert.equal(file.records.length, 100, 'Sample S cached requests per file');
+    file.records[0].model = 'vsix-cache-hit';
+  }
+  writeFileSync(path, JSON.stringify(cache));
+
+  await frame.click('#tab-stats');
+  const before = (await h.hostCall('metrics')).scanCount;
+  // Re-selecting the current scope requests a normal, cache-eligible usage scan.
+  await frame.click('[data-scope="current"]');
+  const warm = await waitForScan(h, before, 'sample S warm scan', 10_000, 100);
+  await h.hostCall('executeCommand', { command: 'extensor.refresh' });
+  const forced = await waitForScan(h, before + 1, 'sample S forced scan', 10_000);
+  await frame.click('#tab-sessions');
+  return {
+    sampleSWarmScanMs: warm.durationMs,
+    sampleSWarmCacheHits: warm.cacheHits,
+    sampleSForcedScanMs: forced.durationMs
+  };
+}
+
+exports.waitForScan = waitForScan;
+exports.measureSampleS = measureSampleS;
+
+/** @param {string} selector */
+function clickButton(selector) {
+  const button = document.querySelector(selector);
+  if (!(button instanceof HTMLButtonElement)) throw new Error('Missing button ' + selector);
+  button.scrollIntoView({ block: 'center' });
+  button.click();
+}
+
+/** @param {string} value */
+function editRules(value) {
+  const dismiss = document.querySelector('#notice-slot button');
+  if (dismiss instanceof HTMLButtonElement) dismiss.click();
+  const rules = document.querySelector('#collab-main form textarea');
+  if (!(rules instanceof HTMLTextAreaElement)) throw new Error('Missing profile rules');
+  rules.value = value;
+  rules.dispatchEvent(new Event('input'));
+}
+
+/**
+ * @param {typeof import('puppeteer-core')} puppeteer
+ * @param {string} root
+ * @param {import('node:child_process').ChildProcess} child
+ * @param {{ desktop: string, codexSmall: string, codexLarge: string }} paths
+ */
 exports.exerciseVsix = async (puppeteer, root, child, paths) => {
   const h = createHarness(puppeteer, root, child);
   const { browser, page } = await h.connect();
@@ -137,10 +233,7 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
     let { frame, ms: coldInteractiveMs } = await h.openSidebar(page, icon);
 
     // Wait for cold usage scan S (100 files, 10,000 requests, empty cache)
-    const coldScanMeta = await h.wait('sample S cold scan finished', async () => {
-      const m = await h.hostCall('metrics');
-      return m.scanCount >= 1 && m.lastScan?.ok ? m.lastScan : null;
-    }, 30000);
+    const coldScanMeta = await waitForScan(h, 0, 'sample S cold scan', 10_000, 0, 30000);
     const p03ColdScanMs = coldScanMeta.durationMs;
 
     // Select root-s (Sample S: 2 groups, 10 members, 500 revisions / 200 active) -> P04 cold list
@@ -148,6 +241,7 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
     const coldListStart = performance.now();
     await frame.evaluate(() => {
       const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'root-s');
+      if (!btn) throw new Error('Missing root-s');
       btn.click();
     });
     await waitText(h.wait, frame, '组内会话', 'sample S group list rendered');
@@ -163,14 +257,7 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
     await selectRoot(frame, 'root-s');
     await waitText(h.wait, frame, '10 个成员', 'back to sample S');
 
-    // --- P03 Warm cache scan on Sample S ---
-    const beforeWarmScan = (await h.hostCall('metrics')).scanCount;
-    await h.hostCall('executeCommand', { command: 'extensor.refresh' });
-    const warmScanMeta = await h.wait('sample S warm scan finished', async () => {
-      const m = await h.hostCall('metrics');
-      return m.scanCount > beforeWarmScan ? m.lastScan : null;
-    }, 20000);
-    const p03WarmScanMs = warmScanMeta.durationMs;
+    const sampleS = await measureSampleS(h, frame, paths.codexSmall);
 
     // --- P02 Click feedback (20 samples + 3 warmup) & M10-04 day bucket zero-scan check ---
     const tabClickSamples = [];
@@ -205,6 +292,7 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
     const listSamples = [];
     const groupOptions = await frame.evaluate(() => {
       const sel = document.querySelector('#context-bar select[aria-label="选择协作组"]');
+      if (!(sel instanceof HTMLSelectElement)) throw new Error('Missing group selector');
       return Array.from(sel.options).map(o => ({ value: o.value, label: o.textContent.trim() }));
     });
     assert.ok(groupOptions.length >= 2, 'Sample S needs at least 2 groups');
@@ -213,11 +301,12 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
       const t0 = performance.now();
       await frame.evaluate(val => {
         const sel = document.querySelector('#context-bar select[aria-label="选择协作组"]');
+        if (!(sel instanceof HTMLSelectElement)) throw new Error('Missing group selector');
         sel.value = val;
         sel.dispatchEvent(new Event('change'));
       }, target.value);
       await h.wait('group switched ' + i, async () => {
-        const text = await frame.evaluate(() => document.querySelector('#collab-main')?.innerText || '');
+        const text = await frame.evaluate(() => document.getElementById('collab-main')?.innerText || '');
         return text.includes('组内会话') && !text.includes('正在加载');
       });
       const elapsed = performance.now() - t0;
@@ -226,6 +315,7 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
     // Ensure we are back on Group 0 (which has 10 members & 200 active revisions)
     await frame.evaluate(val => {
       const sel = document.querySelector('#context-bar select[aria-label="选择协作组"]');
+      if (!(sel instanceof HTMLSelectElement)) throw new Error('Missing group selector');
       if (sel.value !== val) {
         sel.value = val;
         sel.dispatchEvent(new Event('change'));
@@ -238,37 +328,18 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
     await waitText(h.wait, frame, '私有会话规则', 'member detail opened');
     const saveSamples = [];
     for (let i = 0; i < 23; i++) {
-      // Dismiss prior notice if present so we observe fresh commit banner
-      await frame.evaluate(() => {
-        const btn = document.querySelector('#notice-slot button');
-        if (btn) btn.click();
-      });
-      const noteValue = 'M04-11 bench save iteration ' + i;
-      await frame.evaluate(val => {
-        const inputs = document.querySelectorAll('#collab-main form textarea');
-        const rules = inputs[0];
-        rules.value = val;
-        rules.dispatchEvent(new Event('input'));
-      }, noteValue);
+      await frame.evaluate(editRules, 'M04-11 bench save iteration ' + i);
       const t0 = performance.now();
-      await frame.evaluate(() => {
-        const btn = document.querySelector('#collab-main form button[type="submit"]');
-        btn.scrollIntoView({ block: 'center' });
-        btn.click();
-      });
+      await frame.evaluate(clickButton, '#collab-main form button[type="submit"]');
       await waitText(h.wait, frame, '已保存会话档案', 'save commit ' + i);
       const elapsed = performance.now() - t0;
       await h.wait('save form ready ' + i, () => frame.evaluate(() => {
         const btn = document.querySelector('#collab-main form button[type="submit"]');
-        return Boolean(btn && !btn.disabled);
+        return btn instanceof HTMLButtonElement && !btn.disabled;
       }));
       if (i >= 3) saveSamples.push(elapsed);
     }
-    await frame.evaluate(() => {
-      const btn = document.getElementById('btn-page-back');
-      btn.scrollIntoView({ block: 'center' });
-      btn.click();
-    });
+    await frame.evaluate(clickButton, '#btn-page-back');
     await waitText(h.wait, frame, '组内会话', 'returned from member detail');
 
     // --- M04-11.2 / P03 Concurrent stress: Large cold usage scan (1000 files, 100k records) while editing/saving/previewing ---
@@ -284,52 +355,26 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
     await waitText(h.wait, frame, '私有会话规则', 'concurrent open detail during heavy scan');
     const concurrentOpenDetailMs = +(performance.now() - concOpenStart).toFixed(2);
 
-    await frame.evaluate(() => {
-      const btn = document.querySelector('#notice-slot button');
-      if (btn) btn.click();
-      const rules = document.querySelectorAll('#collab-main form textarea')[0];
-      rules.value = 'Edited concurrently during 100k usage scan';
-      rules.dispatchEvent(new Event('input'));
-    });
+    await frame.evaluate(editRules, 'Edited concurrently during 100k usage scan');
     const concSaveStart = performance.now();
-    await frame.evaluate(() => {
-      const btn = document.querySelector('#collab-main form button[type="submit"]');
-      btn.scrollIntoView({ block: 'center' });
-      btn.click();
-    });
+    await frame.evaluate(clickButton, '#collab-main form button[type="submit"]');
     await waitText(h.wait, frame, '已保存会话档案', 'concurrent save during heavy scan');
     const concurrentSaveMs = +(performance.now() - concSaveStart).toFixed(2);
-    await frame.evaluate(() => {
-      const btn = document.getElementById('btn-page-back');
-      btn.scrollIntoView({ block: 'center' });
-      btn.click();
-    });
+    await frame.evaluate(clickButton, '#btn-page-back');
     await waitText(h.wait, frame, '组内会话', 'back after concurrent save');
 
     // Open sync checklist and generate controlled preview concurrently
     const concPreviewStart = performance.now();
-    await frame.evaluate(() => {
-      const btn = document.getElementById('btn-open-sync');
-      btn.scrollIntoView({ block: 'center' });
-      btn.click();
-    });
+    await frame.evaluate(clickButton, '#btn-open-sync');
     await waitText(h.wait, frame, '待交接修订', 'concurrent checklist opened');
     await frame.evaluate(() => {
       const box = document.querySelector('#collab-main input[type="checkbox"]');
-      if (box && !box.checked) box.click();
+      if (box instanceof HTMLInputElement && !box.checked) box.click();
     });
-    await frame.evaluate(() => {
-      const btn = document.getElementById('btn-gen-preview');
-      btn.scrollIntoView({ block: 'center' });
-      btn.click();
-    });
+    await frame.evaluate(clickButton, '#btn-gen-preview');
     await waitText(h.wait, frame, '受控交接预览', 'concurrent preview generated');
     const concurrentPreviewMs = +(performance.now() - concPreviewStart).toFixed(2);
-    await frame.evaluate(() => {
-      const btn = document.getElementById('btn-page-back');
-      btn.scrollIntoView({ block: 'center' });
-      btn.click();
-    });
+    await frame.evaluate(clickButton, '#btn-page-back');
     await waitText(h.wait, frame, '组内会话', 'back from concurrent preview');
 
     // Switch to Stats tab during/after heavy scan (instant UI feedback)
@@ -339,10 +384,7 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
     const concurrentSwitchStatsMs = +(performance.now() - concStatsStart).toFixed(2);
 
     // Wait for the 100k-record scan to finish so we record its real total time too
-    const heavyScanMeta = await h.wait('100k scan completion', async () => {
-      const m = await h.hostCall('metrics');
-      return m.scanCount > scansBeforeHeavy && m.lastScan?.totalRecords >= 100000 ? m.lastScan : null;
-    }, 60000);
+    const heavyScanMeta = await waitForScan(h, scansBeforeHeavy, 'sample L cold scan', 100_000, 0, 60000);
     const p03Large100kColdMs = heavyScanMeta.durationMs;
 
     // Switch back to sample S codex dir before lifecycle cycles
@@ -413,7 +455,7 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
       p02: { warmOpen: stats(warmOpenSamples), tabClick: stats(tabClickSamples) },
       p03: {
         sampleSColdScanMs: p03ColdScanMs,
-        sampleSWarmScanMs: p03WarmScanMs,
+        ...sampleS,
         sampleL100kColdScanMs: p03Large100kColdMs,
         concurrentDuring100kScan: {
           openDetailMs: concurrentOpenDetailMs,
