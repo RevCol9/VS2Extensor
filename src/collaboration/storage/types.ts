@@ -84,6 +84,7 @@ export interface RevisionDeliveryStatus {
 }
 
 export interface RevisionDetail extends RevisionSummary {
+  handoffOverflow?: boolean;
   baseSeq?: number;
   authorMembershipId?: string;
   body: string;
@@ -177,6 +178,7 @@ export interface DeliverableRevision {
 }
 
 export interface DeliverableBatch {
+  knownPrerequisiteSeqs?: number[];
   binding?: { id: string; suffix: string };
   groupId: string;
   groupName: string;
@@ -191,6 +193,7 @@ export interface DeliverableBatch {
 
 export interface InboxItemSummary {
   requiresSeqs?: number[];
+  prerequisiteCheck?: 'overflow' | 'unavailable' | { knownSeqs: number[]; selectSeqs: number[] };
   evidence?: DeliveryEvidence;
   approvalExpiresAtMs?: number;
   seq: number;

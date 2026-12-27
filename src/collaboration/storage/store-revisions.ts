@@ -25,6 +25,7 @@ import type {
   DeliverableBatch,
   GroupOverviewPage,
   InboxCounts,
+  InboxItemSummary,
   InboxPage,
   OverviewPage,
   OverviewQuery,
@@ -77,6 +78,49 @@ function revokeRevision(ctx: StoreContext, groupId: string, seq: number) {
   ctx.database.prepare('DELETE FROM approvals WHERE group_id = ? AND seq = ?').run(groupId, seq);
 }
 
+const handoffLimitMessage = `A revision and all its prerequisites exceed the ${limits.receipts}-item handoff limit. Reduce prerequisites and republish.`;
+
+// UNION counts shared ancestors once. Stop at the first prerequisite that leaves
+// no room for the dependent, even for long chains published by older versions.
+function prerequisiteClosure(seed: string) {
+  return `WITH RECURSIVE needed(group_id, seq) AS (
+    ${seed}
+    UNION
+    SELECT d.group_id, d.required_seq FROM needed n
+    JOIN revision_dependencies d ON d.group_id = n.group_id AND d.seq = n.seq
+    LIMIT ${limits.receipts}
+  )`;
+}
+
+const revisionPrerequisites = prerequisiteClosure(
+  'SELECT group_id, required_seq FROM revision_dependencies WHERE group_id = r.group_id AND seq = r.seq'
+);
+
+// Only return extra sequence numbers when the entire chain is in scope.
+// A recipient's own revisions can bridge to other, still selectable prerequisites.
+const prerequisiteCheckColumn = `(
+  ${revisionPrerequisites}
+  SELECT CASE
+    WHEN COUNT(*) >= ${limits.receipts} THEN 'overflow'
+    WHEN COUNT(sub.member_id) < COUNT(*) THEN 'unavailable'
+    WHEN MAX(p.author_member = t.member_id) THEN json_object(
+      'knownSeqs', json_group_array(n.seq ORDER BY n.seq) FILTER (WHERE p.author_member = t.member_id),
+      'selectSeqs', json_group_array(n.seq ORDER BY n.seq) FILTER (WHERE p.author_member IS NOT t.member_id)
+    )
+  END
+  FROM needed n
+  LEFT JOIN revisions p ON p.group_id = n.group_id AND p.seq = n.seq AND p.status = 'active'
+  LEFT JOIN subscriptions sub ON sub.group_id = p.group_id AND sub.member_id = t.member_id AND sub.topic = p.topic
+) AS prerequisite_check`;
+
+function handoffPrerequisites(row: Record<string, unknown>): Pick<InboxItemSummary, 'requiresSeqs' | 'prerequisiteCheck'> {
+  const fields = prerequisiteFields(row);
+  const check = row.prerequisite_check;
+  if (check == null) return fields;
+  const prerequisiteCheck = check === 'overflow' || check === 'unavailable' ? check : JSON.parse(text(check));
+  return { ...fields, prerequisiteCheck };
+}
+
 export function publishRevision(
   ctx: StoreContext,
   input: PublishRevisionInput
@@ -86,7 +130,10 @@ export function publishRevision(
   const title = normalizeLabel(input.title, limits.title);
   const { topic, body } = input;
   const requested = normalizePrerequisites(input.requiresSeqs);
-  if (input.requiresSeqs !== undefined && !requested) return invalidInput('Invalid prerequisite sequences.');
+  if (input.requiresSeqs !== undefined && !requested) {
+    return invalidInput(Array.isArray(input.requiresSeqs) && input.requiresSeqs.length >= limits.receipts
+      ? handoffLimitMessage : 'Invalid prerequisite sequences.');
+  }
   if (!subject || !title || !isTopic(topic) || !isText(body, limits.body) || !body.trim() ||
     !isTimestamp(publishedAtMs) || !isRisk(input.risk) ||
     (input.sourceMemberId !== undefined && !isOpaqueId(input.sourceMemberId)) ||
@@ -150,17 +197,14 @@ export function publishRevision(
       ).all(input.groupId, integer(current.seq)).map(row => integer(row.required_seq)) : []);
       if (required.length) {
         // Validate the full chain before replacing the current head. All edges point backwards.
-        const invalid = ctx.database.prepare(`
-          WITH RECURSIVE needed(seq) AS (
-            SELECT value FROM json_each(?)
-            UNION
-            SELECT d.required_seq FROM revision_dependencies d JOIN needed n ON d.seq = n.seq
-            WHERE d.group_id = ?
-          )
-          SELECT 1 FROM needed n LEFT JOIN revisions r ON r.group_id = ? AND r.seq = n.seq
-          WHERE r.seq IS NULL OR r.status <> 'active' OR r.seq = ? OR r.seq >= ? LIMIT 1
-        `).get(JSON.stringify(required), input.groupId, input.groupId, input.baseSeq ?? null, nextSeq);
-        if (invalid) return invalidInput('Prerequisites must remain active in this group.');
+        const chain = ctx.database.prepare(`
+          ${prerequisiteClosure('SELECT ?, value FROM json_each(?)')}
+          SELECT COUNT(*) AS total, COUNT(r.seq) AS valid FROM needed n
+          LEFT JOIN revisions r ON r.group_id = n.group_id AND r.seq = n.seq
+            AND r.status = 'active' AND r.seq IS NOT ? AND r.seq < ?
+        `).get(input.groupId, JSON.stringify(required), input.baseSeq ?? null, nextSeq);
+        if (integer(chain?.total) >= limits.receipts) return invalidInput(handoffLimitMessage);
+        if (!chain || chain.valid !== chain.total) return invalidInput('Prerequisites must remain active in this group.');
       }
 
       if (current) {
@@ -342,6 +386,7 @@ export function readInbox(
 
   const rows = ctx.database.prepare(`
     SELECT r.seq, r.title, r.topic, r.critical, s.mode, rc.received_ms, ${evidenceColumn}, ${prerequisiteColumn},
+      ${prerequisiteCheckColumn},
       (SELECT a.expires_ms FROM approvals a
        WHERE a.group_id = m.group_id AND a.member_id = m.id AND a.seq = r.seq) AS expires_ms
     ${visible} ${beforeSeq === undefined ? '' : 'AND r.seq < ?'}
@@ -353,7 +398,7 @@ export function readInbox(
   const hasMore = rows.length > limit;
   if (hasMore) rows.pop();
   const items = rows.map(row => ({
-    ...prerequisiteFields(row),
+    ...handoffPrerequisites(row),
     ...deliveryEvidence(row.evidence),
     ...(row.expires_ms == null ? {} : { approvalExpiresAtMs: integer(row.expires_ms) }),
     seq: integer(row.seq),
@@ -597,7 +642,8 @@ export function getRevision(
   return ctx.read(() => {
     const row = ctx.database.prepare(`
       SELECT group_id, seq, subject, base_seq, author_member, topic,
-        title, body, critical, status, published_ms, ${prerequisiteColumn}
+        title, body, critical, status, published_ms, ${prerequisiteColumn},
+        (${revisionPrerequisites} SELECT COUNT(*) FROM needed) AS prerequisite_count
       FROM revisions r WHERE group_id = ? AND seq = ?
     `).get(groupId, seq);
     if (!row) throw storeFailure('NOT_FOUND', 'Revision not found.');
@@ -613,6 +659,7 @@ export function getRevision(
     }
     return {
       ...summary,
+      ...(integer(row.prerequisite_count) >= limits.receipts && { handoffOverflow: true }),
       ...(row.base_seq === null ? {} : { baseSeq: integer(row.base_seq) }),
       ...(row.author_member === null ? {} : { authorMembershipId: text(row.author_member) }),
       body: text(row.body),
@@ -697,7 +744,7 @@ export function readDeliverableBatch(
   const slots = normalized.map(() => '?').join(',');
   const rows = ctx.database.prepare(`
     SELECT r.seq, r.subject, r.topic, r.title, r.body, r.critical, r.published_ms,
-      rc.received_ms, author_s.name AS author_name, ${prerequisiteColumn}
+      rc.received_ms, author_s.name AS author_name, ${prerequisiteColumn}, ${prerequisiteCheckColumn}
     FROM revisions r
     JOIN subscriptions t ON t.group_id = r.group_id
       AND t.member_id = ? AND t.topic = r.topic
@@ -714,9 +761,34 @@ export function readDeliverableBatch(
     throw storeFailure('NOT_AUTHORIZED', 'One or more revisions are not deliverable to this member.');
   }
   const selected = new Set(normalized);
+  const known = new Set<number>();
+  const revisions: DeliverableBatch['revisions'] = rows.map(row => {
+    const { prerequisiteCheck: check, ...dependencies } = handoffPrerequisites(row);
+    if (check === 'overflow') throw storeFailure('INVALID_INPUT', handoffLimitMessage);
+    if (check === 'unavailable' || (check?.selectSeqs ?? dependencies.requiresSeqs)?.some(seq => !selected.has(seq))) {
+      throw storeFailure('NOT_AUTHORIZED', 'Select all required revisions before delivery.');
+    }
+    for (const seq of check?.knownSeqs ?? []) known.add(seq);
+    return {
+      ...dependencies,
+      seq: integer(row.seq),
+      subject: text(row.subject),
+      topic: text(row.topic),
+      title: text(row.title),
+      body: text(row.body),
+      risk: integer(row.critical) === 1 ? 'critical' : 'normal',
+      publishedAtMs: integer(row.published_ms),
+      ...(row.author_name === null ? {} : { authorName: text(row.author_name) }),
+      ...(row.received_ms === null ? {} : { receivedAtMs: integer(row.received_ms) })
+    };
+  });
   return {
     groupId,
-    ...(target.binding_id == null ? {} : { binding: { id: text(target.binding_id), suffix: text(target.suffix) } }),
+    // Both the Host and approveContext require a binding. Known prerequisites are manual-only.
+    ...(known.size > 0 && { knownPrerequisiteSeqs: [...known].sort((a, b) => a - b) }),
+    ...(known.size === 0 && target.binding_id != null && {
+      binding: { id: text(target.binding_id), suffix: text(target.suffix) }
+    }),
     groupName: text(target.group_name),
     membershipId,
     sessionId: text(target.session_id),
@@ -724,23 +796,6 @@ export function readDeliverableBatch(
     targetRole: text(target.role),
     targetAgent: text(target.agent),
     mode: mode(target.mode),
-    revisions: rows.map(row => {
-      const dependencies = prerequisiteFields(row);
-      if (dependencies.requiresSeqs?.some(seq => !selected.has(seq))) {
-        throw storeFailure('NOT_AUTHORIZED', 'Select all required revisions before delivery.');
-      }
-      return {
-        ...dependencies,
-        seq: integer(row.seq),
-        subject: text(row.subject),
-        topic: text(row.topic),
-        title: text(row.title),
-        body: text(row.body),
-        risk: integer(row.critical) === 1 ? 'critical' as const : 'normal' as const,
-        publishedAtMs: integer(row.published_ms),
-        ...(row.author_name === null ? {} : { authorName: text(row.author_name) }),
-        ...(row.received_ms === null ? {} : { receivedAtMs: integer(row.received_ms) })
-      };
-    })
+    revisions
   };
 }

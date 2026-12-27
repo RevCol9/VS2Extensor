@@ -1,6 +1,14 @@
 export const COLLAB_HANDOFF_PAGES_SCRIPT = `
+    const handoffLimit = 100;
+    const prerequisiteLimitHint = '本条修订和所有直接、间接前置去重后合计最多 ' + handoffLimit + ' 项。';
+    const overflowHint = '本条修订和全部前置去重后超过 ' + handoffLimit + ' 项，无法生成交接预览。请在修订详情中选择「替代为新版本」，精简前置。';
+
+    function sequenceLabel(seqs) {
+      return seqs.map(seq => 'v' + seq).join('、');
+    }
+
     function prerequisiteLabel(rev) {
-      return (rev.requiresSeqs || []).map(seq => 'v' + seq).join('、');
+      return sequenceLabel(rev.requiresSeqs || []);
     }
 
     function renderPublishPage(page, focusHeading) {
@@ -184,7 +192,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const dependencyLabel = element('label', 'field-label', '前置修订（可选）');
       dependencyLabel.htmlFor = dependencyInput.id;
       dependencyField.append(dependencyLabel, dependencyInput,
-        element('span', 'field-hint', '填写本组有效版本号，用逗号分隔。前置失效后将暂缓输出本条。替代时保留原依赖，清空可移除。'));
+        element('span', 'field-hint', '填写本组有效版本号，用逗号分隔。' + prerequisiteLimitHint + '前置失效后将暂缓输出本条。替代时保留原依赖，清空可移除。'));
       const choices = activeChoices.filter(rev => rev.seq !== page.baseSeq);
       if (choices.length) {
         const picker = element('select', 'select-input');
@@ -262,9 +270,9 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           const token = value.trim();
           return /^v?[1-9][0-9]*$/i.test(token) ? Number(token.replace(/^v/i, '')) : NaN;
         }) : [];
-        if (requiresSeqs.length > 100 || !requiresSeqs.every(Number.isSafeInteger) ||
+        if (requiresSeqs.length >= handoffLimit || !requiresSeqs.every(Number.isSafeInteger) ||
             new Set(requiresSeqs).size !== requiresSeqs.length || requiresSeqs.includes(page.baseSeq)) {
-          setNotice('warn', '请核对前置修订', '最多填写 100 个不同的正整数，不能包含正在替代的版本。');
+          setNotice('warn', '请核对前置修订', '最多填写 ' + (handoffLimit - 1) + ' 个不同的正整数，不能包含正在替代的版本。' + prerequisiteLimitHint);
           dependencyInput.focus();
           return;
         }
@@ -287,7 +295,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
             page.conflictMessage = res.error.message;
             renderWorkspace();
           } else if (res.error?.code === 'INVALID_INPUT' && requiresSeqs.length) {
-            setNotice('error', '发布失败', '请检查发布内容，并确认所有前置及其依赖在本组仍有效，且不依赖被替代的旧版。');
+            setNotice('error', '发布失败', prerequisiteLimitHint + '请精简超限的前置，并确认各版本仍有效，且不依赖被替代的旧版。');
           } else {
             setNotice('error', '发布失败', res.error?.message || '');
           }
@@ -510,11 +518,10 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const { items: pendingItems, counts, nextCursor } = receiver.inbox;
       const pendingCount = counts.total - counts.received;
       const selectedSeqs = receiver.selectedSeqs;
-      const batchLimit = 100;
       function updateSelection(seqs) {
         if (!currentReceiver(page, receiver)) return;
-        if (seqs.size > batchLimit) {
-          setNotice('warn', '单次最多接收 ' + batchLimit + ' 项', '请分批勾选并核实。');
+        if (seqs.size > handoffLimit) {
+          setNotice('warn', '单次最多接收 ' + handoffLimit + ' 项', '请分批勾选并核实。');
         } else {
           page.receiver = { ...receiver, selectedSeqs: seqs, preview: null, copied: false };
         }
@@ -548,7 +555,9 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         return;
       }
 
-      if (receiver.includeReceived || (counts.received && pendingItems.some(item => item.requiresSeqs?.length))) {
+      const blocked = item => item.prerequisiteCheck === 'overflow' || item.prerequisiteCheck === 'unavailable';
+      const requiredSeqs = item => item.prerequisiteCheck?.selectSeqs ?? item.requiresSeqs;
+      if (receiver.includeReceived || (counts.received && pendingItems.some(item => !blocked(item) && requiredSeqs(item)?.length))) {
         const toggle = element('button', 'link-button', receiver.includeReceived ? '只看待接收' : '显示已接收的前置修订');
         toggle.type = 'button';
         toggle.id = 'btn-toggle-received';
@@ -563,10 +572,11 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         listSec.append(element('div', 'field-hint',
           '传输过的更新不会自动重发。请核对原线程，只勾选实际收到的版本，再点「直接核实已收到」。缺失项可手工交接。'));
       }
-      const normalPending = pendingItems.filter(item => item.state !== 'received' && item.risk === 'normal' && !item.evidence);
+      const normalPending = pendingItems.filter(item =>
+        item.state !== 'received' && item.risk === 'normal' && !item.evidence && !blocked(item));
       if (normalPending.length > 0) {
         const available = normalPending.filter(item => !selectedSeqs.has(item.seq));
-        const remaining = batchLimit - selectedSeqs.size;
+        const remaining = handoffLimit - selectedSeqs.size;
         const label = available.length > remaining ? '勾选前 ' + remaining + ' 个普通项'
           : nextCursor ? '勾选已加载普通项' : '勾选全部普通项';
         const selectNormalBtn = element('button', 'link-button', label);
@@ -598,9 +608,25 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           element('span', 'tag' + (item.risk === 'critical' ? ' critical' : ''), item.risk === 'critical' ? '关键变更 · 逐条勾选' : '普通更新')
         );
         info.append(head, element('div', 'row-sub', topicLabel(item.topic) + ' · ' + inboxStateLabel(item) + approvalLabel(item)));
-        if (item.requiresSeqs?.length) info.append(element('div', 'field-hint', '需同时核对前置修订 ' + prerequisiteLabel(item)));
+        const check = item.prerequisiteCheck;
+        if (blocked(item)) {
+          info.append(element('div', 'field-hint', check === 'overflow' ? overflowHint :
+            '前置已失效或不在接收会话的订阅范围内，请核对版本与订阅。'));
+        } else {
+          if (check?.knownSeqs.length) info.append(element('div', 'field-hint',
+            '接收会话发布的 ' + sequenceLabel(check.knownSeqs) + ' 作为已知前置核对，无需勾选。仅支持手工交接。'));
+          const required = requiredSeqs(item);
+          if (required?.length) info.append(element('div', 'field-hint', '需同时勾选前置修订 ' + sequenceLabel(required)));
+        }
         row.append(box, info);
         listWrap.append(row);
+        if (blocked(item)) {
+          const review = element('button', 'link-button', '查看 v' + item.seq + ' 并核对前置');
+          review.type = 'button';
+          review.id = 'btn-review-prerequisites-' + item.seq;
+          review.addEventListener('click', () => openRevisionDetail(page.groupId, item.seq, review));
+          listWrap.append(review);
+        }
       }
       listSec.append(listWrap);
       if (nextCursor) {
@@ -620,7 +646,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const genBtn = element('button', 'primary-button full', '生成交接预览（已选 ' + selectedSeqs.size + ' 项）');
       genBtn.id = 'btn-gen-preview';
       genBtn.type = 'button';
-      genBtn.disabled = selectedSeqs.size === 0;
+      genBtn.disabled = selectedSeqs.size === 0 || pendingItems.some(item => selectedSeqs.has(item.seq) && blocked(item));
       genBtn.addEventListener('click', async () => {
         if (!currentReceiver(page, receiver)) return;
         genBtn.disabled = true;
@@ -632,9 +658,10 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         if (!currentReceiver(page, receiver)) return;
         genBtn.disabled = false;
         if (!res.ok || res.data.membershipId !== receiver.membershipId || res.data.groupId !== page.groupId) {
-          setNotice('error', '生成预览失败', res.error?.code === 'NOT_AUTHORIZED'
-            ? '请确认接收成员仍有权限，且已勾选所需的全部有效前置修订。'
-            : res.error?.message || '接收成员已变更，请刷新清单。');
+          setNotice('error', '生成预览失败', res.error?.code === 'INVALID_INPUT' ? overflowHint :
+            res.error?.code === 'NOT_AUTHORIZED'
+              ? '请确认全部前置仍有效且在订阅范围内。除接收会话自己发布的版本外，需勾选所有前置。'
+              : res.error?.message || '接收成员已变更，请刷新清单。');
           return;
         }
         receiver.preview = res.data;
@@ -767,6 +794,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         actions.append(jumpBtn);
       }
       if (rev.status === 'active') {
+        if (rev.handoffOverflow) body.append(element('div', 'banner warn', overflowHint));
         const replaceBtn = element('button', 'primary-button', '替代为新版本');
         replaceBtn.type = 'button';
         replaceBtn.addEventListener('click', () => pushPage({

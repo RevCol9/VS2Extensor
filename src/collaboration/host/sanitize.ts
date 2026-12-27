@@ -176,6 +176,11 @@ export function formatHandoffPayload(
     ''
   ];
 
+  if (batch.knownPrerequisiteSeqs?.length) {
+    const known = batch.knownPrerequisiteSeqs.map(seq => 'v' + seq).join('、');
+    lines.push(`目标会话发布的已知前置 ${known} 已核对，未附正文，无需签收。`, '');
+  }
+
   for (const rev of batch.revisions) {
     const riskLabel = rev.risk === 'critical' ? '关键变更 [需确认]' : '普通更新';
     const author = rev.authorName ? ` · 来源: ${clean(rev.authorName)}` : ' · 来源: 项目管理者';

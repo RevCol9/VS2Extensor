@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readdir, realpath, rm, symlink } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { formatHandoffPayload } from '../src/collaboration/host/sanitize';
 import { backupProject, ensureCollaborationStorage } from '../src/collaboration/storage/paths';
 import {
   MIGRATIONS,
@@ -87,6 +88,148 @@ test('F05 prerequisite references are local, active, immutable, canonical and di
   assert.equal(assertResult(store.getRevision(groupId, 5)).data.requiresSeqs, undefined);
   assertResult(store.deleteGroup({ groupId, requestId: 'delete' }));
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM revision_dependencies').get()?.n, 0);
+});
+
+test('F05 a subscribed author can check a prerequisite manually without receiving or granting it', t => {
+  const { store, db } = memoryStore(t);
+  const { groupId } = revision;
+  const membershipId = 'member-b';
+  const sessionId = 'session-b';
+  const inbox = () => assertResult(store.projectInbox(groupId, membershipId)).data;
+  const preview = () => store.getDeliverableRevisions(groupId, membershipId, [2]);
+  assertResult(store.createSession({ requestId: 'b', id: sessionId, agent: 'Codex', name: 'B', role: 'API' }));
+  assertResult(store.joinGroup({ requestId: 'join-b', groupId, membershipId, sessionId, topics: ['api', 'test'], joinedAtMs: 1 }));
+  assertResult(store.bindSession({ requestId: 'bind', sessionId, expectedStateRevision: assertResult(store.getStateRevision()).data,
+    source: { adapterId: 'codex', installationId: 'b'.repeat(64), environmentId: 'local:' + process.platform,
+      nativeSessionId: 'test-thread', nativeAgentId: null } }));
+  const bindingId = assertResult(store.getBinding(sessionId)).data?.id;
+  assert.ok(bindingId);
+  assertResult(store.publishRevision({ ...revision, sourceMemberId: membershipId, risk: 'critical',
+    title: 'SELF_TITLE', body: 'SELF_BODY' }));
+  assertResult(store.publishRevision({ ...revision, requestId: 'tests', subject: 'tests', sourceMemberId: 'member-a',
+    topic: 'test', requiresSeqs: [1], body: 'TEST_BODY' }));
+  const { items } = inbox();
+  assert.deepEqual(items.map(item => item.seq), [2]);
+  assert.deepEqual(items[0].prerequisiteCheck, { knownSeqs: [1], selectSeqs: [] });
+  const batch = assertResult(preview());
+  assert.deepEqual(batch.data.knownPrerequisiteSeqs, [1]);
+  assert.deepEqual(batch.data.revisions.map(item => item.seq), [2]);
+  assert.deepEqual(batch.data.revisions[0].requiresSeqs, [1]);
+  assert.doesNotMatch(JSON.stringify(batch), /SELF_/);
+  const formatted = formatHandoffPayload(batch.data, batch.stateRevision);
+  assert.match(formatted.text, /已知前置 v1.*无需签收/);
+  assert.match(formatted.text, /TEST_BODY/);
+  assert.equal(batch.data.binding, undefined);
+  const grant = store.approveContext({ groupId, membershipId, bindingId, requestId: 'approve',
+    expectedStateRevision: batch.stateRevision, seqs: [2], criticalSeqs: [],
+    digest: formatted.digest, deadlineMs: Date.now() + 60_000 });
+  assert.ok(!grant.ok && grant.code === 'NOT_AUTHORIZED');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM approvals').get()?.n, 0);
+  assert.deepEqual(store.authorizedContext({
+    groupId, membershipId, sessionId, bindingId, trusted: true, projectId: PROJECT_ID,
+    environmentId: 'local:' + process.platform, purpose: 'target-context', permissions: { global: ['target-context'] }
+  }, { kind: 'list' }), []);
+  for (const seqs of [[1], [1, 2]]) {
+    const delivery = store.getDeliverableRevisions(groupId, membershipId, seqs);
+    assert.ok(!delivery.ok && delivery.code === 'NOT_AUTHORIZED');
+    const receipt = store.confirmReceipts({ groupId, membershipId, seqs, requestId: 'receive', receivedAtMs: 2 });
+    assert.ok(!receipt.ok && receipt.code === 'NOT_AUTHORIZED');
+  }
+  assertResult(store.confirmReceipts({ groupId, membershipId, seqs: [2], requestId: 'receive', receivedAtMs: 2 }));
+  assert.deepEqual(db.prepare('SELECT seq FROM receipts').all().map(row => row.seq), [2]);
+
+  assertResult(store.setSubscriptions({ requestId: 'only-test', groupId, membershipId, topics: ['test'] }));
+  assert.equal(inbox().items[0].prerequisiteCheck, 'unavailable');
+  const unsubscribed = preview();
+  assert.ok(!unsubscribed.ok && unsubscribed.code === 'NOT_AUTHORIZED');
+  assertResult(store.setSubscriptions({ requestId: 'again', groupId, membershipId, topics: ['api', 'test'] }));
+  assertResult(preview());
+  assertResult(store.withdrawRevision({ requestId: 'withdraw', groupId, seq: 1 }));
+  const withdrawn = preview();
+  assert.ok(!withdrawn.ok && withdrawn.code === 'NOT_AUTHORIZED');
+});
+
+test('F05 self-authored prerequisites still require all other ancestors, including received ones', t => {
+  const { store } = memoryStore(t);
+  const { groupId } = revision;
+  const membershipId = 'member-a';
+  const own = { ...revision, sourceMemberId: membershipId, title: 'SELF_TITLE', body: 'SELF_BODY' };
+  assertResult(store.publishRevision(revision));
+  assertResult(store.publishRevision({ ...own, requestId: 'two', subject: 'two', requiresSeqs: [1] }));
+  assertResult(store.publishRevision({ ...own, requestId: 'three', subject: 'three', requiresSeqs: [1, 2] }));
+  assertResult(store.publishRevision({ ...revision, requestId: 'four', subject: 'four', requiresSeqs: [2, 3] }));
+  assertResult(store.confirmReceipts({ requestId: 'receive', groupId, membershipId, seqs: [1], receivedAtMs: 2 }));
+  const inbox = assertResult(store.getSessionPage('session-a', undefined, 30, true)).data.inbox;
+  assert.deepEqual(inbox?.items[0].prerequisiteCheck, { knownSeqs: [2, 3], selectSeqs: [1] });
+  const missing = store.getDeliverableRevisions(groupId, membershipId, [4]);
+  assert.ok(!missing.ok && missing.code === 'NOT_AUTHORIZED');
+  const batch = assertResult(store.getDeliverableRevisions(groupId, membershipId, [4, 1])).data;
+  assert.deepEqual(batch.knownPrerequisiteSeqs, [2, 3]);
+  assert.deepEqual(batch.revisions.map(item => item.seq), [1, 4]);
+  assert.doesNotMatch(JSON.stringify(batch), /SELF_/);
+  assertResult(store.withdrawRevision({ requestId: 'withdraw', groupId, seq: 1 }));
+  assert.equal(store.getDeliverableRevisions(groupId, membershipId, [4]).ok, false);
+  assert.equal(assertResult(store.projectInbox(groupId, membershipId)).data.items[0].prerequisiteCheck, 'unavailable');
+});
+
+test('F05 the 100-item handoff includes the dependent and counts shared prerequisites once', t => {
+  const { store, db } = memoryStore(t);
+  const { groupId } = revision;
+  const seqs = Array.from({ length: 100 }, (_, i) => i + 1);
+  for (const seq of seqs) {
+    assertResult(store.publishRevision({ ...revision, requestId: 'pub-' + seq, subject: 'item-' + seq }));
+  }
+  const input = { ...revision, requestId: 'direct', subject: 'direct', requiresSeqs: seqs };
+  const overflow = store.publishRevision(input);
+  assert.ok(!overflow.ok && overflow.code === 'INVALID_INPUT' && overflow.message.includes('100'));
+  const first99 = seqs.slice(0, 99);
+  assertResult(store.publishRevision({ ...input, requiresSeqs: first99 }));
+  assertResult(store.getDeliverableRevisions(groupId, 'member-a', [...first99, 101]));
+  db.prepare('INSERT INTO revision_dependencies VALUES (?, 101, 100)').run(groupId);
+  assert.ok(assertResult(store.getRevision(groupId, 101)).data.handoffOverflow);
+  assert.equal(assertResult(store.projectInbox(groupId, 'member-a')).data.items[0].prerequisiteCheck, 'overflow');
+
+  const shared = seqs.slice(0, 97);
+  for (const subject of ['left', 'right']) {
+    assertResult(store.publishRevision({ ...revision, requestId: subject, subject, requiresSeqs: shared }));
+  }
+  const merge = { ...revision, requestId: 'merge', subject: 'merge', requiresSeqs: [102, 103, 1, 98] };
+  const tooMany = store.publishRevision(merge);
+  assert.ok(!tooMany.ok && tooMany.code === 'INVALID_INPUT' && tooMany.message.includes('100'));
+  assertResult(store.publishRevision({ ...merge, requiresSeqs: [102, 103, 1] }));
+  assertResult(store.getDeliverableRevisions(groupId, 'member-a', [...shared, 102, 103, 104]));
+});
+
+test('F05 chains stop at 100 items and legacy overflow can be repaired by replacement', t => {
+  const { store, db } = memoryStore(t);
+  const { groupId } = revision;
+  const seqs = [];
+  for (let seq = 1; seq <= 100; seq++) {
+    assertResult(store.publishRevision({ ...revision, requestId: 'pub-' + seq, subject: 'item-' + seq,
+      requiresSeqs: seq > 1 ? [seq - 1] : [] }));
+    seqs.push(seq);
+    if (seq >= 99) assertResult(store.getDeliverableRevisions(groupId, 'member-a', seqs));
+  }
+  const tail = { ...revision, requestId: 'tail', subject: 'tail' };
+  const before = assertResult(store.getStateRevision()).data;
+  const rejected = store.publishRevision({ ...tail, requiresSeqs: [100] });
+  assert.ok(!rejected.ok && rejected.code === 'INVALID_INPUT' && rejected.message.includes('100'));
+  assert.equal(assertResult(store.getStateRevision()).data, before);
+  assertResult(store.publishRevision(tail));
+  // Simulate a chain accepted before the publication limit was enforced.
+  db.prepare('INSERT INTO revision_dependencies VALUES (?, 101, 100)').run(groupId);
+  const inbox = assertResult(store.projectInbox(groupId, 'member-a')).data;
+  assert.equal(inbox.items[0].prerequisiteCheck, 'overflow');
+  assert.equal(inbox.items[1].prerequisiteCheck, undefined);
+  const detail = assertResult(store.getRevision(groupId, 101)).data;
+  assert.ok(detail.handoffOverflow);
+  const blocked = store.getDeliverableRevisions(groupId, 'member-a', [101]);
+  assert.ok(!blocked.ok && blocked.code === 'INVALID_INPUT' && blocked.message.includes('100'));
+  const replacement = { ...tail, requestId: 'repair', baseSeq: 101 };
+  assert.equal(store.publishRevision(replacement).ok, false);
+  assert.deepEqual(assertResult(store.getRevision(groupId, 101)).data, detail);
+  assertResult(store.publishRevision({ ...replacement, requiresSeqs: [1] }));
+  assertResult(store.getDeliverableRevisions(groupId, 'member-a', [1, 102]));
 });
 
 test('R2 reads inbox counts, rows and revision from the same WAL snapshot', async t => {

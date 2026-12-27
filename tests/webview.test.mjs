@@ -12,10 +12,12 @@ import { COLLAB_SESSION_PAGES_SCRIPT } from '../src/webview/collab-session-pages
 function sessionUi() {
   const nodes = new Map();
   const notices = /** @type {string[]} */ ([]);
+  const hints = /** @type {string[]} */ ([]);
   /** @type {Array<{type: string, payload: any, options: any, resolve: (response: any) => void}>} */
   const requests = [];
-  /** @param {string} tag */
-  function element(tag) {
+  /** @param {string} tag @param {string} [style] @param {string} [text] */
+  function element(tag, style, text) {
+    if (style === 'field-hint' && text) hints.push(text);
     return {
       id: '', value: '', checked: true, firstChild: { append() {} }, append() {}, setAttribute() {},
       isConnected: true, replaceWith() {},
@@ -55,7 +57,7 @@ function sessionUi() {
     else if (page.kind === 'revisionDetail') ui.renderRevisionDetailPage(page);
     else ui.renderSyncChecklistPage(page);
   }
-  return { state, nodes, requests, renderWorkspace, ui, notices };
+  return { state, nodes, requests, renderWorkspace, ui, notices, hints };
 }
 
 test('F08 stop remains available during launch and a late reply cannot overwrite the stop notice', async () => {
@@ -425,6 +427,36 @@ test('F05 manual checklist can explicitly include a received prerequisite withou
   await pending;
 });
 
+test('F05 the checklist explains known versions and links oversized history to revision details', async () => {
+  const { state, nodes, requests, renderWorkspace, hints } = sessionUi();
+  Object.assign(state, { activeGroupId: 'G' });
+  state.stack.push({ page: { groupId: 'G' } });
+  renderWorkspace();
+  const response = inboxResponse('A');
+  const inbox = response.data.inbox;
+  Object.assign(inbox.counts, { total: 3, received: 1 });
+  Object.assign(inbox.items[0], { seq: 103, requiresSeqs: [102], prerequisiteCheck: 'overflow' });
+  inbox.items.push(Object.assign({ ...inbox.items[0], seq: 3 }, {
+    requiresSeqs: [2], prerequisiteCheck: { knownSeqs: [2], selectSeqs: [1] }
+  }));
+  requests[0].resolve(response);
+  await setImmediate();
+  assert.match(hints.join('\n'), /v2.*已知前置.*无需勾选/);
+  assert.match(hints.join('\n'), /需同时勾选前置修订 v1/);
+  assert.match(hints.join('\n'), /超过 100 项.*替代为新版本/);
+  assert.ok(nodes.has('btn-toggle-received'));
+  nodes.get('btn-select-normal')();
+  assert.deepEqual([...state.stack[0].page.receiver.selectedSeqs], [3]);
+  const opening = nodes.get('btn-review-prerequisites-103')();
+  assert.equal(requests[1].type, 'collab.getRevision');
+  assert.equal(requests[1].payload.seq, 103);
+  requests[1].resolve({ ok: true, stateRevision: 7, data: { revision: {
+    seq: 103, groupId: 'G', status: 'active', handoffOverflow: true
+  } } });
+  await opening;
+  assert.equal(state.stack.at(-1).page.kind, 'revisionDetail');
+});
+
 test('M04-R3 pending pages retain selections and discard them on revision drift', async () => {
   const { state, nodes, requests, renderWorkspace } = sessionUi();
   state.stack.push({ page: { groupId: 'G' } });
@@ -716,6 +748,26 @@ function scopeUi() {
   }
   return { ...ui, events, renders, snapshot, takeRequest, getSaved: () => persisted };
 }
+
+test('F05 publish reserves one handoff slot and explains the transitive limit on rejection', async () => {
+  const { state, events, pushPage, takeRequest, pendingRequests } = scopeUi();
+  state.activeGroup.members = [];
+  state.activeGroup.subscribersByTopic = {};
+  pushPage({ kind: 'publish', groupId: 'A' });
+  const field = events.get('input-requires-seqs');
+  const seqs = Array.from({ length: 100 }, (_, i) => i + 1);
+  field.value = seqs.join(',');
+  await events.get('submit')({ preventDefault() {} });
+  assert.equal(pendingRequests.size, 0);
+  assert.match(state.notice.message, /99.*间接前置.*100/);
+  field.value = seqs.slice(0, 99).join(',');
+  const pending = events.get('submit')({ preventDefault() {} });
+  const request = takeRequest();
+  assert.equal(request.message.payload.requiresSeqs.length, 99);
+  request.resolve({ ok: false, error: { code: 'INVALID_INPUT' } });
+  await pending;
+  assert.match(state.notice.message, /间接前置.*100.*精简/);
+});
 
 test('F05 publish picker keeps prerequisites separate from the replacement and supports explicit removal', async () => {
   const { state, events, pushPage, takeRequest, pendingRequests } = scopeUi();

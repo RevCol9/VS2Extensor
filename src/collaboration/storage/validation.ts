@@ -20,7 +20,8 @@ export function normalizeTopics(values: readonly string[]): string[] | undefined
 }
 
 export function normalizePrerequisites(values: unknown): number[] | undefined {
-  if (!Array.isArray(values)) return;
+  // The dependent revision also needs a slot in the handoff.
+  if (!Array.isArray(values) || values.length >= limits.receipts) return;
   return values.length ? normalizeSequences(values) : [];
 }
 
