@@ -769,7 +769,7 @@ test('an uncertain record write warns that the clipboard already changed', async
   assert.equal(clicks.has('btn-confirm-restore'), false);
 });
 
-function scopeUi() {
+function scopeUi(api = {}) {
   const events = new Map();
   const elements = new Map();
   const labels = new Map();
@@ -777,6 +777,7 @@ function scopeUi() {
   const node = () => ({
     handlers: new Map(),
     id: '', value: '', childNodes: /** @type {Array<{id?: string}>} */ ([]), focus() {},
+    classList: { add() {}, remove() {}, toggle() {} }, querySelector() { return null; },
     setAttribute(/** @type {string} */ key, /** @type {string} */ value) {
       if (key === 'aria-label') labels.set(value, this);
     },
@@ -819,6 +820,7 @@ function scopeUi() {
         renderNotice();
         if (page) renderSubPage(page);
         else if (state.tab === 'sessions' && state.activeGroup?.counts) renderSessionsHome();
+        else if (state.tab === 'memory' && state.context.status === 'ready') renderMemoryHome();
       }
     };
     renderCollabStats = () => {};
@@ -830,7 +832,7 @@ function scopeUi() {
     window: { scrollTo() {}, addEventListener: listeners.set.bind(listeners) },
     document: { createElement: node, getElementById: (/** @type {string} */ id) => elements.get(id) || node(),
       querySelector: () => null, querySelectorAll: () => [] },
-    acquireVsCodeApi: () => ({ postMessage() {}, getState() {}, setState(/** @type {object} */ value) { persisted = value; } })
+    acquireVsCodeApi: () => ({ postMessage() {}, getState() {}, setState(/** @type {object} */ value) { persisted = value; }, ...api })
   });
   const context = { selectedRootId: 'root', status: 'ready', roots: [] };
   function snapshot(/** @type {string} */ id) {
@@ -866,6 +868,193 @@ const receipt = { membershipId: 'member-b', name: '同名', agent: 'Codex', sess
 function visibleText(node) {
   return [node.textContent, ...node.childNodes.map(visibleText)].join(' ');
 }
+
+const memoryRevision = { groupId: 'A', seq: 3, subject: 'api.result', title: '响应格式', topic: 'api',
+  risk: 'normal', status: 'active', publishedAtMs };
+const memoryHit = { ...memoryRevision, snippet: '…回滚 <b>A+B*</b> 命中片段…' };
+const memoryCursor = { rank: 4, seq: 9 };
+
+async function memoryUi() {
+  const posted = new Map();
+  /** @type {string[]} */
+  const writes = [];
+  const ui = scopeUi({
+    postMessage(/** @type {{requestId?: string}} */ message) {
+      if (message.requestId) posted.set(message.requestId, structuredClone(message));
+    },
+    setState(/** @type {object} */ value) { writes.push(JSON.stringify(value)); }
+  });
+  function request(/** @type {string} */ type, /** @type {object} */ payload, version = 7) {
+    const { message, resolve } = ui.takeRequest();
+    assert.deepEqual(posted.get(message.requestId), message);
+    assert.equal(message.type, 'collab.' + type);
+    if (type === 'searchRevisions') {
+      assert.equal(message.expectedStateRevision, version);
+      const { limit, ...query } = message.payload;
+      if (limit !== undefined) assert.ok(Number.isInteger(limit) && limit >= 1 && limit <= 100);
+      assert.deepEqual(query, payload);
+    } else {
+      assert.deepEqual(message.payload, payload);
+    }
+    return (/** @type {object} */ response) => { resolve(response); return setImmediate(); };
+  }
+  const refresh = ui.refreshCollaboration();
+  await request('snapshot', { groupId: 'A' })({ ok: true, stateRevision: 7, data: ui.snapshot('A') });
+  await refresh;
+  ui.switchTab('memory');
+  await request('listRevisions', { groupId: 'A' })({ ok: true, stateRevision: 7, data: {
+    revisions: [{ ...memoryRevision, seq: 42, title: '普通列表记录', subject: 'api.other' }], nextCursor: 42
+  } });
+  const input = () => ui.elements.get('memory-search-input');
+  function enter(/** @type {string} */ query) {
+    const field = input();
+    assert.ok(field && !field.disabled);
+    field.value = query;
+    field.handlers.get('input')({ target: field });
+    field.handlers.get('keydown')({ key: 'Enter', target: field, preventDefault() {} });
+  }
+  // Follow the current DOM even when only the results container was replaced.
+  function click(/** @type {string | RegExp} */ target) {
+    const nodes = [ui.collabMain];
+    for (const node of nodes) {
+      if (node.handlers.has('click') && (typeof target === 'string' ? node.id === target : target.test(visibleText(node)))) {
+        assert.ok(!node.disabled, String(target));
+        return node.handlers.get('click')();
+      }
+      nodes.push(...node.childNodes);
+    }
+    assert.fail('Missing button ' + target);
+  }
+  function search(/** @type {string} */ query, filters = {}, version = 7) {
+    return request('searchRevisions', { groupId: 'A', query, status: 'active', ...filters }, version);
+  }
+  return { ...ui, input, enter, click, search, request, writes, text: () => visibleText(ui.collabMain) };
+}
+
+/** @param {object} item @param {typeof memoryCursor} [nextCursor] */
+function searchPage(item, nextCursor) {
+  return { ok: true, stateRevision: 7, data: { search: { items: [item], nextCursor } } };
+}
+
+test('M09-01 Enter searches beyond the loaded list and pages by rank and sequence before opening the exact revision', async () => {
+  const ui = await memoryUi();
+  assert.match(ui.text(), /普通列表记录/);
+  const query = '回滚 A+B*';
+  ui.enter(query);
+  await ui.search(query)(searchPage({ ...memoryHit, seq: 9, title: '首条命中', subject: 'api.first' }, memoryCursor));
+  assert.match(ui.text(), /首条命中/);
+  assert.doesNotMatch(ui.text(), /普通列表记录/);
+  ui.click(/更多|下一页/);
+  await ui.search(query, { after: memoryCursor })(searchPage(memoryHit));
+  assert.match(ui.text(), /v3.*响应格式/);
+  assert.ok(ui.text().includes(memoryHit.snippet));
+  ui.persistUiState();
+  ui.click('mem-rev-3');
+  assert.equal(ui.state.stack.length, 0);
+  await ui.request('getRevision', { groupId: 'A', seq: 3 })({ ok: true, stateRevision: 7,
+    data: { revision: { ...memoryRevision, body: '复核后的完整正文' } } });
+  assert.match(ui.text(), /v3.*响应格式.*复核后的完整正文/);
+  ui.persistUiState();
+  assert.ok(ui.writes.length);
+  assert.doesNotMatch(ui.writes.join(''), /回滚|命中片段|完整正文/);
+  assert.equal(ui.pendingRequests.size, 0);
+});
+
+test('M09-01 history and topic filters reach the host and a visible withdrawn version can be inspected', async () => {
+  const ui = await memoryUi();
+  for (const [label, value] of [['按状态筛选', 'all'], ['按主题筛选', 'api']]) {
+    const filter = ui.labels.get(label);
+    filter.value = value;
+    filter.handlers.get('change')();
+  }
+  ui.enter('v3');
+  const withdrawn = { ...memoryRevision, status: 'withdrawn' };
+  await ui.search('v3', { status: 'all', topic: 'api' })(searchPage(withdrawn));
+  assert.match(ui.text(), /已撤回/);
+  ui.click('mem-rev-3');
+  await ui.request('getRevision', { groupId: 'A', seq: 3 })({ ok: true, stateRevision: 7,
+    data: { revision: { ...withdrawn, body: '可见的历史正文' } } });
+  assert.match(ui.text(), /可见的历史正文/);
+});
+
+test('M09-01 new input supersedes late results and clearing drops both pending searches and detail reads', async () => {
+  const ui = await memoryUi();
+  ui.enter('旧检索');
+  const old = ui.search('旧检索');
+  ui.enter('回滚');
+  await ui.search('回滚')(searchPage(memoryHit));
+  await old(searchPage({ ...memoryHit, seq: 9, snippet: '旧检索的过期片段' }, memoryCursor));
+  assert.match(ui.text(), /命中片段/);
+  assert.doesNotMatch(ui.text(), /过期片段/);
+  ui.click('mem-rev-3');
+  const detail = ui.request('getRevision', { groupId: 'A', seq: 3 });
+  ui.click(/清空/);
+  assert.equal(ui.input().value, '');
+  assert.doesNotMatch(ui.text(), /命中片段/);
+  await detail({ ok: true, stateRevision: 7, data: { revision: { ...memoryRevision, body: '迟到正文' } } });
+  assert.equal(ui.state.stack.length, 0);
+  ui.enter('回滚');
+  const late = ui.search('回滚');
+  ui.click(/清空/);
+  await late(searchPage(memoryHit));
+  assert.doesNotMatch(ui.text() + JSON.stringify(ui.state), /命中片段|迟到正文/);
+  assert.equal(ui.input().value, '');
+});
+
+test('M09-01 a changed revision, wrong target or cleared body cannot be opened from a hit', async () => {
+  for (const change of [{ stateRevision: 8 }, { groupId: 'B' }, { seq: 4 }, { body: '' }]) {
+    const ui = await memoryUi();
+    ui.enter('回滚');
+    await ui.search('回滚')(searchPage(memoryHit));
+    ui.click('mem-rev-3');
+    const { stateRevision = 7, ...fields } = change;
+    await ui.request('getRevision', { groupId: 'A', seq: 3 })({ ok: true, stateRevision,
+      data: { revision: { ...memoryRevision, body: '不可见正文', ...fields } } });
+    assert.equal(ui.state.stack.length, 0, JSON.stringify(change));
+    assert.doesNotMatch(ui.text() + JSON.stringify(ui.state), /命中片段|不可见正文/);
+  }
+});
+
+test('M09-01 a conflict or a version change while paging evicts the old snippet', async () => {
+  for (const conflict of [true, false]) {
+    const ui = await memoryUi();
+    ui.enter('回滚');
+    await ui.search('回滚')(searchPage({ ...memoryHit, seq: 9 }, memoryCursor));
+    assert.match(ui.text(), /命中片段/);
+    ui.click(/更多|下一页/);
+    const late = ui.search('回滚', { after: memoryCursor });
+    if (conflict) {
+      await late({ ok: false, error: { code: 'CONFLICT' } });
+    } else {
+      ui.receive({ type: 'collab.refresh', protocol: 1, viewId: 'view' });
+      await ui.request('snapshot', { groupId: 'A' })({ ok: true, stateRevision: 8, data: ui.snapshot('A') });
+      assert.equal(ui.state.stateRevision, 8);
+      assert.doesNotMatch(ui.text(), /命中片段/);
+      await late(searchPage({ ...memoryHit, snippet: '过期分页' }));
+    }
+    assert.doesNotMatch(ui.text() + JSON.stringify(ui.state), /命中片段|过期分页/);
+    assert.equal(ui.state.stack.length, 0);
+  }
+});
+
+test('M09-01 a project switch discards the query, visible snippet and late page even with matching group and version', async () => {
+  const ui = await memoryUi();
+  ui.enter('回滚');
+  await ui.search('回滚')(searchPage({ ...memoryHit, seq: 9 }, memoryCursor));
+  ui.click(/更多|下一页/);
+  const late = ui.search('回滚', { after: memoryCursor });
+  const data = ui.snapshot('A');
+  data.context = { ...data.context, selectedRootId: 'other' };
+  ui.receive({ type: 'collab.init', protocol: 1, viewId: 'new', context: data.context });
+  assert.doesNotMatch(ui.text() + JSON.stringify(ui.state), /回滚|命中片段/);
+  await ui.request('snapshot', {})({ ok: true, stateRevision: 7, data });
+  await ui.request('listRevisions', { groupId: 'A' })({ ok: true, stateRevision: 7,
+    data: { revisions: [{ ...memoryRevision, title: '新项目记录' }] } });
+  await late(searchPage(memoryHit));
+  assert.equal(ui.input().value, '');
+  assert.match(ui.text(), /新项目记录/);
+  assert.doesNotMatch(ui.text() + JSON.stringify(ui.state), /回滚|命中片段/);
+});
 
 const pendingMember = { membershipId: 'member-b', sessionId: 'session-222222', name: '后处理', agent: 'Codex' };
 const pendingPeer = { ...pendingMember, membershipId: 'member-a', sessionId: 'session-111111' };
