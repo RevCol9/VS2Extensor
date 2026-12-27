@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { probeAgy } from './probe-agy.mjs';
 import { probeSessionSeparation } from '../src/collaboration/adapters/probe';
 
 const [tool, executable] = process.argv.slice(2);
@@ -17,18 +18,20 @@ const root = await mkdtemp(join(tmpdir(), 'extensor-probe-'));
 
 /** @param {string} dir */
 async function run(dir) {
+  if (tool === 'agy') {
+    const report = await probeAgy(executable, dir);
+    console.log(JSON.stringify(report));
+    if (report.status === 'failed') process.exitCode = 1;
+    return;
+  }
   const cwd = join(dir, 'workspace');
   const tmp = join(dir, 'tmp');
   const home = join(dir, 'codex');
   await Promise.all([cwd, tmp, home].map(path => mkdir(path)));
   const offline = 'http://127.0.0.1:1';
   const { SystemRoot, WINDIR, COMSPEC } = process.env;
-  const args = tool === 'agy'
-    ? ['acp', '--stdio', '--disable-telemetry', '--include-default-customizations=false',
-      '--gemini-dir', 'probe-gemini', '--app-data-dir', 'probe-cli', '--log-file', join(dir, 'acp.log'),
-      '--cloud_code_endpoint', offline]
-    : ['app-server', '--stdio', '-c', 'check_for_update_on_startup=false',
-      '-c', 'analytics.enabled=false', '-c', 'feedback.enabled=false'];
+  const args = ['app-server', '--stdio', '-c', 'check_for_update_on_startup=false',
+    '-c', 'analytics.enabled=false', '-c', 'feedback.enabled=false'];
   const child = spawn(executable, args, {
     cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
     env: {
@@ -45,14 +48,12 @@ async function run(dir) {
   let id = 0;
   /** @param {string} method @param {object} params */
   async function rpc(method, params) {
-    child.stdin.write(JSON.stringify({ ...(tool === 'agy' && { jsonrpc: '2.0' }), method, params, id: ++id }) + '\n');
+    child.stdin.write(JSON.stringify({ method, params, id: ++id }) + '\n');
     for (;;) {
       const line = await lines.next();
       if (line.done) throw new Error('Probe stopped during ' + method);
       const message = JSON.parse(line.value);
       if (message.id !== id || message.method) continue;
-      if (method === 'session/new' && message.error?.code === -32000 &&
-          /auth|sign.in|login/i.test(message.error.message)) return null;
       if (message.error) throw new Error('Probe failed during ' + method);
       return message.result;
     }
@@ -60,18 +61,6 @@ async function run(dir) {
 
   try {
     const clientInfo = { name: 'extensor_probe', version: '1' };
-    if (tool === 'agy') {
-      const init = await rpc('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo });
-      if (init.protocolVersion !== 1) throw new Error('Unsupported ACP version.');
-      const a = await rpc('session/new', { cwd, mcpServers: [] });
-      const b = a && await rpc('session/new', { cwd, mcpServers: [] });
-      const sessions = !a || !b ? 'authentication-required'
-        : a.sessionId && b.sessionId && a.sessionId !== b.sessionId ? 'distinct' : 'unknown';
-      console.log(JSON.stringify({ surface: 'agy-acp', version: init.agentInfo?.version, platform: process.platform,
-        protocol: init.protocolVersion, sessions }));
-      // ACP session creation does not test Hook or MCP session correlation.
-      return;
-    }
     await rpc('initialize', { clientInfo, capabilities: { experimentalApi: true } });
     child.stdin.write('{"method":"initialized","params":{}}\n');
     async function start() {
@@ -113,7 +102,13 @@ async function run(dir) {
 }
 
 try {
-  await run(root);
-} finally {
-  await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  try {
+    await run(root);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+} catch (error) {
+  if (tool !== 'agy') throw error;
+  console.error('Isolated agy probe failed. Check Windows x64 AppContainer, CLI flags and cleanup.');
+  process.exitCode = 1;
 }
