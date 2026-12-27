@@ -38,7 +38,8 @@ test('M09-05 v11 verifies and rolls back both tables, preserving v10 state and h
   db.exec(`UPDATE meta SET state_rev = 7;
     INSERT INTO groups VALUES ('main', 'Main');
     INSERT INTO revisions (group_id, seq, subject, topic, title, body, critical, status, published_ms)
-    VALUES ('main', 1, 'item.1', 'api', 'Title', 'Body', 0, 'active', 1)`);
+    VALUES ('main', 1, 'item.1', 'api', 'Title', 'Body', 0, 'active', 1),
+      ('main', 2, 'deleted:main:2', 'api', '[deleted]', '', 0, 'withdrawn', 2)`);
   const broken = runMigrations(db, projectId, { migrations: [...v10, {
     ...MIGRATIONS[10], up(database, id) {
       MIGRATIONS[10].up(database, id);
@@ -53,7 +54,9 @@ test('M09-05 v11 verifies and rolls back both tables, preserving v10 state and h
   assert.deepEqual(runMigrations(db, projectId, { migrations: MIGRATIONS.slice(0, 11) }),
     { ok: true, version: 11, stateRevision: 7, upgraded: true });
   assert.deepEqual(reverseKeys(), ['group_id', 'required_seq', 'seq']);
-  assert.equal(db.prepare('SELECT body FROM revisions').get()?.body, 'Body');
+  assert.equal(db.prepare('SELECT body FROM revisions WHERE seq = 1').get()?.body, 'Body');
+  assert.deepEqual(db.prepare('SELECT cleared FROM revisions ORDER BY seq').all().map(r => r.cleared), [0, 1]);
+  assert.equal(db.prepare("SELECT hidden FROM pragma_table_xinfo('revisions') WHERE name = 'cleared'").get()?.hidden, 2);
   assert.equal(db.prepare('SELECT 1 FROM revision_labels').get(), undefined);
   assert.throws(() => db.exec("INSERT INTO revision_labels VALUES ('other', 1, '', 1)"), /FOREIGN KEY/);
   db.exec("INSERT INTO revision_labels VALUES ('main', 1, '', 1); INSERT INTO revision_tags VALUES ('main', 1, 0, 'DB')");

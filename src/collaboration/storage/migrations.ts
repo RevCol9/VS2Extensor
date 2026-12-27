@@ -362,12 +362,15 @@ export const MIGRATIONS = Object.freeze<Migration[]>([
     version: 11,
     schema: {
       tables: {
+        revisions: 'group_id, seq, subject, base_seq, author_member, topic, title, body, critical, status, published_ms, withdrawn_ms, cleared',
         revision_labels: 'group_id, seq, category, favorite',
         revision_tags: 'group_id, seq, position, tag'
       },
       indexes: { dependencies_by_required: pagedDependenciesIndex }
     },
     up(database) {
+      // SQLite reads the byte length from the record header. No stored flag can drift from the content.
+      database.exec('ALTER TABLE revisions ADD COLUMN cleared INTEGER AS (octet_length(body) = 0) VIRTUAL');
       // Keep the reverse lookup prefix and seek directly to the next dependent.
       database.exec('DROP INDEX dependencies_by_required');
       database.exec(pagedDependenciesIndex);

@@ -493,8 +493,8 @@ function nextNameCursor(rows: NameCursor[], limit: number): NameCursor | undefin
 // Hide erased endpoints in manager views only. Delivery still checks every stored edge.
 const managerPrerequisites = `(
   SELECT json_group_array(p.seq) FROM revision_dependencies d
-  LEFT JOIN revisions p ON p.group_id = d.group_id AND p.seq = d.required_seq AND p.body <> ''
-  WHERE d.group_id = r.group_id AND d.seq = r.seq AND r.body <> ''
+  LEFT JOIN revisions p ON p.group_id = d.group_id AND p.seq = d.required_seq AND p.cleared = 0
+  WHERE d.group_id = r.group_id AND d.seq = r.seq AND r.cleared = 0
 ) AS required_seqs`;
 
 export function getOverviewPage(
@@ -680,12 +680,12 @@ export function getRevision(
   return ctx.read(() => {
     const row = ctx.database.prepare(`
       SELECT r.group_id, r.seq, r.subject, r.topic, r.title, r.body, r.critical, r.status, r.published_ms,
-        base.seq AS base_seq, r.base_seq IS NOT NULL AND base.seq IS NULL AND r.body <> '' AS missing_base,
-        CASE WHEN r.body <> '' THEN am.id END AS author_member, ${managerPrerequisites},
+        base.seq AS base_seq, r.base_seq IS NOT NULL AND base.seq IS NULL AND r.cleared = 0 AS missing_base,
+        CASE WHEN r.cleared = 0 THEN am.id END AS author_member, ${managerPrerequisites},
         ${prerequisiteTopics} AS prerequisite_topics
       FROM revisions r
       LEFT JOIN revisions base ON base.group_id = r.group_id AND base.seq = r.base_seq
-        AND base.subject = r.subject AND base.body <> '' AND r.body <> ''
+        AND base.subject = r.subject AND base.cleared = 0 AND r.cleared = 0
       ${visibleAuthorJoin}
       WHERE r.group_id = ? AND r.seq = ?
     `).get(groupId, seq);
