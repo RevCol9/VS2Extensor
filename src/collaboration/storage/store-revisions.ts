@@ -490,6 +490,13 @@ function nextNameCursor(rows: NameCursor[], limit: number): NameCursor | undefin
   return { name, id };
 }
 
+// Hide erased endpoints in manager views only. Delivery still checks every stored edge.
+const managerPrerequisites = `(
+  SELECT json_group_array(p.seq) FROM revision_dependencies d
+  LEFT JOIN revisions p ON p.group_id = d.group_id AND p.seq = d.required_seq AND p.body <> ''
+  WHERE d.group_id = r.group_id AND d.seq = r.seq AND r.body <> ''
+) AS required_seqs`;
+
 export function getOverviewPage(
   ctx: StoreContext, query: OverviewQuery, expectedStateRevision?: number
 ): StorageResult<OverviewPage> {
@@ -581,7 +588,7 @@ function readGroupOverview(
              (SELECT COUNT(*) FROM memberships WHERE group_id = ? AND left_ms IS NULL) AS members
     `).get(groupId, groupId);
     const recentRows = ctx.database.prepare(`
-      SELECT group_id, seq, subject, topic, title, critical, status, published_ms, ${prerequisiteColumn}
+      SELECT group_id, seq, subject, topic, title, critical, status, published_ms, ${managerPrerequisites}
       FROM revisions r WHERE group_id = ?
       ORDER BY seq DESC LIMIT 5
     `).all(groupId);
@@ -648,12 +655,12 @@ export function listRevisions(
   return ctx.read(() => {
     const rows = beforeSeq !== undefined
       ? ctx.database.prepare(`
-        SELECT group_id, seq, subject, topic, title, critical, status, published_ms, ${prerequisiteColumn}
+        SELECT group_id, seq, subject, topic, title, critical, status, published_ms, ${managerPrerequisites}
         FROM revisions r WHERE group_id = ? AND seq < ?
         ORDER BY seq DESC LIMIT ?
       `).all(groupId, beforeSeq, limit)
       : ctx.database.prepare(`
-        SELECT group_id, seq, subject, topic, title, critical, status, published_ms, ${prerequisiteColumn}
+        SELECT group_id, seq, subject, topic, title, critical, status, published_ms, ${managerPrerequisites}
         FROM revisions r WHERE group_id = ?
         ORDER BY seq DESC LIMIT ?
       `).all(groupId, limit);
@@ -672,15 +679,20 @@ export function getRevision(
       (after !== undefined && !isNameCursor(after))) return invalidInput('Invalid revision page.');
   return ctx.read(() => {
     const row = ctx.database.prepare(`
-      SELECT group_id, seq, subject, base_seq, author_member, topic,
-        title, body, critical, status, published_ms, ${prerequisiteColumn},
+      SELECT r.group_id, r.seq, r.subject, r.topic, r.title, r.body, r.critical, r.status, r.published_ms,
+        base.seq AS base_seq, r.base_seq IS NOT NULL AND base.seq IS NULL AND r.body <> '' AS missing_base,
+        CASE WHEN r.body <> '' THEN am.id END AS author_member, ${managerPrerequisites},
         ${prerequisiteTopics} AS prerequisite_topics
-      FROM revisions r WHERE group_id = ? AND seq = ?
+      FROM revisions r
+      LEFT JOIN revisions base ON base.group_id = r.group_id AND base.seq = r.base_seq
+        AND base.subject = r.subject AND base.body <> '' AND r.body <> ''
+      ${visibleAuthorJoin}
+      WHERE r.group_id = ? AND r.seq = ?
     `).get(groupId, seq);
     if (!row) throw storeFailure('NOT_FOUND', 'Revision not found.');
     const summary = revisionSummary(row);
     let activeHeadSeq: number | undefined;
-    if (summary.status !== 'active') {
+    if (summary.status !== 'active' && row.body !== '') {
       const head = ctx.database.prepare(`
         SELECT seq FROM revisions
         WHERE group_id = ? AND subject = ? AND status = 'active'
@@ -690,6 +702,7 @@ export function getRevision(
     }
     return {
       ...summary,
+      ...(row.missing_base && { unavailableLinks: true }),
       ...(row.prerequisite_topics === 'overflow' && { handoffOverflow: true }),
       ...(row.base_seq === null ? {} : { baseSeq: integer(row.base_seq) }),
       ...(row.author_member === null ? {} : { authorMembershipId: text(row.author_member) }),
@@ -790,6 +803,7 @@ export function readDeliverableBatch(
   }
   const selected = new Set(normalized);
   const known = new Set<number>();
+  const bridged = new Set<number>();
   const revisions: DeliverableBatch['revisions'] = rows.map(row => {
     const { prerequisiteCheck: check, ...dependencies } = handoffPrerequisites(row);
     if (check === 'overflow') throw storeFailure('INVALID_INPUT', handoffLimitMessage);
@@ -797,6 +811,7 @@ export function readDeliverableBatch(
       throw storeFailure('NOT_AUTHORIZED', 'Select all required revisions before delivery.');
     }
     for (const seq of check?.knownSeqs ?? []) known.add(seq);
+    for (const seq of check?.selectSeqs ?? []) bridged.add(seq);
     return {
       ...dependencies,
       seq: integer(row.seq),
@@ -814,6 +829,7 @@ export function readDeliverableBatch(
     groupId,
     // Both the Host and approveContext require a binding. Known prerequisites are manual-only.
     ...(known.size > 0 && { knownPrerequisiteSeqs: [...known].sort((a, b) => a - b) }),
+    ...(bridged.size > 0 && { bridgedPrerequisiteSeqs: [...bridged].sort((a, b) => a - b) }),
     ...(known.size === 0 && target.binding_id != null && {
       binding: { id: text(target.binding_id), suffix: text(target.suffix) }
     }),

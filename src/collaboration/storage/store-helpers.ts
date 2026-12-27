@@ -80,7 +80,13 @@ export function prerequisiteFields(row: Record<string, unknown>): { requiresSeqs
 }
 
 export function revisionSummary(row: Record<string, unknown>): RevisionSummary {
-  return { ...prerequisiteFields(row), ...revisionFields(row) };
+  const links: (number | null)[] = JSON.parse(text(row.required_seqs));
+  const requiresSeqs = links.filter((seq): seq is number => seq !== null).sort((a, b) => a - b);
+  return {
+    ...revisionFields(row),
+    ...(requiresSeqs.length && { requiresSeqs }),
+    ...(requiresSeqs.length !== links.length && { unavailableLinks: true })
+  };
 }
 
 export function revisionFields(row: Record<string, unknown>): Omit<RevisionSummary, 'requiresSeqs'> {

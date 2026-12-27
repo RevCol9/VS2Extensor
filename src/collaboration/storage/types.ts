@@ -62,6 +62,7 @@ export interface MemberSummary {
 
 export interface RevisionSummary {
   requiresSeqs?: number[];
+  unavailableLinks?: boolean;
   groupId: string;
   seq: number;
   subject: string;
@@ -176,6 +177,8 @@ export interface DeliverableRevision {
 
 export interface DeliverableBatch {
   knownPrerequisiteSeqs?: number[];
+  /** Selected prerequisites in chains containing a recipient-authored revision with no delivered body. */
+  bridgedPrerequisiteSeqs?: number[];
   binding?: { id: string; suffix: string };
   groupId: string;
   groupName: string;
