@@ -81,6 +81,50 @@ function pullSetup(t, approveInitial = true) {
   return { ...setup, channel, request, claim, send };
 }
 
+test('M08-02 session pages distinguish unbound, bound and revoked sessions with the same name', t => {
+  const { store } = setup(t);
+  const initial = ok(store.getSessionPage('a'));
+  assert.ok(!('pullBinding' in initial.data));
+  ok(store.bindSession({ sessionId: 'a', requestId: 'bind', expectedStateRevision: initial.stateRevision,
+    source: { ...source, nativeSessionId: 'thread-12345678' } }));
+  const binding = ok(store.getBinding('a')).data;
+  assert.ok(binding);
+  const bound = ok(store.getSessionPage('a'));
+  assert.equal(bound.data.bindingSuffix, '12345678');
+  assert.deepEqual(bound.data.pullBinding, { id: binding.id });
+  assert.ok(!('pullBinding' in ok(store.getSessionPage('b')).data));
+
+  ok(store.revokeBinding({ sessionId: 'a', bindingId: binding.id, requestId: 'revoke',
+    expectedStateRevision: bound.stateRevision }));
+  const revoked = ok(store.getSessionPage('a')).data;
+  assert.ok(!('pullBinding' in revoked) && !('bindingSuffix' in revoked));
+});
+
+test('M08-02 only the full first page carries the current pull owner across takeover and re-pair', t => {
+  const { store, channel } = pullSetup(t, false);
+  const first = ok(store.getSessionPage('a', undefined, 1)).data;
+  assert.deepEqual(first.pullBinding, { id: channel.bindingId, owner: channel.owner });
+  const cursor = first.inbox?.nextCursor;
+  assert.ok(cursor);
+  for (const page of [ok(store.getSessionPage('a', cursor, 1)).data, ok(store.getSessionPage('a', undefined, 1, true)).data]) {
+    assert.ok(!('pullBinding' in page));
+    assert.equal(page.bindingSuffix, first.bindingSuffix);
+  }
+
+  const next = { ...channel, owner: 'connection-two' };
+  assert.equal(ok(store.pull({ action: 'connect', ...next })).data, true);
+  ok(store.pull({ action: 'disconnect', ...channel }));
+  const current = ok(store.getSessionPage('a'));
+  assert.deepEqual(current.data.pullBinding, { id: channel.bindingId, owner: next.owner });
+
+  ok(store.bindSession({ sessionId: 'a', requestId: 'rebind', source, expectedStateRevision: current.stateRevision }));
+  const rebound = ok(store.getBinding('a')).data;
+  assert.ok(rebound && rebound.id !== channel.bindingId);
+  const page = ok(store.getSessionPage('a')).data;
+  assert.equal(page.bindingSuffix, first.bindingSuffix);
+  assert.deepEqual(page.pullBinding, { id: rebound.id });
+});
+
 for (const revoke of [true, false]) {
   test('F05 reopened pull and native restore require approved prerequisites, revoked=' + revoke, async t => {
     const { store: original, db, actor, approve, target } = approvalSetup(t);

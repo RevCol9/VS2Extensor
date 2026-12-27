@@ -176,10 +176,17 @@ export function getSessionPage(
     const member = detail.membership;
     const inbox = member && readInbox(ctx, member.groupId, member.membershipId, beforeSeq, limit, pendingOnly);
     const binding = detail.session.agent === 'Codex' && ctx.database.prepare(
-      'SELECT substr(native_session_id, -8) AS suffix FROM bindings WHERE session_id = ?'
+      'SELECT id, substr(native_session_id, -8) AS suffix, pull_owner FROM bindings WHERE session_id = ?'
     ).get(sessionId);
-    return { detail, ...(inbox ? { inbox } : {}), contextState: readContextStateInternal(ctx, sessionId),
-      ...(binding ? { bindingSuffix: text(binding.suffix) } : {}) };
+    const page: SessionPage = {
+      detail, ...(inbox ? { inbox } : {}), contextState: readContextStateInternal(ctx, sessionId),
+      ...(binding ? { bindingSuffix: text(binding.suffix) } : {})
+    };
+    if (binding && !beforeSeq && !pendingOnly) {
+      const owner = text(binding.pull_owner);
+      page.pullBinding = { id: text(binding.id), ...(owner ? { owner } : {}) };
+    }
+    return page;
   });
 }
 

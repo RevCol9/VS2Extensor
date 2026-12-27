@@ -125,6 +125,8 @@ export interface SessionDetail {
 
 export interface SessionPage {
   bindingSuffix?: string;
+  /** Worker to Host only. The Host checks liveness separately and strips this before replying. */
+  pullBinding?: { id: string; owner?: string };
   detail: SessionDetail;
   inbox?: InboxPage;
   contextState: SessionContextState;
