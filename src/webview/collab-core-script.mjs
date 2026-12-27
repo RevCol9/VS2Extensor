@@ -40,6 +40,7 @@ export const COLLAB_CORE_SCRIPT = `
       notice: null,
       stack: [],
       openingSession: undefined,
+      compacting: new Set(),
       draftDirty: false,
       pendingSwitch: null
     };
@@ -333,6 +334,7 @@ export const COLLAB_CORE_SCRIPT = `
       // Detach continuations owned by the previous scope, including open-detail actions.
       pendingRequests.clear();
       state.openingSession = undefined;
+      state.compacting = new Set();
       snapshotSerial++;
       clearRevisions();
       state.context = context;

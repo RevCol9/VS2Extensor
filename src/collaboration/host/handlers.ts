@@ -86,7 +86,8 @@ export async function buildSnapshot(
 }
 
 export async function dispatchCollabCommand(
-  request: Exclude<CollabRequest, { type: 'collab.selectRoot' | 'collab.openPull' | 'collab.stopPull' | 'collab.pairSession' | 'collab.unpairSession' }>,
+  request: Exclude<CollabRequest, { type: 'collab.selectRoot' | 'collab.openPull' | 'collab.stopPull' |
+    'collab.pairSession' | 'collab.unpairSession' | 'collab.compactCodex' }>,
   runtime: CommandRuntime
 ): Promise<CollabResponseMessage> {
   const { active, roots, previews, restorePreviews } = runtime;

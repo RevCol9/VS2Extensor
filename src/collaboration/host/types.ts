@@ -114,6 +114,7 @@ export interface CollabPullStatusMessage {
 }
 
 export type CollabSessionDetailData = Omit<SessionPage, 'pullBinding'> & {
+  compactAvailable?: boolean;
   pullAvailable?: boolean;
   pullStatus?: PullStatus;
   pullVersion?: number;
@@ -189,7 +190,7 @@ export type CollabRequest =
     expectedStateRevision: number;
     payload: { sessionId: string };
   } & ({ type: 'collab.pairSession' } | { type: 'collab.unpairSession' } |
-    { type: 'collab.openPull' } | { type: 'collab.stopPull' }))
+    { type: 'collab.openPull' } | { type: 'collab.stopPull' } | { type: 'collab.compactCodex' }))
   | (CollabEnvelopeBase & {
     type: 'collab.snapshot';
     payload: OverviewQuery;

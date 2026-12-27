@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Script } from 'node:vm';
+import { decodeCollabRequest } from '../src/collaboration/host/protocol';
 import { getWebviewHtml } from '../src/webview.mjs';
 import { COLLAB_CONTEXT_PAGES_SCRIPT } from '../src/webview/collab-context-pages.mjs';
 import { COLLAB_CORE_SCRIPT } from '../src/webview/collab-core-script.mjs';
@@ -33,7 +34,8 @@ function sessionUi() {
   const members = ['A', 'B'].map(id => ({
     groupId: 'G', membershipId: id, sessionId: id, counts: { approval: 1, ready: 0 }
   }));
-  const state = { groups: [], draftDirty: false, activeGroup: { group: { id: 'G' }, members }, stack: /** @type {any[]} */ ([]), stateRevision: 0 };
+  const state = { groups: [], draftDirty: false, activeGroup: { group: { id: 'G' }, members },
+    stack: /** @type {any[]} */ ([]), stateRevision: 0, compacting: new Set() };
   const script = new Script(COLLAB_SESSION_PAGES_SCRIPT + COLLAB_HANDOFF_PAGES_SCRIPT +
     '\n({ renderSyncChecklistPage, renderSessionDetailPage, openSessionDetail, renderRevisionDetailPage, openRevisionDetail })');
   const ui = script.runInNewContext({
@@ -1373,6 +1375,208 @@ function pullUi() {
   const label = () => ui.elements.get('session-pull-status')?.textContent;
   return { ...ui, push, open, save, label };
 }
+
+function compactDetail(revision = 7) {
+  const { data } = pullDetail('bound', 0, revision);
+  return { ok: true, stateRevision: revision, data: { ...data, compactAvailable: true,
+    contextState: { ...data.contextState, epoch: revision === 7 ? 1 : 2, needsRestore: revision > 7, latestRestore: undefined }
+  } };
+}
+
+test('M08-05 compact accepts only the session reference and a required revision', () => {
+  const request = { protocol: 1, viewId: 'view', requestId: 'req', type: 'collab.compactCodex',
+    expectedStateRevision: 0, payload: { sessionId: 's1' } };
+  assert.deepEqual(decodeCollabRequest(request), { ok: true, request });
+  for (const expectedStateRevision of [undefined, -1, 1.5, '7']) {
+    assert.equal(decodeCollabRequest({ ...request, expectedStateRevision }).ok, false);
+  }
+  for (const key of ['event', 'eventId', 'eventKey', 'correlationKey', 'outcome', 'path', 'bindingId', 'nativeSessionId']) {
+    assert.equal(decodeCollabRequest({ ...request, [key]: 'fake' }).ok, false);
+    assert.equal(decodeCollabRequest({ ...request, payload: { ...request.payload, [key]: 'fake' } }).ok, false);
+  }
+  for (const payload of [{}, { sessionId: '../synthetic' }, { sessionId: 's1', expectedStateRevision: 0 }]) {
+    assert.equal(decodeCollabRequest({ ...request, payload }).ok, false);
+  }
+});
+
+test('M08-05 only an eligible bound Codex session offers compaction, independent of group and launcher', async () => {
+  const ui = pullUi();
+  for (const extra of [{ compactAvailable: false }, { compactAvailable: undefined }, { bindingSuffix: undefined },
+    { mode: 'paused' }, { agent: 'other' }]) {
+    const detail = compactDetail();
+    Object.assign('mode' in extra || 'agent' in extra ? detail.data.detail.session : detail.data, extra);
+    await ui.open(detail);
+    assert.equal(ui.events.has('btn-compact-codex'), false);
+    assert.ok(ui.events.has('btn-open-restore'));
+    ui.popPage();
+  }
+  const independent = compactDetail();
+  Object.assign(independent.data, { pullAvailable: false, inbox: undefined });
+  Reflect.deleteProperty(independent.data.detail, 'membership');
+  await ui.open(independent);
+  assert.equal(ui.elements.get('btn-compact-codex').textContent, '在 Codex 中压缩…');
+  assert.equal(ui.elements.get('btn-compact-codex').hidden, false);
+  assert.equal(ui.elements.get('btn-compact-codex').disabled, false);
+  assert.equal(ui.pendingRequests.size, 0);
+});
+
+test('M08-05 a connected paged detail offers compaction only after a newer idle status', async () => {
+  const ui = pullUi();
+  const detail = compactDetail();
+  Object.assign(detail.data, { pullStatus: 'connected', pullVersion: 2 });
+  Object.assign(detail.data.inbox, { nextCursor: 2, items: [{ seq: 2, state: 'received' }] });
+  await ui.open(detail);
+  const button = ui.elements.get('btn-compact-codex');
+  assert.ok(button.hidden && button.disabled);
+  const loading = ui.events.get('btn-more-inbox')();
+  const history = ui.takeRequest();
+  const stopping = ui.events.get('btn-stop-pull')();
+  ui.takeRequest().resolve({ ok: true, data: null, stateRevision: 7 });
+  await stopping;
+  assert.ok(button.hidden && button.disabled);
+  ui.push('bound', 3);
+  history.resolve(inboxResponse('s1'));
+  await loading;
+  assert.equal(ui.elements.get('btn-compact-codex'), button);
+  assert.equal(button.hidden || button.disabled, false);
+  ui.push('unknown', 4);
+  ui.push('bound', 3);
+  assert.ok(button.hidden && button.disabled);
+  await ui.events.get('btn-compact-codex')();
+  ui.push('interrupted', 5);
+  assert.equal(button.hidden || button.disabled, false);
+  assert.equal(ui.pendingRequests.size, 0);
+});
+
+test('M08-05 an unversioned pull status cannot enable compaction until verified', async () => {
+  const ui = pullUi();
+  const detail = compactDetail();
+  Reflect.deleteProperty(detail.data, 'pullVersion');
+  await ui.open(detail);
+  const button = ui.elements.get('btn-compact-codex');
+  assert.ok(button.hidden && button.disabled);
+  ui.push('bound', 1);
+  assert.equal(button.hidden || button.disabled, false);
+});
+
+test('M08-05 compact follows live pull and pairing locks without disturbing a draft', async () => {
+  const ui = pullUi();
+  await ui.open(compactDetail());
+  const compact = ui.events.get('btn-compact-codex');
+  const start = ui.events.get('btn-open-pull')();
+  const launch = ui.takeRequest();
+  await compact();
+  ui.push('connected', 1);
+  launch.resolve({ ok: true });
+  await start;
+  await compact();
+  assert.equal(ui.elements.get('btn-compact-codex').hidden, true);
+  ui.push('bound', 2);
+  const pair = ui.events.get('btn-pair-session')();
+  const pairing = ui.takeRequest();
+  await compact();
+  pairing.resolve({ ok: false, error: { message: '取消' } });
+  await pair;
+  ui.state.draftDirty = true;
+  await compact();
+  assert.equal(ui.state.notice.title, '请先保存草稿');
+  assert.equal(ui.pendingRequests.size, 0);
+});
+
+test('M08-05 one manual request waits through the detail read and exposes only the reported restore state', async () => {
+  const ui = pullUi();
+  await ui.open(compactDetail());
+  ui.state.stateRevision = 8;
+  const compact = ui.events.get('btn-compact-codex');
+  const pending = compact();
+  const request = ui.takeRequest();
+  assert.deepEqual(request.message, { protocol: 1, requestId: request.message.requestId, viewId: 'view',
+    type: 'collab.compactCodex', payload: { sessionId: 's1' }, expectedStateRevision: 7 });
+  await compact();
+  await ui.events.get('btn-open-pull')();
+  await ui.events.get('btn-unpair-session')();
+  request.resolve({ ok: true, data: null, stateRevision: 9 });
+  await setImmediate();
+  const reload = ui.takeRequest();
+  assert.equal(reload.message.type, 'collab.getSession');
+  assert.deepEqual(reload.message.payload, { sessionId: 's1' });
+  await compact();
+  assert.doesNotMatch(visibleText(ui.collabMain), /待恢复/);
+  reload.resolve(compactDetail(9));
+  await pending;
+  assert.equal(ui.state.stack[0].page.revision, 9);
+  assert.match(visibleText(ui.collabMain), /代次 #2 · 待恢复.*手动恢复预览/);
+  assert.equal(ui.state.notice.kind, 'ok');
+  assert.equal(ui.elements.get('btn-compact-codex').disabled, false);
+  assert.equal(ui.pendingRequests.size, 0);
+  ui.events.get('btn-open-restore')();
+  const preview = ui.takeRequest();
+  assert.equal(preview.message.type, 'collab.restorePreview');
+  preview.resolve({ ok: false, error: { code: 'INVALID_STATE' } });
+  await setImmediate();
+});
+
+test('M08-05 cancellation, unknown outcome and invalid acknowledgements leave manual recovery available', async () => {
+  const ui = pullUi();
+  await ui.open(compactDetail());
+  for (const reply of [
+    ...['已取消。', '压缩失败。', '绑定失效。', '结果未知。'].map(message => ({ ok: false, error: { code: 'INVALID_STATE', message } })),
+    { ok: true, data: null, stateRevision: 7 }, { ok: true, data: {}, stateRevision: 8 }
+  ]) {
+    const pending = ui.events.get('btn-compact-codex')();
+    ui.takeRequest().resolve(reply);
+    await pending;
+    assert.equal(ui.state.notice.kind, 'warn');
+    if ('error' in reply) assert.ok(ui.state.notice.message.includes(reply.error.message));
+    assert.doesNotMatch(visibleText(ui.collabMain), /待恢复/);
+    assert.ok(ui.events.has('btn-open-restore'));
+    assert.equal(ui.pendingRequests.size, 0);
+  }
+});
+
+test('M08-05 a stale read, lost binding or missing restore flag cannot report a successful compaction', async () => {
+  for (const reply of [{ ok: false }, compactDetail(7), restoredSession(9), pullDetail('bound', 1, 9)]) {
+    const ui = pullUi();
+    await ui.open(compactDetail());
+    const pending = ui.events.get('btn-compact-codex')();
+    ui.takeRequest().resolve({ ok: true, data: null, stateRevision: 8 });
+    await setImmediate();
+    ui.takeRequest().resolve(reply);
+    await pending;
+    assert.equal(ui.state.notice.kind, 'warn');
+    assert.ok(ui.events.has('btn-open-restore'));
+    assert.doesNotMatch(visibleText(ui.collabMain), /待恢复/);
+  }
+});
+
+test('M08-05 late responses preserve a new draft and cannot compact a reopened session twice', async () => {
+  for (const reopen of [true, false]) {
+    const ui = pullUi();
+    await ui.open(compactDetail());
+    const pending = ui.events.get('btn-compact-codex')();
+    const first = ui.takeRequest();
+    if (reopen) {
+      ui.popPage();
+      await ui.open(compactDetail());
+      await ui.events.get('btn-compact-codex')();
+    } else {
+      first.resolve({ ok: true, data: null, stateRevision: 8 });
+      await setImmediate();
+    }
+    const draft = ui.events.get('input-new-blocker');
+    draft.value = '新草稿';
+    ui.events.get('input')();
+    if (reopen) first.resolve({ ok: true, data: null, stateRevision: 8 });
+    else ui.takeRequest().resolve(compactDetail(8));
+    await pending;
+    assert.equal(ui.events.get('input-new-blocker'), draft);
+    assert.equal(ui.state.stack[0].page.blockerDraft, '新草稿');
+    assert.equal(ui.state.stack[0].page.revision, 7);
+    assert.equal(ui.elements.get('btn-compact-codex').disabled, false);
+    assert.equal(ui.pendingRequests.size, 0);
+    if (reopen) assert.equal(ui.state.notice, null);
+  }
+});
 
 test('M08-02 only newer window and session events update the badge, preserving drafts, actions and receipts', async () => {
   const ui = pullUi();
