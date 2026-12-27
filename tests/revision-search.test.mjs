@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { formatHandoffPayload } from '../src/collaboration/host/sanitize';
 import { CollaborationStore } from '../src/collaboration/storage/store';
-import { projectId, seed } from './fixtures/collaboration-scale.mjs';
+import { projectId, seed, traceStatements } from './fixtures/collaboration-scale.mjs';
 
 /** @typedef {import('../src/collaboration/storage/store-search').RevisionSearchQuery} SearchQuery */
 
@@ -47,7 +47,7 @@ function setup(t, twoWindows = false) {
     assert.equal(page.stateRevision, expectedStateRevision);
     return page.data;
   }
-  return { store, writer, publish, search };
+  return { db, store, writer, publish, search };
 }
 
 test('M09-01 matches literal Chinese, identifiers and punctuation, ANDing words across fields', t => {
@@ -79,6 +79,42 @@ test('M09-01 prioritizes exact subjects, pages ties by descending seq and resolv
   const last = search(term, { after: middle.nextCursor, limit: 100 });
   assert.equal(last.nextCursor, undefined);
   assert.deepEqual([...middle.items, ...last.items].map(r => r.seq), Array.from({ length: 29 }, (_, i) => 30 - i));
+});
+
+test('M09-01 a version precedes its namesake subject without losing literal hits across pages', t => {
+  const { publish, search } = setup(t);
+  publish('first', 'original');
+  publish('v1', 'namesake');
+  publish('title', 'other', { title: 'V1' });
+  publish('body', 'v10');
+  const first = search(' V1 ', { limit: 1 });
+  assert.deepEqual(first.items.map(r => r.seq), [1]);
+  assert.ok(first.nextCursor);
+  const rest = search(' V1 ', { after: first.nextCursor });
+  assert.deepEqual(rest.items.map(r => r.seq), [2, 3, 4]);
+  assert.equal(rest.nextCursor, undefined);
+});
+
+test('M09-05 label-only pages exceed the text scan cap and retain all filters', t => {
+  const { db, search } = setup(t);
+  db.exec(`
+    WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 50004)
+    INSERT INTO revisions(group_id, seq, subject, topic, title, body, critical, status, published_ms)
+      SELECT 'main', i, 'key.' || i, CASE WHEN i = 50003 THEN 'test' ELSE 'api' END,
+        'title', 'body', 0, 'active', i FROM ids;
+    INSERT INTO revision_labels SELECT group_id, seq, 'Design', 1 FROM revisions;
+    INSERT INTO revision_tags SELECT group_id, seq, 0, 'DB' FROM revisions WHERE seq <> 50002;
+  `);
+  /** @type {Partial<SearchQuery>} */
+  const options = { topic: 'api', limit: 2, labels: { category: 'design', tags: ['db'], favorite: true } };
+  const first = search('  ', options);
+  assert.deepEqual(first.items.map(r => r.seq), [50004, 50001]);
+  assert.ok(first.nextCursor && first.items.every(r => !('snippet' in r)));
+  const next = search('', { ...options, after: first.nextCursor });
+  assert.deepEqual(next.items.map(r => r.seq), [50000, 49999]);
+  const last = search('', { ...options, after: { ...first.nextCursor, seq: 3 } });
+  assert.deepEqual(last.items.map(r => r.seq), [2, 1]);
+  assert.equal(last.nextCursor, undefined);
 });
 
 test('M09-01 refreshes active and historical hits after replacement and withdrawal, respecting topics', t => {
@@ -137,6 +173,31 @@ test('M09-01 manager searches never extend target approval or override missing p
   assert.deepEqual(search(bindingId).items, []);
   assert.deepEqual(store.authorizedContext(actor, query).map(r => r.seq), [1]);
   assert.deepEqual(store.authorizedContext({ ...actor, permissions: { global: [] } }, query), []);
+});
+
+test('M09-01 a second window invalidates only affected group content, including imports and group reuse', t => {
+  const { db, writer, publish, search } = setup(t, true);
+  const { calls } = traceStatements(db);
+  const builds = () => calls.filter(sql => sql.includes('INSERT INTO memory_search.scope')).length;
+  publish('first', 'old-body');
+  assert.equal(search('old-body').items.length, 1);
+  const version = publish('other', 'foreign-body', { groupId: 'other' });
+  assert.deepEqual(search('foreign-body').items, []);
+  assert.equal(builds(), 1);
+  ok(writer.importMemory({ requestId: 'import', groupId: 'main', expectedStateRevision: version,
+    document: { format: 'extensor-memory-v1', items: [
+      { subject: 'second', title: 'import', topic: 'api', body: 'new-body', risk: 'normal', requires: [] }
+    ] } }));
+  assert.deepEqual(search('new-body').items.map(r => r.seq), [2]);
+  ok(writer.deleteRevisionContent({ requestId: 'clear', groupId: 'main', seq: 2 }));
+  assert.deepEqual(search('new-body', { status: 'all' }).items, []);
+  assert.equal(builds(), 3);
+  ok(writer.deleteGroup({ requestId: 'delete', groupId: 'main' }));
+  ok(writer.createGroup({ requestId: 'recreate', id: 'main', name: 'Main' }));
+  assert.deepEqual(search('old-body').items, []);
+  assert.equal(builds(), 4);
+  publish('first', 'replacement-body');
+  assert.deepEqual(search('replacement-body').items.map(r => r.seq), [1]);
 });
 
 test('M09-01 another window erasing a hit invalidates the old query and cursor without publishing a new seq', t => {
