@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Script } from 'node:vm';
+import { dispatchCollabCommand } from '../src/collaboration/host/handlers';
+import { PreviewStore } from '../src/collaboration/host/previews';
 import { decodeCollabRequest } from '../src/collaboration/host/protocol';
+import { ClipboardRequests } from '../src/collaboration/host/requests';
+import { RestorePreviewStore } from '../src/collaboration/host/restore-previews';
+import { openCollaborationStore } from '../src/collaboration/storage/store';
 import { getWebviewHtml } from '../src/webview.mjs';
 import { COLLAB_CONTEXT_PAGES_SCRIPT } from '../src/webview/collab-context-pages.mjs';
 import { COLLAB_CORE_SCRIPT } from '../src/webview/collab-core-script.mjs';
@@ -1594,6 +1603,92 @@ test('M08-06 handoff identifies the bound Claude Code root and keeps manual copy
     await copy;
     assert.equal(requests.length, 1);
   }
+});
+
+test('R05 a committed session survives two busy joins and is the only profile after retry', async t => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'extensor-webview-'));
+  const projectId = 'a'.repeat(64);
+  const opened = await openCollaborationStore({ dataRoot, projectId, busyTimeoutMs: 0 });
+  assert.ok(opened.ok);
+  const { store } = opened;
+  const lock = new DatabaseSync(store.databasePath);
+  t.after(async () => {
+    lock.close();
+    store.close();
+    await rm(dataRoot, { recursive: true, force: true });
+  });
+  assert.ok(store.createGroup({ requestId: 'new-group', id: 'A', name: 'A' }).ok);
+
+  // Exercise the Host dispatcher and real SQLite transactions without a Worker build.
+  const connection = {
+    projectId, databasePath: store.databasePath, invalidated: new AbortController().signal, isActive: () => true,
+    /** @param {import('../src/collaboration/storage/worker-protocol').MutationArgs} args */
+    async mutate(...args) {
+      const [operation, payload, requestId] = args;
+      assert.ok(requestId);
+      if (operation === 'createSession') return store.createSession({ ...payload, requestId });
+      assert.equal(operation, 'joinGroup');
+      return store.joinGroup({ ...payload, requestId });
+    },
+    /** @param {import('../src/collaboration/storage/worker-protocol').QueryArgs} args */
+    async query(...args) {
+      const [operation, payload] = args;
+      assert.equal(operation, 'getOverviewPage');
+      return store.getOverviewPage(payload ?? {});
+    }
+  };
+  const unused = () => assert.fail('Unexpected preview, clipboard or channel access');
+  const runtime = {
+    active: { projectId, dataRoot, rootId: 'root', rootLabel: 'A', rootFsPath: dataRoot,
+      connection: /** @type {import('../src/collaboration/storage/worker-client').ProjectConnection} */ (connection) },
+    roots: [], previews: new PreviewStore(Date.now, unused, unused),
+    restorePreviews: new RestorePreviewStore(Date.now, unused, unused),
+    clipboard: new ClipboardRequests(Date.now), pulls: { snapshot: unused }
+  };
+  const ui = scopeUi();
+  ui.pushPage({ kind: 'createSession', groupId: 'A' });
+  const form = ui.collabMain.childNodes.at(-1).firstChild;
+  const [agent, name, role] = form.childNodes;
+  agent.childNodes[1].value = 'agy CLI';
+  name.childNodes[1].value = '同一份档案';
+  role.childNodes[1].value = '接口核验';
+  const submit = () => ui.events.get('submit')({ preventDefault() {} });
+  async function respond(/** @type {string} */ type) {
+    const { message, resolve } = ui.takeRequest();
+    const decoded = decodeCollabRequest(message, 'view');
+    assert.ok(decoded.ok);
+    const { request } = decoded;
+    assert.ok(request.type === 'collab.createSession' || request.type === 'collab.join' || request.type === 'collab.snapshot');
+    assert.equal(request.type, type);
+    const response = await dispatchCollabCommand(request, runtime);
+    resolve(response);
+    await setImmediate();
+    return response;
+  }
+  const first = submit();
+  const created = await respond('collab.createSession');
+  assert.ok(created.ok && created.data && 'sessionId' in created.data);
+  lock.exec('BEGIN IMMEDIATE');
+  for (const attempt of [1, 2, 3]) {
+    if (attempt === 3) lock.exec('COMMIT');
+    const result = attempt === 1 ? first : submit();
+    const joined = await respond('collab.join');
+    if (attempt < 3) {
+      assert.ok(!joined.ok);
+      assert.equal(joined.error.code, 'STORAGE_BUSY');
+      assert.equal(name.childNodes[1].disabled, true);
+      assert.equal(form.childNodes.at(-1).textContent, '重试加入协作组');
+      assert.equal(form.childNodes.at(-1).disabled, false);
+    } else assert.ok(joined.ok);
+    assert.ok((await respond('collab.snapshot')).ok);
+    await result;
+    assert.equal(lock.prepare('SELECT count(*) AS n FROM sessions').get()?.n, 1);
+  }
+  assert.equal(ui.state.stack.length, 0);
+  assert.equal(ui.state.activeGroup.memberCount, 1);
+  assert.equal(ui.state.activeGroup.members[0].sessionId, created.data.sessionId);
+  assert.equal(ui.state.independentSessions.length, 0);
+  assert.equal(ui.pendingRequests.size, 0);
 });
 
 test('M08-07 creation and cross-tool handoff keep distinct desktop and CLI profile names', async () => {

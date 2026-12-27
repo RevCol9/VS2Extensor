@@ -284,40 +284,61 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       page.createReqId ??= nextRequestId('ses');
       page.joinReqId ??= nextRequestId('join');
 
+      function updateForm(busy) {
+        submit.disabled = busy;
+        for (const field of [agentSel, nameInput, roleInput, mode.select]) field.disabled = busy || Boolean(page.created);
+        for (const box of topicChecks) box.disabled = busy;
+        if (page.created) submit.textContent = '重试加入协作组';
+      }
+      if (page.created) {
+        agentSel.value = page.created.agent;
+        mode.updateAgent(agentSel.value);
+        nameInput.value = page.created.name;
+        roleInput.value = page.created.role;
+        mode.select.value = page.created.mode;
+        for (const box of topicChecks) box.checked = page.joinTopics.includes(box.value);
+        updateForm(false);
+      }
+
       form.addEventListener('submit', async event => {
         event.preventDefault();
-        submit.disabled = true;
-        const created = await sendCollab('collab.createSession', {
-          agent: agentSel.value,
-          name: nameInput.value,
-          role: roleInput.value,
-          mode: mode.select.value
-        }, { requestId: page.createReqId });
-        if (!created.ok) {
-          submit.disabled = false;
-          if (created.error?.outcome !== 'unknown') page.createReqId = nextRequestId('ses');
-          setNotice('error', '创建会话失败', created.error?.message || '');
-          return;
+        if (submit.disabled || !form.isConnected || state.stack.at(-1)?.page !== page) return;
+        updateForm(true);
+        state.draftDirty = true;
+        // Once acknowledged, creation is final even if joining repeatedly hits a write lock.
+        if (!page.created) {
+          const profile = { agent: agentSel.value, name: nameInput.value, role: roleInput.value, mode: mode.select.value };
+          const created = await sendCollab('collab.createSession', profile, { requestId: page.createReqId });
+          if (state.stack.at(-1)?.page !== page) return;
+          if (!created.ok) {
+            updateForm(false);
+            if (created.error?.outcome !== 'unknown' && created.error?.code !== 'STORAGE_BUSY') {
+              page.createReqId = nextRequestId('ses');
+            }
+            setNotice('error', '创建会话失败', created.error?.message || '');
+            return;
+          }
+          page.created = { ...profile, sessionId: created.data.sessionId };
         }
         if (page.groupId) {
-          const selectedTopics = topicChecks.filter(box => box.checked).map(box => box.value);
+          page.joinTopics = topicChecks.filter(box => box.checked).map(box => box.value);
           const joined = await sendCollab('collab.join', {
-            sessionId: created.data.sessionId,
+            sessionId: page.created.sessionId,
             groupId: page.groupId,
-            topics: selectedTopics
+            topics: page.joinTopics
           }, { requestId: page.joinReqId });
+          if (state.stack.at(-1)?.page !== page) return;
           if (!joined.ok) {
-            submit.disabled = false;
-            if (joined.error?.outcome !== 'unknown') page.joinReqId = nextRequestId('join');
+            updateForm(false);
+            if (joined.error?.outcome !== 'unknown' && joined.error?.code !== 'STORAGE_BUSY') page.joinReqId = nextRequestId('join');
             setNotice('warn', '会话已创建但入组失败', joined.error?.message || '');
             await refreshCollaboration({ preserveEditing: true });
             return;
           }
         }
-        submit.disabled = false;
         state.draftDirty = false;
         state.stack = [];
-        setNotice('ok', '已创建会话档案', nameInput.value.trim());
+        setNotice('ok', '已创建会话档案', page.created.name.trim());
         await refreshCollaboration();
       });
 
