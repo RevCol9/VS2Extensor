@@ -4,8 +4,7 @@ import {
   asRecord,
   asText,
   nonNegativeNumber,
-  parseTimestampMs,
-  type UsageRecord
+  parseTimestampMs
 } from '../model/usage';
 import type {
   ProviderContext,
@@ -13,9 +12,11 @@ import type {
   ProviderPayload,
   UsageProvider
 } from './types';
-import { projectName, readSessionEvents, scanSessionFiles, type SessionProviderOptions } from './file-cache';
+import {
+  hasTokens, projectName, readSessionEvents, scanSessionFiles, type SessionProviderOptions, type SessionRecord
+} from './file-cache';
 
-const CODEX_PARSER_VERSION = 2;
+const CODEX_PARSER_VERSION = 3;
 
 export type CodexProviderOptions = SessionProviderOptions;
 
@@ -36,10 +37,6 @@ function tokenCounts(usage: ReturnType<typeof asRecord>): {
   };
 }
 
-function hasTokens(counts: ReturnType<typeof tokenCounts>): boolean {
-  return counts.inputTokens + counts.cacheReadTokens + counts.outputTokens > 0;
-}
-
 interface TurnContext {
   projectPath: string;
   gitBranch: string;
@@ -47,20 +44,21 @@ interface TurnContext {
 }
 
 async function parseSessionFile(filePath: string) {
-  let sessionId = basename(filePath, '.jsonl');
+  const fallbackSession = basename(filePath, '.jsonl');
+  let sessionId = '';
   let currentTurn = '';
   let current: TurnContext = { projectPath: '', gitBranch: '', model: '' };
   const turns = new Map<string, TurnContext>();
   const aborted = new Set<string>();
   const explicitTurns = new Set<string>();
-  const candidates = new Map<string, { turn: string; explicit: boolean; record: UsageRecord }>();
+  const candidates = new Map<string, { turn: string; explicit: boolean; record: SessionRecord }>();
 
   const integrity = await readSessionEvents(filePath, (event, lineNumber) => {
     const payload = asRecord(event.payload);
     if (!payload) return;
 
     if (event.type === 'session_meta') {
-      sessionId = asText(payload.id) || asText(payload.session_id) || sessionId;
+      sessionId = asText(payload.id) || asText(payload.session_id);
       currentTurn = '';
       current = {
         projectPath: asPath(payload.cwd),
@@ -79,7 +77,7 @@ async function parseSessionFile(filePath: string) {
           (current.projectPath === projectPath ? current.gitBranch : ''),
         model: asText(payload.model) || current.model
       };
-      turns.set(`${sessionId}:${currentTurn}`, current);
+      turns.set(JSON.stringify([sessionId, currentTurn]), current);
       return;
     }
 
@@ -88,7 +86,7 @@ async function parseSessionFile(filePath: string) {
     const info = asRecord(payload.info);
     const session = asText(payload.session_id) || sessionId;
     const turnId = asText(payload.turn_id) || asText(info?.turn_id) || currentTurn;
-    const turn = `${session}:${turnId}`;
+    const turn = JSON.stringify([session, turnId]);
     if (message && payload.type === 'turn_aborted') {
       if (turnId) aborted.add(turn);
       return;
@@ -102,10 +100,14 @@ async function parseSessionFile(filePath: string) {
 
     // A cumulative counter can repeat in rate-limit notifications. Equal deltas alone are valid.
     const total = nonNegativeNumber(asRecord(info?.total_token_usage)?.total_tokens);
+    const response = explicit ? asText(payload.response_id) : '';
+    const ordinal = asText(event.ordinal);
+    const displaySession = session || fallbackSession;
     const id = explicit
-      ? `${session}:${asText(payload.response_id) || lineNumber}`
-      : `${session}:token:${asText(event.ordinal) || lineNumber}`;
-    const key = !explicit && total ? `total:${turn}:${total}` : id;
+      ? `${displaySession}:${response || lineNumber}`
+      : `${displaySession}:token:${ordinal || lineNumber}`;
+    const key = JSON.stringify(explicit ? ['response', session, response || lineNumber]
+      : total ? ['total', session, turnId, total] : ['token', session, ordinal || lineNumber]);
     const previous = candidates.get(key)?.record;
     if (previous && (!billable || (!explicit && hasTokens(previous)))) {
       // Repeated counters only fill a missing usage time or report a failure.
@@ -114,13 +116,13 @@ async function parseSessionFile(filePath: string) {
       return;
     }
     // Explicit updates may refine counts. An error without usage cannot set the billing date.
-    const timestampMs = previous && hasTokens(previous) && previous.timestampMs
-      ? previous.timestampMs
-      : parseTimestampMs(event.timestamp);
+    const updatedAtMs = parseTimestampMs(event.timestamp);
+    const billed = previous && hasTokens(previous) ? previous : undefined;
+    const timestampMs = billed?.timestampMs || updatedAtMs;
     if (explicit && billable) explicitTurns.add(turn);
     const { projectPath, gitBranch, model } = turns.get(turn) ?? current;
-    const record: UsageRecord = {
-      id, agent: 'codex', sessionId: session,
+    const record: SessionRecord = {
+      id, agent: 'codex', sessionId: displaySession,
       timestampMs,
       model: asText(payload.model) || model || 'Unknown model',
       projectName: projectName(projectPath, 'Codex'),
@@ -129,10 +131,16 @@ async function parseSessionFile(filePath: string) {
       ...counts,
       status: failed || previous?.status === 'error' ? 'error' : 'ok'
     };
+    if (session && response) {
+      record.request = {
+        kind: 'response', updatedAtMs: updatedAtMs || billed?.request?.updatedAtMs || timestampMs,
+        revision: (billed?.request?.revision ?? 0) + 1
+      };
+    }
     candidates.set(key, { turn, explicit, record });
   });
 
-  const records: UsageRecord[] = [];
+  const records: SessionRecord[] = [];
   for (const { turn, explicit, record } of candidates.values()) {
     if (!explicit && explicitTurns.has(turn)) continue;
     if (aborted.has(turn)) record.status = 'error';

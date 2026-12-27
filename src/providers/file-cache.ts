@@ -43,10 +43,21 @@ export async function readSessionEvents(
   return integrity;
 }
 
+// The parser knows which IDs came from the log. Keep that evidence in
+// the file cache and strip it before returning public usage records.
+export interface SessionRecord extends UsageRecord {
+  request?: {
+    kind: 'response' | 'request' | 'message' | 'uuid';
+    parent?: string;
+    updatedAtMs: number;
+    revision: number;
+  };
+}
+
 export interface CachedFileRecords {
   mtimeMs: number;
   size: number;
-  records: UsageRecord[];
+  records: SessionRecord[];
 }
 
 export interface LoadedFileCache {
@@ -54,11 +65,18 @@ export interface LoadedFileCache {
   entries: Map<string, CachedFileRecords>;
 }
 
-function isUsageRecord(value: unknown): value is UsageRecord {
+function isUsageRecord(value: unknown): value is SessionRecord {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     return false;
   }
   const record = value as Record<string, unknown>;
+  if (record.request !== undefined) {
+    const request = asRecord(record.request);
+    if (!request || typeof request.kind !== 'string' ||
+        !['response', 'request', 'message', 'uuid'].includes(request.kind) ||
+        (request.parent !== undefined && typeof request.parent !== 'string') ||
+        !Number.isFinite(request.updatedAtMs) || !Number.isSafeInteger(request.revision)) return false;
+  }
   return typeof record.id === 'string' &&
     record.error === undefined &&
     (record.projectPath === undefined || typeof record.projectPath === 'string') &&
@@ -123,13 +141,66 @@ function saveFileCache(
   }
 }
 
+export function hasTokens(counts: Pick<UsageRecord, 'inputTokens' | 'cacheReadTokens' | 'outputTokens'>): boolean {
+  return counts.inputTokens + counts.cacheReadTokens + counts.outputTokens > 0;
+}
+
+function sessionUsage() {
+  const records: UsageRecord[] = [];
+  const requests = new Map<string, { index: number; updatedAtMs: number; revision: number; mtimeMs: number }>();
+
+  function add(row: SessionRecord, mtimeMs: number) {
+    if (!row.request) {
+      records.push(row);
+      return;
+    }
+    const { request, ...record } = row;
+    const { kind, parent, updatedAtMs, revision } = request;
+    const key = JSON.stringify([parent, record.sessionId, kind, record.id]);
+    const seen = requests.get(key);
+    if (!seen) {
+      requests.set(key, { index: records.length, updatedAtMs, revision, mtimeMs });
+      records.push(record);
+      return;
+    }
+
+    // A later correction can lower usage. A status-only update cannot erase it.
+    const previous = records[seen.index];
+    const billed = hasTokens(record);
+    const wasBilled = hasTokens(previous);
+    // For equal or absent event times prefer the copy with more revisions
+    // of this request, using file modification time only as a last resort.
+    const order = Number(billed) - Number(wasBilled) || updatedAtMs - seen.updatedAtMs ||
+      revision - seen.revision || mtimeMs - seen.mtimeMs;
+    const winner = order > 0 ? record : previous;
+    const other = order > 0 ? previous : record;
+    if (order > 0) {
+      requests.set(key, { index: seen.index, updatedAtMs, revision, mtimeMs });
+      records[seen.index] = record;
+    }
+    if (other.status === 'error') winner.status = 'error';
+    // Codex bills a response on its first usage, even if corrected later.
+    if (billed === wasBilled && other.timestampMs &&
+        (!winner.timestampMs || (kind === 'response' && other.timestampMs < winner.timestampMs))) {
+      winner.timestampMs = other.timestampMs;
+    }
+    if (!winner.projectPath && other.projectPath) {
+      winner.projectPath = other.projectPath;
+      winner.projectName = other.projectName;
+      if (other.gitBranch) winner.gitBranch = other.gitBranch;
+    }
+  }
+
+  return { records, add };
+}
+
 export async function scanSessionFiles(
   { dataDirectory }: SessionProviderOptions,
   subdirectory: string,
   cacheName: string,
   { id, label }: Pick<ProviderDescriptor, 'id' | 'label'>,
   force: boolean,
-  parse: (file: string) => Promise<{ records: UsageRecord[]; integrity: Integrity }>,
+  parse: (file: string) => Promise<{ records: SessionRecord[]; integrity: Integrity }>,
   parserVersion: number
 ): Promise<ProviderPayload> {
   const root = join(dataDirectory, subdirectory);
@@ -138,42 +209,43 @@ export async function scanSessionFiles(
   // A forced scan only needs the old cache if a file turns out to be incomplete.
   let cached = cacheSafe && !force ? await loadFileCache(cachePath, parserVersion) : undefined;
   const next = new Map<string, CachedFileRecords>();
-  const records: UsageRecord[] = [];
+  const { records, add } = sessionUsage();
   let dirty = !cached?.found;
   let failed = 0;
   let incomplete = 0;
 
-  async function readSession(path: string): Promise<UsageRecord[]> {
+  async function readSession(path: string): Promise<CachedFileRecords | undefined> {
     const before = await lstat(path);
-    if (!before.isFile()) return [];
+    if (!before.isFile()) return;
     const { mtimeMs, size } = before;
     const file = cached?.entries.get(path);
     if (!force && file && file.mtimeMs === mtimeMs && file.size === size) {
       next.set(path, file);
-      return file.records;
+      return file;
     }
 
     const parsed = await parse(path);
+    const entry = { mtimeMs, size, records: parsed.records };
     const after = await lstat(path);
     const changed = after.size !== size || after.mtimeMs !== mtimeMs ||
       after.ctimeMs !== before.ctimeMs || after.ino !== before.ino;
     if (!changed && parsed.integrity === 'complete') {
       dirty = true;
-      next.set(path, { mtimeMs, size, records: parsed.records });
-      return parsed.records;
+      next.set(path, entry);
+      return entry;
     }
 
     incomplete++;
     if (cacheSafe && !cached && safeCacheDirectory(dataDirectory)) {
       cached = await loadFileCache(cachePath, parserVersion);
     }
-    const previous = cached?.entries.get(path)?.records;
-    if (changed) return previous ?? [];
-    if (!previous) return parsed.records;
+    const previous = cached?.entries.get(path);
+    if (changed) return previous;
+    if (!previous) return entry;
     // Show appends past a bad line only if every previously billed record survived intact.
-    const continued = parsed.integrity === 'damaged' && parsed.records.length > previous.length &&
-      previous.every((row, i) => isDeepStrictEqual(row, parsed.records[i]));
-    return continued ? parsed.records : previous;
+    const continued = parsed.integrity === 'damaged' && parsed.records.length > previous.records.length &&
+      previous.records.every((row, i) => isDeepStrictEqual(row, parsed.records[i]));
+    return continued ? entry : previous;
   }
 
   async function visit(directory: string): Promise<void> {
@@ -183,7 +255,8 @@ export async function scanSessionFiles(
         if (entry.isDirectory()) {
           await visit(path);
         } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-          for (const record of await readSession(path)) records.push(record);
+          const file = await readSession(path);
+          if (file) for (const record of file.records) add(record, file.mtimeMs);
         }
       } catch {
         failed++;

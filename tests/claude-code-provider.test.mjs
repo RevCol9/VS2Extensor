@@ -18,9 +18,10 @@ const context = {
 /**
  * @param {string} root
  * @param {unknown[]} events
+ * @param {string} [filename]
  */
-async function writeSession(root, events) {
-  const filePath = join(root, 'projects', '-D-NIII-extensor', 'session.jsonl');
+async function writeSession(root, events, filename = 'session.jsonl') {
+  const filePath = join(root, 'projects', '-D-NIII-extensor', filename);
   await mkdir(dirname(filePath), { recursive: true });
   await writeFile(filePath, events.map(event => JSON.stringify(event)).join('\n'), 'utf8');
 }
@@ -208,6 +209,52 @@ test('isolates Claude subagent sidechain records by agentId and parses numeric t
   assert.equal(new Set(result.records.map(record => record.id)).size, 3);
   assert.ok(result.records.some(record => record.timestampMs === 1797292800000));
   assert.ok(result.records.some(record => record.timestampMs === 1797292805500));
+});
+
+test('R06 scopes copied Claude requests by parent, child and ID source', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-claude-copies-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const message = { usage: { input_tokens: 6 } };
+  const main = { type: 'assistant', sessionId: 'p', requestId: 'r', message };
+  const child = { ...main, isSidechain: true, agentId: 'a' };
+  const rows = [
+    { type: 'user', sessionId: 'p' },
+    { type: 'assistant', message: { ...message, id: 'r' } },
+    { type: 'assistant', uuid: 'r', message },
+    main, child, { ...child, agentId: 'b' }, { ...child, sessionId: 'q' },
+    { ...main, sessionId: 'a' },
+    { ...main, isSidechain: true }
+  ];
+  await writeSession(root, rows);
+  await writeSession(root, rows, 'copy.jsonl');
+  const provider = new ClaudeCodeProvider({ dataDirectory: root });
+  for (const force of [true, false]) {
+    const result = await provider.scan({ ...context, force });
+    if (!result.ok) assert.fail(result.error);
+    assert.deepEqual(result.records.map(r => r.sessionId).sort(), ['a', 'a', 'a', 'b', 'copy', 'p', 'p', 'p', 'session']);
+  }
+});
+
+test('R06 keeps corrected Claude billing and errors without contaminating the other cache entry', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-claude-revision-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const row = { type: 'assistant', sessionId: 's', requestId: 'r', timestamp: 1797292800000,
+    message: { usage: { input_tokens: 34 } } };
+  const corrected = { ...row, timestamp: row.timestamp + 1, message: { usage: { output_tokens: 6 } } };
+  const failure = { ...row, timestamp: row.timestamp + 2, isApiErrorMessage: true, message: { usage: {} } };
+  await writeSession(root, [row, corrected]);
+  await writeSession(root, [row, failure], 'other.jsonl');
+  const provider = new ClaudeCodeProvider({ dataDirectory: root });
+  for (const force of [true, false]) {
+    const result = await provider.scan({ ...context, force });
+    if (!result.ok) assert.fail(result.error);
+    assert.deepEqual(result.records.map(r => [r.timestampMs, r.status, r.inputTokens, r.outputTokens]),
+      [[corrected.timestamp, 'error', 0, 6]]);
+  }
+  await rm(join(root, 'projects', '-D-NIII-extensor', 'other.jsonl'));
+  const single = await provider.scan({ ...context, force: false });
+  if (!single.ok) assert.fail(single.error);
+  assert.deepEqual(single.records.map(r => [r.status, r.outputTokens]), [['ok', 6]]);
 });
 
 test('returns an empty result when Claude projects are missing', async () => {

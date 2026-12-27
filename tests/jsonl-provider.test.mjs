@@ -39,19 +39,113 @@ for (const Provider of [CodexProvider, ClaudeCodeProvider]) {
     const file = join(dir, 'one.jsonl');
     const cache = join(root, 'plugin_data', 'extensor', id + '-usage-cache.json');
     const history = new Map();
-    async function scan(force = false) {
+    async function scan(force = false, current = false) {
       const snapshot = await readUsageSnapshot({
-        dataDirectory: join(root, 'missing'), includeCli: false, scope: 'all', force,
+        dataDirectory: join(root, 'missing'), includeCli: false, scope: current ? 'current' : 'all', force,
+        workspaceFolders: [root],
         includeCodex: codex, includeClaude: !codex, codexDataDirectory: root, claudeDataDirectory: root
       }, history);
       if (!snapshot.ok) assert.fail(snapshot.message);
       const health = snapshot.providers.find(row => row.providerId === id);
       assert.ok(health);
       assert.doesNotMatch(JSON.stringify(snapshot), /private-text/);
-      return { ...health, tokens: snapshot.data.totalTokens };
+      return { ...health, tokens: snapshot.data.totalTokens, data: snapshot.data, totalRecords: snapshot.totalRecords };
     }
     return { root, file, cache, dir, scan, history };
   }
+
+  /** @param {string} cwd @param {string} sessionId @param {string} requestId @param {number} tokens */
+  function request(cwd, sessionId, requestId, tokens) {
+    const usage = { input_tokens: tokens };
+    const timestamp = new Date().setHours(12, 0, 0, 0);
+    return codex ? JSON.stringify({
+      timestamp, type: 'token_usage_record', payload: { session_id: sessionId, response_id: requestId, usage }
+    }) : JSON.stringify({ timestamp, type: 'assistant', sessionId, requestId, cwd, message: { usage } });
+  }
+
+  test(id + ' counts copied history once before workspace, day and source aggregation', async t => {
+    const { root, dir, file, cache, scan } = await fixture(t);
+    const copy = join(dir, 'copy.jsonl');
+    const meta = JSON.stringify(codex ? { type: 'session_meta', payload: { id: 's', cwd: root } }
+      : { type: 'user', sessionId: 's', cwd: root });
+    const first = meta + '\n' + request(root, 's', 'first', 34);
+    await writeFile(file, first);
+    assert.equal((await scan()).tokens, 34);
+    await writeFile(copy, first);
+    assert.equal((await scan()).recordCount, 1);
+    await appendFile(copy, '\n' + request(root, 's', 'second', 6));
+    for (const [force, current] of [[false, false], [false, true], [true, true]]) {
+      const { data, totalRecords, recordCount } = await scan(force, current);
+      assert.deepEqual([totalRecords, recordCount, data.totalRequests, data.totalTokens], [2, 2, 2, 40]);
+      assert.deepEqual([data.ranges?.today.totalRequests, data.ranges?.today.totalTokens], [2, 40]);
+      assert.deepEqual(data.sources.map(s => [s.id, s.requests, s.tokens]), [[id, 2, 40]]);
+    }
+    const old = JSON.parse(await readFile(cache, 'utf8'));
+    assert.equal(old.files[file].records.length, 1);
+    assert.equal(old.files[copy].records.length, 2);
+    old.parserVersion = codex ? 2 : 1;
+    old.files[file].records[0].inputTokens = 99;
+    await writeFile(cache, JSON.stringify(old));
+    assert.equal((await scan()).tokens, 40);
+    const saved = await readFile(cache, 'utf8');
+    assert.notEqual(JSON.parse(saved).parserVersion, old.parserVersion);
+    await appendFile(file, '\nprivate-text');
+    await appendFile(copy, '\n' + request(root, 's', 'third', 6));
+    for (const force of [false, true]) {
+      const partial = await scan(force);
+      assert.ok(partial.stale);
+      assert.deepEqual([partial.recordCount, partial.tokens], [3, 46]);
+      assert.equal(await readFile(cache, 'utf8'), saved);
+    }
+    await rm(file);
+    assert.equal((await scan()).tokens, 46);
+  });
+
+  test(id + ' keeps undated corrections over an older copy and preserves the billing date', async t => {
+    const { root, dir, file } = await fixture(t);
+    const initial = request(root, 's', 'r', 34);
+    const correction = JSON.parse(request(root, 's', 'r', 6));
+    delete correction.timestamp;
+    await writeFile(file, initial + '\n' + JSON.stringify(correction));
+    await writeFile(join(dir, 'two.jsonl'), initial);
+    const provider = new Provider({ dataDirectory: root });
+    for (const force of [true, false]) {
+      const result = await provider.scan({ ...context, force });
+      if (!result.ok) assert.fail(result.error);
+      assert.deepEqual(result.records.map(r => [r.timestampMs, r.inputTokens]), [[JSON.parse(initial).timestamp, 6]]);
+    }
+  });
+
+  test(id + ' unions partial overlaps without collapsing equal deltas or ambiguous display IDs', async t => {
+    const { root, dir, file } = await fixture(t);
+    /** @param {string} session @param {string} key */
+    const row = (session, key) => request(root, session, key, 6);
+    await writeFile(file, [row('s', 'a'), row('s', 'b'), row('s:x', 'z')].join('\n'));
+    await writeFile(join(dir, 'copy.jsonl'), [row('s', 'b'), row('s', 'c'), row('s', 'x:z'), row('t', 'b')].join('\n'));
+    const provider = new Provider({ dataDirectory: root });
+    for (const force of [false, false, true]) {
+      const result = await provider.scan({ ...context, force });
+      if (!result.ok) assert.fail(result.error);
+      assert.deepEqual(result.records.map(r => [r.sessionId, r.id, r.inputTokens]).sort(), [
+        ['s', 's:a', 6], ['s', 's:b', 6], ['s', 's:c', 6], ['s', 's:x:z', 6], ['s:x', 's:x:z', 6], ['t', 't:b', 6]
+      ]);
+    }
+  });
+
+  test(id + ' never treats basenames or generated line IDs as shared identities', async t => {
+    const { root, dir, file } = await fixture(t);
+    const sub = join(dir, 'nested');
+    await mkdir(sub);
+    const rows = [event(11), request(root, 'one', '', 12), request(root, 'one', codex ? '3' : 'line-2', 13)];
+    for (const path of [file, join(sub, 'one.jsonl')]) await writeFile(path, rows.join('\n'));
+    const provider = new Provider({ dataDirectory: root });
+    for (const force of [true, false]) {
+      const result = await provider.scan({ ...context, force });
+      if (!result.ok) assert.fail(result.error);
+      assert.deepEqual(result.records.map(r => r.inputTokens).sort(), [11, 11, 12, 12, 13]);
+      assert.ok(result.records.every(r => !('request' in r)));
+    }
+  });
 
   test(id + ' protects complete usage and cache on corrupt JSONL and recovers on ordinary scans', async t => {
     const { file, cache, scan, history } = await fixture(t);

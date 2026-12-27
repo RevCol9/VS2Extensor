@@ -4,8 +4,7 @@ import {
   asRecord,
   asText,
   nonNegativeNumber,
-  parseTimestampMs,
-  type UsageRecord
+  parseTimestampMs
 } from '../model/usage';
 import type {
   ProviderContext,
@@ -13,30 +12,36 @@ import type {
   ProviderPayload,
   UsageProvider
 } from './types';
-import { projectName, readSessionEvents, scanSessionFiles, type SessionProviderOptions } from './file-cache';
+import {
+  hasTokens, projectName, readSessionEvents, scanSessionFiles, type SessionProviderOptions, type SessionRecord
+} from './file-cache';
 
-const CLAUDE_PARSER_VERSION = 1;
+const CLAUDE_PARSER_VERSION = 2;
 
 export type ClaudeCodeProviderOptions = SessionProviderOptions;
 
 async function parseSessionFile(filePath: string) {
-  const candidates = new Map<string, UsageRecord>();
-  let currentSessionId = basename(filePath, '.jsonl');
+  const candidates = new Map<string, SessionRecord>();
+  const fallbackSession = basename(filePath, '.jsonl');
+  let session = '';
+  let agent = '';
+  let sidechain = false;
   let currentProjectPath = '';
   let currentGitBranch = '';
 
   const integrity = await readSessionEvents(filePath, (event, lineNumber) => {
     const message = asRecord(event.message);
     const isSidechain = event.isSidechain === true;
-    const sidechainAgentId = isSidechain ? asText(event.agentId) : '';
-    const sessionId = sidechainAgentId ||
-      (isSidechain ? currentSessionId : asText(event.sessionId) || currentSessionId);
+    const parent = asText(event.sessionId) || session;
+    const child = isSidechain ? asText(event.agentId) || (parent === session ? agent : '') : '';
     const cwd = asPath(event.cwd);
-    if (sessionId !== currentSessionId || (cwd && cwd !== currentProjectPath)) {
+    if (parent !== session || child !== agent || isSidechain !== sidechain || (cwd && cwd !== currentProjectPath)) {
       currentGitBranch = '';
       currentProjectPath = '';
     }
-    currentSessionId = sessionId;
+    session = parent;
+    agent = child;
+    sidechain = isSidechain;
     currentProjectPath = cwd || currentProjectPath;
     currentGitBranch = asText(event.gitBranch) || currentGitBranch;
 
@@ -47,17 +52,22 @@ async function parseSessionFile(filePath: string) {
       return;
     }
 
-    const requestId = asText(event.requestId) ||
-      asText(message?.id) ||
-      asText(event.uuid) ||
-      `line-${lineNumber}`;
-    const timestampMs = parseTimestampMs(event.timestamp);
+    const stableSession = isSidechain ? child : parent;
+    const sessionId = stableSession || fallbackSession;
+    const request = asText(event.requestId);
+    const messageId = asText(message?.id);
+    const requestId = request || messageId || asText(event.uuid);
+    const kind = request ? 'request' : messageId ? 'message' : 'uuid';
+    const key = JSON.stringify([parent, isSidechain ? child : null, kind, requestId || lineNumber]);
+    const previous = candidates.get(key);
+    const timestampMs = parseTimestampMs(event.timestamp) ||
+      (previous && hasTokens(previous) ? previous.timestampMs : 0);
     const cacheReadTokens = nonNegativeNumber(usage.cache_read_input_tokens);
-    const candidate: UsageRecord = {
+    const candidate: SessionRecord = {
       agent: 'claude-code',
-      id: `${currentSessionId}:${requestId}`,
+      id: `${sessionId}:${requestId || `line-${lineNumber}`}`,
       timestampMs,
-      sessionId: currentSessionId,
+      sessionId,
       model: asText(message?.model) || 'Claude',
       projectName: projectName(currentProjectPath, 'Claude Code'),
       ...(currentProjectPath ? { projectPath: currentProjectPath } : {}),
@@ -67,9 +77,19 @@ async function parseSessionFile(filePath: string) {
         nonNegativeNumber(usage.cache_creation_input_tokens),
       cacheReadTokens,
       outputTokens: nonNegativeNumber(usage.output_tokens),
-      status: event.error || event.isApiErrorMessage ? 'error' : 'ok'
+      status: event.error || event.isApiErrorMessage || previous?.status === 'error' ? 'error' : 'ok'
     };
-    candidates.set(candidate.id, candidate);
+    if (previous && hasTokens(previous) && !hasTokens(candidate)) {
+      previous.status = candidate.status;
+      return;
+    }
+    if (requestId && stableSession) {
+      candidate.request = {
+        kind, ...(isSidechain ? { parent } : {}), updatedAtMs: timestampMs,
+        revision: (previous?.request?.revision ?? 0) + 1
+      };
+    }
+    candidates.set(key, candidate);
   });
 
   return { records: [...candidates.values()], integrity };

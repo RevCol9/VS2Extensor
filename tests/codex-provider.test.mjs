@@ -78,6 +78,49 @@ function tokenCount(timestamp, total) {
   };
 }
 
+test('R06 keeps cumulative counts file-local even for the same session, turn and ordinal', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-counter-copies-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const meta = { type: 'session_meta', payload: { session_id: 's' } };
+  const count = { ...tokenCount(beforeMidnight, 42), ordinal: '1' };
+  await writeSession(root, 'one.jsonl', [meta, count, count, tokenCount(afterMidnight, 84)]);
+  await writeSession(root, 'two.jsonl', [meta, count, count]);
+  const provider = new CodexProvider({ dataDirectory: root });
+  for (const force of [true, false]) {
+    const result = await provider.scan({ ...context, force });
+    if (!result.ok) assert.fail(result.error);
+    const summary = summarizeRecords(result.records, { now: afterMidnight });
+    assert.deepEqual(summary.days.map(day => [day.requests, day.tokens]), [[2, 84], [1, 42]]);
+  }
+});
+
+test('R06 preserves the first billing day, lower corrections and late errors across Codex copies', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-response-copies-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const meta = { type: 'session_meta', payload: { id: 's', cwd: '/work' } };
+  const response = { type: 'token_usage_record', timestamp: beforeMidnight,
+    payload: { response_id: 'r', turn_id: 't', usage: { input_tokens: 34 } } };
+  const correction = { ...response, timestamp: afterMidnight,
+    payload: { ...response.payload, usage: { input_tokens: 5, cached_input_tokens: 2, output_tokens: 1 } } };
+  const failure = { ...response, timestamp: afterMidnight + 1,
+    payload: { session_id: 's', response_id: 'r', error: 'private-text' } };
+  await writeSession(root, 'a.jsonl', [meta, response, correction]);
+  await writeSession(root, 'b.jsonl', [failure]);
+  await writeSession(root, 'c.jsonl', [meta, response]);
+  const provider = new CodexProvider({ dataDirectory: root });
+  for (const force of [true, false]) {
+    const result = await provider.scan({ ...context, force });
+    if (!result.ok) assert.fail(result.error);
+    assert.deepEqual(result.records.map(r => [r.id, r.timestampMs, r.status, r.inputTokens,
+      r.cacheReadTokens, r.outputTokens, r.projectPath]), [['s:r', beforeMidnight, 'error', 3, 2, 1, '/work']]);
+  }
+  await rm(join(root, 'sessions', 'a.jsonl'));
+  await rm(join(root, 'sessions', 'b.jsonl'));
+  const original = await provider.scan({ ...context, force: false });
+  if (!original.ok) assert.fail(original.error);
+  assert.deepEqual(original.records.map(r => [r.status, r.inputTokens]), [['ok', 34]]);
+});
+
 test('F12 repeated counts across midnight keep the original request and day', async t => {
   const root = await mkdtemp(join(tmpdir(), 'extensor-midnight-'));
   t.after(() => rm(root, { recursive: true, force: true }));
