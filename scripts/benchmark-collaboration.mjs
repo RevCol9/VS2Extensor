@@ -23,8 +23,9 @@ function summary(times) {
   return [0.5, 0.95, 1].map(p => Number(times[Math.ceil(times.length * p) - 1].toFixed(3)));
 }
 
-/** @param {typeof samples[number]} sample @param {string} dataRoot */
+/** @param {import('../tests/fixtures/collaboration-scale.mjs').Sample} sample @param {string} dataRoot */
 async function benchmark(sample, dataRoot) {
+  const group = { groupId: recipient.groupId, expectedStateRevision: 0 };
   const path = await ensureCollaborationStorage({ dataRoot, projectId });
   if (!path.ok) throw new Error(path.message);
   const db = new DatabaseSync(path.databasePath);
@@ -39,6 +40,8 @@ async function benchmark(sample, dataRoot) {
       ['history', () => store.listRevisions('main')],
       ['inbox', () => store.projectInbox('main', 'm0')],
       ['page', () => store.projectInbox('main', 'm0', sample.revisions - 29)],
+      ['pending', () => store.getPendingPage(group)],
+      ['session', () => store.getSessionPage('s0')],
       ['receipts', () => store.confirmReceipts({
         ...receiptBatch(sample, 0), membershipId: 'm9', requestId: 'probe'
       })]
@@ -57,7 +60,7 @@ async function benchmark(sample, dataRoot) {
   }
 
   /** @type {Record<string, number[]>} */
-  const timings = { restart: [], inbox: [], page: [], history: [], write100: [] };
+  const timings = { restart: [], inbox: [], page: [], history: [], pending: [], session: [], write100: [] };
   const client = new CollaborationWorkerClient(worker);
   try {
     const opened = await client.open(dataRoot, projectId);
@@ -68,6 +71,8 @@ async function benchmark(sample, dataRoot) {
       for (const [key, request] of /** @type {const} */ ([
         ['inbox', () => connection.query('projectInbox', recipient)],
         ['page', () => connection.query('projectInbox', page)],
+        ['pending', () => connection.query('getPendingPage', group)],
+        ['session', () => connection.query('getSessionPage', { sessionId: 's0' })],
         ['history', () => connection.query('listRevisions', { groupId: 'main' })]
       ])) {
         const start = performance.now();
@@ -85,6 +90,11 @@ async function benchmark(sample, dataRoot) {
       if (!response.ok) throw new Error(response.message);
       assert.equal(response.stateRevision, i + 1);
     }
+    // Each sample alternates ordinary and critical revisions for auto-mode recipients.
+    const remaining = await connection.query('getPendingPage', { ...group, expectedStateRevision: iterations });
+    if (!remaining.ok) throw new Error(remaining.message);
+    assert.equal(remaining.data.counts.approval, (sample.active * sample.members - iterations * 100) / 2);
+    assert.ok(remaining.data.items.length <= 20 && Buffer.byteLength(JSON.stringify(remaining)) <= 64 * 1024);
     /** @type {number | undefined} */
     let beforeSeq;
     let rows = 0;

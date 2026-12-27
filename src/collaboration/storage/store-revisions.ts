@@ -96,29 +96,36 @@ const revisionPrerequisites = prerequisiteClosure(
   'SELECT group_id, required_seq FROM revision_dependencies WHERE group_id = r.group_id AND seq = r.seq'
 );
 
-function prerequisiteCheck(whenVisible: string) {
-  return `(
+const activePrerequisites = `
+  FROM needed n
+  LEFT JOIN revisions p ON p.group_id = n.group_id AND p.seq = n.seq AND p.status = 'active'`;
+
+// Group views need the set of required topics, never a list of hidden revision IDs.
+export const prerequisiteTopics = `(
+  ${revisionPrerequisites}
+  SELECT CASE
+    WHEN COUNT(*) >= ${limits.receipts} THEN 'overflow'
+    WHEN COUNT(p.seq) < COUNT(*) THEN 'unavailable'
+    ELSE json_group_array(DISTINCT p.topic)
+  END
+  ${activePrerequisites}
+)`;
+
+// Only return extra sequence numbers when the entire chain is in scope.
+// A recipient's own revisions can bridge to other, still selectable prerequisites.
+const prerequisiteCheckColumn = `(
   ${revisionPrerequisites}
   SELECT CASE
     WHEN COUNT(*) >= ${limits.receipts} THEN 'overflow'
     WHEN COUNT(sub.member_id) < COUNT(*) THEN 'unavailable'
-    ${whenVisible}
+    WHEN MAX(p.author_member = t.member_id) THEN json_object(
+      'knownSeqs', json_group_array(n.seq ORDER BY n.seq) FILTER (WHERE p.author_member = t.member_id),
+      'selectSeqs', json_group_array(n.seq ORDER BY n.seq) FILTER (WHERE p.author_member IS NOT t.member_id)
+    )
   END
-  FROM needed n
-  LEFT JOIN revisions p ON p.group_id = n.group_id AND p.seq = n.seq AND p.status = 'active'
+  ${activePrerequisites}
   LEFT JOIN subscriptions sub ON sub.group_id = p.group_id AND sub.member_id = t.member_id AND sub.topic = p.topic
-)`;
-}
-
-export const prerequisiteFailure = prerequisiteCheck('');
-
-// Only return extra sequence numbers when the entire chain is in scope.
-// A recipient's own revisions can bridge to other, still selectable prerequisites.
-const prerequisiteCheckColumn = prerequisiteCheck(`
-  WHEN MAX(p.author_member = t.member_id) THEN json_object(
-    'knownSeqs', json_group_array(n.seq ORDER BY n.seq) FILTER (WHERE p.author_member = t.member_id),
-    'selectSeqs', json_group_array(n.seq ORDER BY n.seq) FILTER (WHERE p.author_member IS NOT t.member_id)
-  )`) + ' AS prerequisite_check';
+) AS prerequisite_check`;
 
 function handoffPrerequisites(row: Record<string, unknown>): Pick<InboxItemSummary, 'requiresSeqs' | 'prerequisiteCheck'> {
   const fields = prerequisiteFields(row);

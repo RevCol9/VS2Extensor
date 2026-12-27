@@ -1,5 +1,5 @@
 import { integer, invalidInput, storeFailure, text, type StoreContext } from './store-helpers';
-import { approvalExpiry, prerequisiteFailure, sentOutcome } from './store-revisions';
+import { approvalExpiry, prerequisiteTopics, sentOutcome } from './store-revisions';
 import type { MemberSummary, StorageResult } from './types';
 import { isPendingQuery, type PendingCursor, type PendingKind, type PendingQuery } from './validation';
 
@@ -20,11 +20,26 @@ export interface PendingPage {
   nextCursor?: PendingCursor;
 }
 
-// Build the sparse set once per statement. Only dependent revisions need the bounded
-// closure, even for recipients who already received the downstream revision.
+// Resolve each active chain once per query, before joining the group's recipients.
+// A member must subscribe to every topic, including self-authored prerequisites.
+const requirements = `WITH requirements AS MATERIALIZED (
+  SELECT r.seq, ${prerequisiteTopics} AS topics
+  FROM revisions r
+  WHERE r.group_id = $groupId AND r.status = 'active'
+    AND EXISTS (SELECT 1 FROM revision_dependencies d WHERE d.group_id = r.group_id AND d.seq = r.seq)
+)`;
+
 const disposition = `coalesce(
-  CASE WHEN r.seq IN (SELECT seq FROM revision_dependencies WHERE group_id = $groupId)
-    THEN ${prerequisiteFailure} END,
+  CASE
+    WHEN req.topics IN ('overflow', 'unavailable') THEN req.topics
+    WHEN req.topics IS NOT NULL AND EXISTS (
+      SELECT 1 FROM json_each(req.topics) topic
+      WHERE NOT EXISTS (
+        SELECT 1 FROM subscriptions sub
+        WHERE sub.group_id = m.group_id AND sub.member_id = m.id AND sub.topic = topic.value
+      )
+    ) THEN 'unavailable'
+  END,
   CASE WHEN rc.received_ms IS NULL THEN coalesce(
     ${sentOutcome},
     CASE WHEN ${approvalExpiry} > $now THEN 'authorized'
@@ -42,6 +57,7 @@ const matches = {
 function candidates(membershipId?: string) {
   return `
     FROM revisions r
+    LEFT JOIN requirements req ON req.seq = r.seq
     CROSS JOIN memberships m ON m.group_id = r.group_id AND m.left_ms IS NULL
     JOIN sessions s ON s.id = m.session_id AND s.mode <> 'paused'
     JOIN subscriptions t ON t.group_id = m.group_id AND t.member_id = m.id AND t.topic = r.topic
@@ -60,7 +76,7 @@ export function readPendingCounts(
     : 'SELECT 1 FROM groups WHERE id = $groupId';
   // Evaluate the classification just once per pair. Keep only the state in the aggregate.
   const row = ctx.database.prepare(`
-    WITH pending AS MATERIALIZED (SELECT ${disposition} AS state ${candidates(membershipId)})
+    ${requirements}, pending AS MATERIALIZED (SELECT ${disposition} AS state ${candidates(membershipId)})
     SELECT COUNT(*) FILTER (WHERE ${matches.approval}) AS approval,
       COUNT(*) FILTER (WHERE ${matches.verify}) AS verify,
       COUNT(*) FILTER (WHERE ${matches.blocked}) AS blocked
@@ -81,6 +97,7 @@ export function getPendingPage(ctx: StoreContext, query: PendingQuery): StorageR
       return { counts, items: [] };
     }
     const rows = ctx.database.prepare(`
+      ${requirements}
       SELECT r.seq, r.title, m.id AS member_id, m.session_id, s.name, s.agent,
         rc.received_ms, ${disposition} AS state
       ${candidates(membershipId)}

@@ -154,6 +154,28 @@ test('M08-04 checks the whole chain, keeps receipts and hides unavailable prereq
   assert.deepEqual(success(store.getPendingPage({ ...query, expectedStateRevision: replaced.stateRevision })).data, blocked);
 });
 
+test('M08-04 a shared dependency graph still checks every recipient against the inbox', t => {
+  const { db, store } = setup(t, 4, 7);
+  db.exec(`
+    UPDATE sessions SET mode = 'confirm';
+    UPDATE revisions SET topic = 'model', author_member = 'm0' WHERE seq = 1;
+    UPDATE revisions SET topic = 'data' WHERE seq = 2;
+    INSERT INTO subscriptions VALUES ('main','m0','model'), ('main','m0','data'),
+      ('main','m1','model'), ('main','m2','data');
+    INSERT INTO revision_dependencies VALUES ('main',3,1), ('main',4,2), ('main',5,3),
+      ('main',5,4), ('main',6,5), ('main',7,6), ('main',7,3);
+    INSERT INTO receipts VALUES ('main','m1',7,1,'manual');
+  `);
+  const group = success(store.getPendingPage({ ...query, kind: 'blocked', limit: 100 })).data;
+  assert.deepEqual(group.items.filter(i => i.seq === 7).map(i => [i.membershipId, !!i.received]),
+    [['m1', true], ['m2', false], ['m3', false]]);
+  for (const membershipId of ['m0', 'm1', 'm2', 'm3']) {
+    const inbox = success(store.projectInbox(query.groupId, membershipId)).data;
+    assert.deepEqual(group.items.filter(i => i.membershipId === membershipId).map(i => i.seq),
+      inbox.items.filter(i => i.prerequisiteCheck === 'unavailable').map(i => i.seq));
+  }
+});
+
 test('M08-04 counts shared ancestors once and bounds a legacy chain at the inbox limit', t => {
   const { db, store } = setup(t, 1, 101);
   db.exec(`
