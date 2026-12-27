@@ -124,6 +124,14 @@ export async function dispatchCollabCommand(
       });
     }
 
+    case 'collab.getPendingPage': {
+      const result = await connection.query('getPendingPage', {
+        ...request.payload, expectedStateRevision: request.expectedStateRevision
+      });
+      if (!result.ok) return mapFailure(request, result);
+      return successResponse(request.requestId, request.viewId, result.stateRevision, { pending: result.data });
+    }
+
     case 'collab.getRevisionTimeline': {
       const result = await connection.query('getRevisionTimeline', {
         ...request.payload, expectedStateRevision: request.expectedStateRevision

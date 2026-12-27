@@ -56,6 +56,38 @@ export function isReceiptCursor(value: unknown): value is ReceiptCursor {
     'receivedAtMs' in value && isTimestamp(value.receivedAtMs) && 'membershipId' in value && isOpaqueId(value.membershipId);
 }
 
+export type PendingKind = 'approval' | 'verify' | 'blocked';
+export interface PendingCursor {
+  seq: number;
+  membershipId: string;
+}
+
+export interface PendingQuery {
+  groupId: string;
+  expectedStateRevision: number;
+  membershipId?: string;
+  kind?: PendingKind;
+  after?: PendingCursor;
+  limit?: number;
+}
+
+const pendingKeys = new Set(['groupId', 'expectedStateRevision', 'membershipId', 'kind', 'after', 'limit']);
+
+export function isPendingQuery(value: unknown): value is PendingQuery {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      !Object.keys(value).every(key => pendingKeys.has(key))) return false;
+  const { groupId, expectedStateRevision, membershipId, kind, after, limit }: Partial<PendingQuery> = value;
+  if (!isOpaqueId(groupId) || !isTimestamp(expectedStateRevision) ||
+      (membershipId !== undefined && !isOpaqueId(membershipId)) ||
+      (kind !== undefined && kind !== 'approval' && kind !== 'verify' && kind !== 'blocked') ||
+      (limit !== undefined && !isPageSize(limit))) return false;
+  if (after === undefined) return true;
+  return after !== null && typeof after === 'object' && !Array.isArray(after) &&
+    Object.keys(after).length === 2 && Object.hasOwn(after, 'seq') && Object.hasOwn(after, 'membershipId') &&
+    isSequence(after.seq) && isOpaqueId(after.membershipId) &&
+    (membershipId === undefined || after.membershipId === membershipId);
+}
+
 export const MAX_PAGE_SIZE = 100;
 
 export function isPageSize(value: unknown): value is number {

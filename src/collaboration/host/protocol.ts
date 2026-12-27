@@ -2,6 +2,7 @@ import {
   isNameCursor,
   isOpaqueId,
   isPageSize,
+  isPendingQuery,
   isReceiptCursor,
   isReceiveMode,
   isRisk,
@@ -193,6 +194,15 @@ function decodePayload(
           }
         }
       };
+
+    case 'collab.getPendingPage': {
+      const query = { ...payload, expectedStateRevision: envelope.expectedStateRevision };
+      if ('expectedStateRevision' in payload || !isPendingQuery(query)) {
+        return invalid(requestId, viewId, 'Invalid pending items query.');
+      }
+      const { expectedStateRevision, ...target } = query;
+      return { ok: true, request: { ...envelope, type, expectedStateRevision, payload: target } };
+    }
 
     case 'collab.getRevisionTimeline':
     case 'collab.getRevisionReceipts': {

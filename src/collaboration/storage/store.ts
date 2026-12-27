@@ -22,6 +22,7 @@ import * as contextStore from './store-context';
 import { savePreCompact, type SavePreCompactInput } from './store-precompact';
 import { isRestoreCommand, runNativeRestore, type RestoreCommand } from './store-native-restore';
 import * as members from './store-members';
+import { getPendingPage, type PendingPage } from './store-pending';
 import * as revisions from './store-revisions';
 import * as timeline from './store-timeline';
 import type {
@@ -44,7 +45,7 @@ import type {
   StorageErrorCode,
   StorageResult
 } from './types';
-import { isOpaqueId, isTimestamp, type NameCursor, type ReceiptCursor } from './validation';
+import { isOpaqueId, isTimestamp, type NameCursor, type PendingQuery, type ReceiptCursor } from './validation';
 
 export type {
   CreateGroupInput,
@@ -337,6 +338,10 @@ export class CollaborationStore {
 
   getRevision(groupId: string, seq: number, after?: NameCursor, limit = 30): StorageResult<RevisionDetail> {
     return revisions.getRevision(this.ctx, groupId, seq, after, limit);
+  }
+
+  getPendingPage(query: PendingQuery): StorageResult<PendingPage> {
+    return getPendingPage(this.ctx, query);
   }
 
   getRevisionTimeline(

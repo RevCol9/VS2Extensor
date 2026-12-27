@@ -4,8 +4,9 @@ import type {
   InvalidationWarning
 } from '../context/types';
 import type { ReceiveMode, Risk } from '../domain/types';
+import type { PendingPage } from '../storage/store-pending';
 import type { RevisionReceiptPage, RevisionTimelinePage } from '../storage/store-timeline';
-import type { NameCursor, ReceiptCursor } from '../storage/validation';
+import type { NameCursor, PendingQuery, ReceiptCursor } from '../storage/validation';
 import type {
   MemberSummary,
   OverviewPage,
@@ -206,6 +207,11 @@ export type CollabRequest =
     payload: { groupId: string; seq: number; after?: NameCursor; limit?: number };
   })
   | (CollabEnvelopeBase & {
+    type: 'collab.getPendingPage';
+    expectedStateRevision: number;
+    payload: Omit<PendingQuery, 'expectedStateRevision'>;
+  })
+  | (CollabEnvelopeBase & {
     type: 'collab.getRevisionTimeline';
     expectedStateRevision: number;
     payload: { groupId: string; seq: number; beforeSeq?: number; limit?: number };
@@ -378,6 +384,7 @@ export type CollabResponseData =
   | { sessionId: string; epoch: number; confirmed: true }
   | { revisions: RevisionSummary[]; nextCursor?: number }
   | { revision: RevisionDetail }
+  | { pending: PendingPage }
   | { timeline: RevisionTimelinePage }
   | { receipts: RevisionReceiptPage }
   | { groupId: string }

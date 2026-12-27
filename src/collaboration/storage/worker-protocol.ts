@@ -1,6 +1,6 @@
 import type { CollaborationStore } from './store';
 import type { OverviewQuery, RestoreScope, StorageResult } from './types';
-import type { NameCursor, ReceiptCursor } from './validation';
+import type { NameCursor, PendingQuery, ReceiptCursor } from './validation';
 
 type NamePage = { after?: NameCursor; limit?: number };
 type RevisionPage = { groupId: string; beforeSeq?: number; limit?: number };
@@ -23,6 +23,7 @@ export interface QueryPayloads {
   projectInbox: RevisionPage & { membershipId: string };
   listRevisions: RevisionPage;
   getRevision: NamePage & { groupId: string; seq: number };
+  getPendingPage: PendingQuery;
   getRevisionTimeline: TimelineTarget & { beforeSeq?: number };
   getRevisionReceipts: TimelineTarget & { after?: ReceiptCursor };
   getDeliverableRevisions: { groupId: string; membershipId: string; seqs: number[] };

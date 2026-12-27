@@ -2,7 +2,7 @@ import { parentPort } from 'node:worker_threads';
 import { isPullCommand } from '../collaboration/storage/store-pull';
 import { isRestoreCommand } from '../collaboration/storage/store-native-restore';
 import type { CommandTime } from '../collaboration/storage/command';
-import { isNameCursor, isReceiptCursor } from '../collaboration/storage/validation';
+import { isNameCursor, isPendingQuery, isReceiptCursor } from '../collaboration/storage/validation';
 import { isNativeSource, type BindSessionInput, type RevokeBindingInput } from '../collaboration/storage/store-bindings';
 import type { ApproveContextInput, RevokeApprovalInput } from '../collaboration/storage/store-approvals';
 import {
@@ -174,6 +174,9 @@ function handleQuery(
     case 'getRevision':
       if (!matches(payload, { ...namePage, groupId: string, seq: integer })) break;
       return current.getRevision(payload.groupId, payload.seq, payload.after, payload.limit);
+    case 'getPendingPage':
+      if (!isPendingQuery(payload)) break;
+      return current.getPendingPage(payload);
     case 'getRevisionTimeline':
       if (!matches(payload, { ...timelineTarget, beforeSeq: optional(integer) })) break;
       return current.getRevisionTimeline(payload.groupId, payload.seq, payload.expectedStateRevision, payload.beforeSeq, payload.limit);
