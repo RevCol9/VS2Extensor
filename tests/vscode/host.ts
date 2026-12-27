@@ -221,7 +221,7 @@ export async function run() {
     };
     await wait('pick-session');
     const selected = await pairingDialog(worker)({
-      root, name: 'Local test', sessionId: 'test', revoke: false
+      adapterId: 'codex', root, name: 'Local test', sessionId: 'test', revoke: false
     }, AbortSignal.timeout(15000));
     assert.equal(selected, undefined);
     writeFileSync(join(__dirname, 'picker-cancelled'), '');

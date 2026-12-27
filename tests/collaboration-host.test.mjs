@@ -73,7 +73,7 @@ function createFaultWorkerEntry(base, rules) {
  * @param {import('node:test').TestContext} t
  * @param {{ environmentId?: string, trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean,
  *   clipboardFails?: boolean, onCopy?: () => Promise<void>, workerClient?: CollaborationWorkerClient } &
- *   Pick<HostDependencies, 'approvePairing' | 'openPull' | 'compactCodex' | 'compactAvailable' | 'onPullStatus' | 'resolveRealPath'>} [options]
+ *   Pick<HostDependencies, 'approvePairing' | 'openPull' | 'claudeAvailable' | 'openClaudePull' | 'compactCodex' | 'compactAvailable' | 'onPullStatus' | 'resolveRealPath'>} [options]
  */
 async function setupHost(t, options = {}) {
   const base = await mkdtemp(join(tmpdir(), 'extensor-m04-'));
@@ -108,6 +108,8 @@ async function setupHost(t, options = {}) {
     resolveRealPath: options.resolveRealPath,
     approvePairing: options.approvePairing,
     openPull: options.openPull,
+    openClaudePull: options.openClaudePull,
+    claudeAvailable: options.claudeAvailable,
     compactAvailable: options.compactAvailable,
     compactCodex: options.compactCodex,
     onPullStatus: options.onPullStatus,
@@ -259,6 +261,56 @@ test('M06-03 manager pairing projects only a suffix, rejects forged selectors an
   const after = await env.send(view, 'collab.getSession', payload);
   assert.ok(after.ok && after.data && !('bindingSuffix' in after.data));
   assert.equal(prompts, 2);
+});
+
+test('M08-06 the Host pins Claude pairing and pull to the stored adapter, including after a version change', async t => {
+  let adapterId = 'codex';
+  let available = true;
+  let opened = 0, wrong = 0;
+  const environmentId = 'local:win32';
+  const env = await setupHost(t, {
+    environmentId, claudeAvailable: async () => available,
+    approvePairing: async ({ adapterId: expected, revoke }) => {
+      assert.equal(expected, 'claude-code');
+      return revoke ? 'revoke' : { environmentId, adapterId, installationId: 'private-home',
+        nativeSessionId: 'private-claude-12345678', nativeAgentId: null };
+    },
+    async openPull() { wrong++; return true; },
+    async openClaudePull(_active, binding) { assert.equal(binding.adapterId, 'claude-code'); opened++; return true; },
+    compactAvailable: () => true,
+    async compactCodex() { wrong++; return false; }
+  });
+  const view = 'claude-view';
+  env.controller.bindView(view);
+  const created = await env.send(view, 'collab.createSession', { agent: 'Claude Code', name: 'A', role: 'Dev' });
+  assert.ok(created.ok && created.data && 'sessionId' in created.data);
+  const payload = { sessionId: created.data.sessionId };
+  const page = async () => {
+    const result = await env.send(view, 'collab.getSession', payload);
+    assert.ok(result.ok && result.data && 'detail' in result.data);
+    assert.equal(result.data.claudeAvailable, available);
+    assert.ok(!result.data.compactAvailable);
+    assert.doesNotMatch(JSON.stringify(result.data), /private-claude|private-home|bindingId|pullBinding/);
+    return result.data;
+  };
+  assert.ok(!(await page()).bindingSuffix);
+  assert.ok(!(await env.send(view, 'collab.pairSession', payload, created.stateRevision)).ok);
+  adapterId = 'claude-code';
+  const pair = await env.send(view, 'collab.pairSession', payload, created.stateRevision);
+  assert.ok(pair.ok);
+  if (process.platform === 'win32') {
+    const linked = await page();
+    assert.equal(linked.bindingSuffix, '12345678');
+    assert.ok(linked.pullAvailable);
+  }
+  assert.ok(!(await env.send(view, 'collab.compactCodex', payload, pair.stateRevision)).ok);
+  assert.ok(!(await env.send(view, 'collab.openPull', { ...payload, adapterId: 'codex' }, pair.stateRevision)).ok);
+  assert.ok((await env.send(view, 'collab.openPull', payload, pair.stateRevision)).ok);
+  assert.deepEqual([opened, wrong], [1, 0]);
+  available = false;
+  assert.ok(!(await page()).pullAvailable);
+  assert.ok((await env.send(view, 'collab.unpairSession', payload, pair.stateRevision)).ok);
+  assert.ok(!(await page()).bindingSuffix);
 });
 
 test('M06-03 switching roots ten times and disposing the host cancel pending approvals', { timeout: 15000 }, async t => {

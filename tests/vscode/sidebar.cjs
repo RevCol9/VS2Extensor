@@ -112,7 +112,7 @@ exports.exercise = async (puppeteer, root, child) => {
   async function totals(scope, requests, tokens) {
     await wait(scope + ' ' + requests + '/' + tokens, async () => {
       const view = await frame.evaluate(() => ({
-        scope: document.querySelector('[aria-pressed="true"]')?.dataset.scope,
+        scope: document.querySelector('[data-scope][aria-pressed="true"]')?.dataset.scope,
         metrics: Array.from(document.querySelectorAll('.metric-value'), e => e.textContent),
         loading: document.querySelector('#refresh').disabled
       }));
@@ -200,7 +200,15 @@ exports.exercise = async (puppeteer, root, child) => {
     const feedbackMs = elapsed(feedback);
     await totals('all', 4, 52);
     assert.equal(scans(), 3);
-    for (const scope of ['current', 'all', 'current']) await frame.click('[data-scope="' + scope + '"]');
+    // Keep the burst in one renderer task. The loading layout can move the
+    // next mouse target between pointer-down and pointer-up.
+    await frame.evaluate(() => {
+      for (const scope of ['current', 'all', 'current']) {
+        const button = document.querySelector('[data-scope="' + scope + '"]');
+        if (!button || button.disabled) throw new Error('Unavailable scope ' + scope);
+        button.click();
+      }
+    });
     await totals('current', 1, 15);
     await delay(350);
     await totals('current', 1, 15);

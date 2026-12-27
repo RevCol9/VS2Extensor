@@ -10,7 +10,7 @@ import * as pipe from '../src/collaboration/adapters/local-pipe';
 
 const { outputFiles } = buildSync({
   entryPoints: ['src/collaboration/host/pairing-dialog.ts'], platform: 'node', bundle: true, write: false,
-  external: ['vscode', '../adapters/local-pipe'], format: 'cjs'
+  external: ['vscode', '../adapters/local-pipe', './claude-terminal', '../adapters/claude-file'], format: 'cjs'
 });
 const previous = '019bf87c-c342-79a8-8a01-099dfe23b103';
 const id = '019bf87c-c342-79a8-8a01-66d009387001';
@@ -33,9 +33,10 @@ async function setup(t) {
   }
   await session(previous, 'vscode', root);
   const file = await session(id, 'cli', root);
-  const target = { root, name, sessionId: 's1', previous, revoke: false };
+  const target = { root, name, adapterId: /** @type {const} */ ('codex'), sessionId: 's1', previous, revoke: false };
   const abort = new AbortController();
   const state = {
+    claude: false, available: true, selected: '',
     pick: id.slice(-12), manual: '', detail: '', confirmed: true, cancelled: false,
     picks: 0, scans: 0, checks: 0, items: /** @type {{ label: string, description?: string, detail?: string }[]} */ ([]),
     beforeConfirm: async () => {},
@@ -51,7 +52,7 @@ async function setup(t) {
         return state.items.find(item => item.label.includes(state.pick));
       },
       async showOpenDialog(/** @type {{defaultUri:string}} */ options) {
-        assert.equal(options.defaultUri, join(home, 'sessions'));
+        assert.equal(options.defaultUri, join(home, state.claude ? 'projects' : 'sessions'));
         return state.manual ? [{ scheme: 'file', fsPath: state.manual }] : undefined;
       },
       async showWarningMessage(/** @type {string} */ title, /** @type {{detail:string}} */ options,
@@ -73,11 +74,42 @@ async function setup(t) {
   runInNewContext(outputFiles[0].text, {
     module, AbortController, process: { platform: process.platform, env: { CODEX_HOME: home } },
     require: (/** @type {string} */ key) => key === 'vscode' ? vscode
-      : key === '../adapters/local-pipe' ? transport : require(key)
+      : key === './claude-terminal' ? { claudeHome: () => home, claudeAvailable: async () => state.available }
+      : key === '../adapters/claude-file' ? {
+        async pairClaudeFile(/** @type {string} */ project, /** @type {string} */ dir, /** @type {string} */ path) {
+          assert.equal(project, root);
+          assert.equal(dir, home);
+          state.selected = path;
+          return { nativeSessionId: id, adapterId: 'claude-code' };
+        }
+      } : key === '../adapters/local-pipe' ? transport : require(key)
   });
   const approve = module.exports.pairingDialog(resolve('dist/pairing-worker.cjs'));
-  return { state, target, abort, file, vscode, session, open: () => approve(target, abort.signal) };
+  return { state, target, abort, file, vscode, session, open: () =>
+    approve(state.claude ? { ...target, adapterId: 'claude-code' } : target, abort.signal) };
 }
+
+test('M08-06 Claude reads only the confirmed file and permits unpairing without the executable', async t => {
+  const { state, target, open } = await setup(t);
+  state.claude = true;
+  assert.equal(await open(), undefined);
+  state.manual = join(target.root, 'not-an-id.jsonl');
+  await assert.rejects(open());
+  state.manual = join(target.root, id + '.jsonl');
+  state.confirmed = false;
+  assert.equal(await open(), undefined);
+  assert.ok(state.detail.includes(id) && state.detail.includes(previous));
+  assert.equal(state.selected, '');
+  state.confirmed = true;
+  const result = await open();
+  assert.ok(result && result !== 'revoke' && result.adapterId === 'claude-code');
+  assert.equal(state.selected, state.manual);
+  state.available = false;
+  assert.equal(await open(), undefined);
+  target.revoke = true;
+  assert.equal(await open(), 'revoke');
+  assert.equal(state.scans + state.checks + state.picks, 0);
+});
 
 test('M08-01 picks one root, names the existing binding and verifies the file again after approval', async t => {
   const h = await setup(t);

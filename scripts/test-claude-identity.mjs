@@ -9,8 +9,9 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
+import { model, respond } from '../tests/fixtures/claude-response.mjs';
+
 const tool = 'mcp__extensor__diagnose';
-const model = 'claude-sonnet-4-6';
 const self = fileURLToPath(import.meta.url);
 const base = join(dirname(self), '..', '.vscode-test', 'm86');
 const [mode, endpoint] = process.argv.slice(2);
@@ -63,25 +64,6 @@ async function mcp() {
 function call(child) {
   return { type: 'tool_use', id: 'toolu_' + randomUUID().replaceAll('-', ''), name: child ? 'Agent' : tool,
     input: child ? { subagent_type: 'probe', description: 'Synthetic test', prompt: child } : {} };
-}
-
-/** @param {import('node:http').ServerResponse} res @param {ReturnType<typeof call> | null} next */
-function respond(res, next) {
-  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-  /** @param {string} type @param {object} [data] */
-  function emit(type, data) {
-    res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n');
-  }
-  emit('message_start', { message: { id: 'msg_' + randomUUID(), type: 'message', role: 'assistant', model,
-    content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 40, output_tokens: 0 } } });
-  emit('content_block_start', { index: 0, content_block: next ? { ...next, input: {} } : { type: 'text', text: '' } });
-  emit('content_block_delta', { index: 0, delta: next
-    ? { type: 'input_json_delta', partial_json: JSON.stringify(next.input) } : { type: 'text_delta', text: 'done' } });
-  emit('content_block_stop', { index: 0 });
-  emit('message_delta', { delta: { stop_reason: next ? 'tool_use' : 'end_turn', stop_sequence: null },
-    usage: { output_tokens: 10 } });
-  emit('message_stop');
-  res.end();
 }
 
 /** @param {string} executable @param {string} root */
@@ -175,7 +157,7 @@ async function probe(executable, root) {
       HOME: home, USERPROFILE: home, HOMEDRIVE: home.slice(0, 2), HOMEPATH: home.slice(2),
       APPDATA: home, LOCALAPPDATA: home, PROGRAMDATA: home, TEMP: tmp, TMP: tmp, TMPDIR: tmp,
       XDG_CONFIG_HOME: home, XDG_DATA_HOME: home, XDG_CACHE_HOME: home, XDG_STATE_HOME: home,
-      CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_GIT_BASH_PATH: 'D:\\Git\\bin\\bash.exe',
+      CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_GIT_BASH_PATH: endpoint ?? process.env.CLAUDE_CODE_GIT_BASH_PATH,
       GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: root, GIT_TERMINAL_PROMPT: '0',
       HTTP_PROXY: offline, HTTPS_PROXY: offline, ALL_PROXY: offline, NO_PROXY: '127.0.0.1',
       ANTHROPIC_API_KEY: key, ANTHROPIC_BASE_URL: url, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
@@ -251,8 +233,9 @@ try {
   if (mode === 'hook') await observe(await json(process.stdin));
   else if (mode === 'mcp') await mcp();
   else {
-    assert(process.platform === 'win32' && process.argv.length === 3 && /^[a-z]:[\\/].+\.exe$/i.test(mode),
-      'Usage: node scripts/test-claude-identity.mjs <absolute path to trusted claude.exe>');
+    assert(process.platform === 'win32' && (process.argv.length === 3 ||
+      (process.argv.length === 4 && /^[a-z]:[\\/].+[\\/]bash\.exe$/i.test(endpoint))) && /^[a-z]:[\\/].+\.exe$/i.test(mode),
+      'Usage: node scripts/test-claude-identity.mjs <absolute path to trusted claude.exe> [absolute path to Git bash.exe]');
     for (const dir of [dirname(base), base]) {
       await mkdir(dir, { recursive: true });
       assert((await lstat(dir)).isDirectory(), 'Unsafe test directory');

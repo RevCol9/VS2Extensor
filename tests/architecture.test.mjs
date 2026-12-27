@@ -5,7 +5,8 @@ import { posix } from 'node:path';
 import ts from 'typescript';
 
 const vscodeAdapters = new Set([
-  'extension.ts', 'collaboration/host/codex-terminal.ts', 'collaboration/host/pairing-dialog.ts'
+  'extension.ts', 'collaboration/host/pairing-dialog.ts', 'collaboration/host/pull-terminal.ts',
+  'collaboration/host/codex-terminal.ts', 'collaboration/host/claude-terminal.ts'
 ]);
 
 /** @param {Map<string, string>} sources */
@@ -76,7 +77,8 @@ test('F10 architecture rules detect synthetic violations and ignore type-only cy
   const errors = violations(new Map([
     ['collaboration/domain/a.ts', "import type { T } from '../host/t'; export * from '../storage/b'"],
     ['collaboration/storage/b.ts', "import('vscode'); import '../domain/a'"],
+    ['collaboration/host/unlisted.ts', "import * as vscode from 'vscode'"],
     ['a.ts', "import type { B } from './b'"], ['b.ts', "import './a'"]
   ]));
-  assert.deepEqual(errors.map(error => error.split(':')[0]), ['domain', 'domain', 'vscode', 'cycle']);
+  assert.deepEqual(errors.map(error => error.split(':')[0]), ['domain', 'domain', 'vscode', 'vscode', 'cycle']);
 });
