@@ -496,16 +496,21 @@ function openReadOnlyDatabase(path, {
 
 function parseOpenDatabase(db, toolCallOwnerStepIndices) {
   db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=1000;');
+  let incomplete = false;
   const generations = [];
   const coveredSteps = new Set();
   const coveredRequestIds = new Set();
   for (const row of db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx').all()) {
     try {
+      if (!(row.data instanceof Uint8Array) || !row.data.length) {
+        incomplete = true;
+        continue;
+      }
       const g = { index: row.idx, ...decodeGeneration(row.data) };
       generations.push(g);
       for (const si of g.stepIndices || []) coveredSteps.add(si);
       if (g.requestId) coveredRequestIds.add(g.requestId);
-    } catch { /* Incomplete record. */ }
+    } catch { incomplete = true; }
   }
   const genModelsByStep = [];
   for (const g of generations) {
@@ -559,6 +564,7 @@ function parseOpenDatabase(db, toolCallOwnerStepIndices) {
         });
       }
     } catch {
+      incomplete = true;
       if (hasStepType && row.step_type === 23) {
         checkpointRows.push({
           idx: row.idx,
@@ -660,7 +666,7 @@ function parseOpenDatabase(db, toolCallOwnerStepIndices) {
       plannerToolCallIds.set(index, ids);
     }
   }
-  return { generations, times, checkpointSteps, latestCheckpoint, checkpointRequests, workspace, workspaceDetails, plannerToolCallIds };
+  return { incomplete, generations, times, checkpointSteps, latestCheckpoint, checkpointRequests, workspace, workspaceDetails, plannerToolCallIds };
 }
 
 export function readDatabase(appDataDir, conversationId, {
@@ -703,7 +709,7 @@ export function readDatabase(appDataDir, conversationId, {
         continue;
       }
       Object.defineProperty(value, 'snapshotStamp', { value: snapshotStamp });
-      if (snapshotStamp !== null) {
+      if (!value.incomplete && snapshotStamp !== null) {
         cache.delete(path);
         if (cache.size >= DATABASE_CACHE_LIMIT) cache.delete(cache.keys().next().value);
         cache.set(path, { stamp: snapshotStamp, value });

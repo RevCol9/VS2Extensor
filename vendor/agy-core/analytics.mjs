@@ -833,6 +833,7 @@ export function usageDashboard(appDataDir, options = {}) {
   const seenDbDevInos = new Set();
   const unique = new Map();
   const archivedEvents = [];
+  const partialEvents = [];
   const parsedConversations = { app: new Set(), cli: new Set(), t3: new Set(), orca: new Set(), acp: new Set() };
   const maxStageBytes = Number.isFinite(options?.maxStageBytes) && options.maxStageBytes >= 0
     ? options.maxStageBytes
@@ -921,6 +922,19 @@ export function usageDashboard(appDataDir, options = {}) {
               ? applyExternalEventAttribution(event, entry, { allowEmail: allowExternalEmail })
               : { ...event, source }
           ));
+          if (db.incomplete) {
+            failedReads++;
+            // Keep the previous stamp and leave this conversation out of the
+            // archive replacement set. A cold read can still show valid rows.
+            if (cached) {
+              cacheableFiles.push(file);
+              (parsedConversations[source] ??= new Set()).add(id);
+              for (const event of cached.events) if (!unique.has(event.id)) unique.set(event.id, event);
+            } else {
+              appendEvents(partialEvents, events);
+            }
+            continue;
+          }
           effectiveStamp = 'snapshotStamp' in db ? db.snapshotStamp : stamp;
           const unchangedEvents = !force && sameCachedEvents(cached?.events, events);
           if (unchangedEvents) events = cached.events;
@@ -937,6 +951,7 @@ export function usageDashboard(appDataDir, options = {}) {
           }
         } else {
           failedReads++;
+          if (cached) cacheableFiles.push(file);
           continue;
         }
       }
@@ -1024,6 +1039,13 @@ export function usageDashboard(appDataDir, options = {}) {
   for (const event of archivedEvents) {
     const sourceSet = parsedConversations[event.source || 'app'];
     if ((!sourceSet || !sourceSet.has(event.conversationId)) && !unique.has(event.id)) unique.set(event.id, event);
+  }
+  if (partialEvents.length) {
+    const key = event => `${event.source}\0${event.conversationId}`;
+    const archived = new Set(archivedEvents.map(key));
+    for (const event of partialEvents) {
+      if (!archived.has(key(event)) && !unique.has(event.id)) unique.set(event.id, event);
+    }
   }
   for (const cachedPath of fileEventsCache.keys()) {
     if (!activeFiles.has(cachedPath)) fileEventsCache.delete(cachedPath);
