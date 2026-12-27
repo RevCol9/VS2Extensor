@@ -147,12 +147,11 @@ export function getWebviewHtml(nonce) {
         }
         return;
       }
-      if (message.type === 'collab.init' && message.protocol === 1) {
-        initCollaboration(message);
-        return;
-      }
-      if (message.type === 'collab.response' && message.protocol === 1) {
-        if (message.viewId !== currentViewId) return;
+      if (message.protocol !== 1) return;
+      if (message.type === 'collab.init') return initCollaboration(message);
+      if (!currentViewId || message.viewId !== currentViewId) return;
+      if (message.type === 'collab.pullStatus') return applyPullStatus(message);
+      if (message.type === 'collab.response') {
         const waiter = pendingRequests.get(message.requestId);
         if (!waiter || waiter.viewId !== currentViewId) return;
         pendingRequests.delete(message.requestId);

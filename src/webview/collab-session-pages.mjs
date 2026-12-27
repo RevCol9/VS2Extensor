@@ -313,29 +313,77 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       collabMain.append(card);
     }
 
+    const PULL_LABELS = new Map([
+      ['bound', '已绑定'], ['connected', '已连接'], ['interrupted', '连接中断'], ['unknown', '状态未知']
+    ]);
+
+    // Channel events can overtake a detail read without changing the profile revision.
+    function mergePullStatus(target, { pullStatus, pullVersion }) {
+      if (!PULL_LABELS.has(pullStatus) || !Number.isSafeInteger(pullVersion) ||
+          pullVersion < 0 || pullVersion <= (target.pullVersion ?? -1)) return false;
+      target.pullStatus = pullStatus;
+      target.pullVersion = pullVersion;
+      return true;
+    }
+
+    function paintPullStatus(node, status) {
+      node.className = 'tag' + (status === 'connected' ? ' ok' : status === 'interrupted' ? ' critical' : '');
+      node.textContent = '本窗口拉取 · ' + PULL_LABELS.get(status);
+    }
+
+    function applyPullStatus(message) {
+      const { sessionId } = message;
+      if (typeof sessionId !== 'string' || !sessionId) return;
+      const opening = state.openingSession;
+      if (opening?.sessionId === sessionId) mergePullStatus(opening, message);
+      const page = state.stack.find(entry => entry.page.kind === 'sessionDetail' &&
+        entry.page.detail.session.id === sessionId)?.page;
+      if (!page?.bindingSuffix && !page?.bindingChange) return;
+      if (page.bindingChange?.revoked || !mergePullStatus(page, message)) return;
+      if (page.bindingChange || state.stack.at(-1)?.page !== page) return;
+      const badge = document.getElementById('session-pull-status');
+      if (badge) paintPullStatus(badge, page.pullStatus);
+    }
+
     async function openSessionDetail(sessionId, triggerEl) {
       const origin = state.stack.at(-1);
+      // Only the latest click can open a page. Keep at most its newest event until then.
+      const opening = state.openingSession = { sessionId };
       const res = await sendCollab('collab.getSession', { sessionId });
+      if (state.openingSession !== opening) return;
+      state.openingSession = undefined;
       if (state.stack.at(-1) !== origin || (triggerEl && !triggerEl.isConnected)) return;
-      if (!res.ok) {
+      const page = sessionDetailPage(res, sessionId, opening);
+      if (!page) {
         setNotice('error', '读取会话详情失败', res.error?.message || '');
         return;
       }
       state.stateRevision = res.stateRevision;
-      pushPage(sessionDetailPage(res), triggerEl);
+      pushPage(page, triggerEl);
     }
 
-    function sessionDetailPage(res) {
-      return {
+    function sessionDetailPage(res, sessionId, previous) {
+      if (!res.ok || res.data?.detail?.session?.id !== sessionId || !Number.isSafeInteger(res.stateRevision) ||
+          res.stateRevision < Math.max(previous.revision ?? 0, previous.bindingChange?.revision ?? 0)) return;
+      const { detail, inbox, contextState, bindingSuffix, pullAvailable } = res.data;
+      const page = {
         kind: 'sessionDetail',
         revision: res.stateRevision,
-        detail: res.data.detail,
-        inbox: res.data.inbox,
-        contextState: res.data.contextState,
-        bindingSuffix: res.data.bindingSuffix,
-        pullAvailable: res.data.pullAvailable,
-        confirmLeave: false
+        detail, inbox, contextState, bindingSuffix, pullAvailable,
+        bindingChange: undefined,
+        pullStatus: bindingSuffix ? 'unknown' : undefined,
+        pullVersion: undefined
       };
+      if (bindingSuffix) {
+        // Read-only checks can discover another window's ownership at the same version.
+        // Start with the fresh detail, then keep only strictly newer events.
+        mergePullStatus(page, res.data);
+        if (mergePullStatus(page, previous) && previous.bindingSuffix && previous.bindingSuffix !== bindingSuffix) {
+          // Retain the version floor, never the previous binding's channel.
+          page.pullStatus = 'unknown';
+        }
+      }
+      return page;
     }
 
     async function reloadRestoreParent(page) {
@@ -348,14 +396,14 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         page.restoreReload = 'pending';
         return;
       }
-      if (!res.ok || res.data?.detail?.session?.id !== sessionId ||
-          !Number.isSafeInteger(res.stateRevision) || res.stateRevision < state.stateRevision) {
+      const refreshed = sessionDetailPage(res, sessionId, page);
+      if (!refreshed || res.stateRevision < state.stateRevision) {
         page.restoreReload = 'failed';
         renderWorkspace();
         return;
       }
       // Replace the form and its version together. Old callbacks retain their original revision.
-      entry.page = sessionDetailPage(res);
+      entry.page = refreshed;
       state.stateRevision = res.stateRevision;
       renderWorkspace();
       document.getElementById('btn-open-restore')?.focus();
@@ -384,40 +432,78 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         return;
       }
 
+      collabMain.append(renderSessionBinding(page));
+      renderSessionProfile(page, session, membership);
+    }
+
+    function renderSessionBinding(page) {
+      const { session, membership } = page.detail;
       const idBanner = element('div', 'banner');
-      idBanner.append(
-        element('div', 'banner-title', session.agent + (page.bindingSuffix
-          ? ' · 已绑定 …' + page.bindingSuffix : ' · 未绑定')),
+      idBanner.id = 'session-binding';
+      if (page.bindingChange) {
+        idBanner.append(element('div', 'banner-title', session.agent +
+          (page.bindingChange.revoked ? ' · 未绑定' : ' · 本窗口拉取 · 状态未知')),
+          element('div', 'field-hint', '如需核对绑定，请重新打开详情。'));
+        return idBanner;
+      }
+      const header = element('div', 'row-head');
+      header.append(element('span', 'banner-title', session.agent + (page.bindingSuffix
+        ? ' · 绑定尾号 ' + page.bindingSuffix : ' · 未绑定')));
+      if (page.bindingSuffix) {
+        const badge = element('span');
+        badge.id = 'session-pull-status';
+        badge.setAttribute('role', 'status');
+        paintPullStatus(badge, page.pullStatus);
+        header.append(badge);
+      }
+      idBanner.append(header,
         element('div', undefined, membership
           ? '所属协作组：' + membership.groupName + ' · 接收模式：' + modeLabel(session.mode)
           : '独立会话（未加入协作组，不接收组内消息）')
       );
+      if (page.bindingSuffix) {
+        idBanner.append(element('div', 'field-hint', '连接状态与回执无关。其他窗口有改动时，请重新打开详情核对。'));
+      }
       if (session.agent === 'Codex') {
         idBanner.append(element('div', 'field-hint', '查找时只核对本机 Codex 会话的首条元数据，也可手选文件。绑定不授予读取权限。'));
-        const controls = element('div', 'actions');
+        const controls = element('div', 'btn-row');
         for (const revoke of page.bindingSuffix ? [false, true] : [false]) {
           const button = element('button', 'link-button', revoke ? '解除绑定' : page.bindingSuffix ? '查找并更换' : '查找并绑定');
           button.type = 'button';
           button.id = revoke ? 'btn-unpair-session' : 'btn-pair-session';
           button.disabled = Boolean(page.pairing);
           button.addEventListener('click', async () => {
-            if (page.pairing || state.stack.at(-1)?.page !== page) return;
+            if (page.pairing || page.bindingChange || state.stack.at(-1)?.page !== page) return;
             if (hasDraft()) return setNotice('warn', '请先保存草稿', '保存后再更改会话绑定。');
             const revision = page.revision;
             page.pairing = true;
             button.disabled = true;
             const result = await sendCollab(revoke ? 'collab.unpairSession' : 'collab.pairSession',
               { sessionId: session.id }, { expectedStateRevision: revision });
-            const latest = result.ok && state.stack.at(-1)?.page === page
-              ? await sendCollab('collab.getSession', { sessionId: session.id }) : undefined;
             page.pairing = false;
             button.disabled = false;
+            if (!state.stack.some(entry => entry.page === page)) return;
+            // Never keep the old channel while verifying a changed binding, even if the
+            // replacement has the same suffix or a new draft prevents a full refresh.
+            if (result.ok || result.error?.outcome === 'unknown') {
+              page.bindingChange = { revision: result.stateRevision, revoked: result.ok && revoke };
+              page.bindingSuffix = undefined;
+              page.pullAvailable = undefined;
+              page.pullStatus = 'unknown';
+              page.pullAction = undefined;
+              if (state.stack.at(-1)?.page === page) {
+                document.getElementById('session-binding')?.replaceWith(renderSessionBinding(page));
+              }
+            }
             if (state.stack.at(-1)?.page !== page) return;
             if (!result.ok) return setNotice('warn', '请核对绑定状态', result.error.message);
-            if (!latest?.ok || hasDraft() || page.revision !== revision) {
+            const latest = await sendCollab('collab.getSession', { sessionId: session.id });
+            if (state.stack.at(-1)?.page !== page) return;
+            const refreshed = sessionDetailPage(latest, session.id, page);
+            if (!refreshed || hasDraft() || page.revision !== revision) {
               return setNotice('warn', '绑定已变更', '请保留草稿，重新打开详情核对。');
             }
-            Object.assign(page, latest.data, { revision: latest.stateRevision, bindingSuffix: latest.data.bindingSuffix });
+            Object.assign(page, refreshed);
             state.stateRevision = latest.stateRevision;
             renderWorkspace();
             setNotice('ok', page.bindingSuffix ? '已记录会话绑定' : '已解除绑定', '绑定本身不授予读取权限。');
@@ -442,7 +528,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             button.type = 'button';
             button.id = start ? 'btn-open-pull' : 'btn-stop-pull';
             button.addEventListener('click', async () => {
-              if (state.stack.at(-1)?.page !== page || button.disabled) return;
+              if (state.stack.at(-1)?.page !== page || page.bindingChange || button.disabled) return;
               const action = page.pullAction = { start, update };
               update();
               if (start) setNotice('warn', '等待 Codex 连接', '请检查终端提示。连接后仍需主动读取和确认。');
@@ -453,16 +539,18 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
               action.update();
               if (state.stack.at(-1)?.page !== page) return;
               if (!res.ok) return setNotice('warn', '请使用手工交接', res.error.message);
-              setNotice('ok', start ? '已连接 Codex 终端' : '已停止本窗口拉取',
-                start ? '请在该线程调用 get_context，核对后用 acknowledge 逐项确认。' : '保留授权与手工交接。');
+              setNotice('ok', start ? '已处理启动请求' : '已处理停止请求',
+                start ? '连接后请在该线程调用 get_context，核对后用 acknowledge 逐项确认。' : '保留授权与手工交接。');
             });
             controls.append(button);
           }
         }
         idBanner.append(controls);
       }
-      collabMain.append(idBanner);
+      return idBanner;
+    }
 
+    function renderSessionProfile(page, session, membership) {
       const card = element('section', 'card');
       const form = element('form', 'card-body');
 
@@ -586,14 +674,8 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         setNotice('ok', '已保存会话档案', '私有角色与订阅已更新。');
         const reloaded = await sendCollab('collab.getSession', { sessionId: session.id });
         if (state.stack.at(-1)?.page !== page) return;
-        if (reloaded.ok) {
-          page.revision = reloaded.stateRevision;
-          page.detail = reloaded.data.detail;
-          page.inbox = reloaded.data.inbox;
-          page.contextState = reloaded.data.contextState;
-          page.bindingSuffix = reloaded.data.bindingSuffix;
-          page.pullAvailable = reloaded.data.pullAvailable;
-        }
+        const refreshed = sessionDetailPage(reloaded, session.id, page);
+        if (refreshed && refreshed.revision >= res.stateRevision) Object.assign(page, refreshed);
         if (page.blockerDraft) renderWorkspace();
         await refreshCollaboration({ skipRevisions: true });
       });
@@ -755,11 +837,12 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       if (!state.stack.some(entry => entry.page === parent)) return;
       const visible = state.stack.at(-1)?.page === parent;
       if (visible && hasDraft()) return;
-      if (!res.ok || !matchesInbox(res.data, member.sessionId, member.groupId, member.membershipId)) {
+      const refreshed = sessionDetailPage(res, member.sessionId, parent);
+      if (!refreshed || !matchesInbox(res.data, member.sessionId, member.groupId, member.membershipId)) {
         setNotice('warn', '已接收，未能刷新会话详情', '请重新打开详情查看最新记录。');
         return;
       }
-      Object.assign(parent, res.data, { revision: res.stateRevision, bindingSuffix: res.data.bindingSuffix });
+      Object.assign(parent, refreshed);
       if (visible) renderWorkspace();
     }
 

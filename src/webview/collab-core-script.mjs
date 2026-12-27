@@ -39,6 +39,7 @@ export const COLLAB_CORE_SCRIPT = `
       switching: false,
       notice: null,
       stack: [],
+      openingSession: undefined,
       draftDirty: false,
       pendingSwitch: null
     };
@@ -309,6 +310,7 @@ export const COLLAB_CORE_SCRIPT = `
     function resetCollaboration(context) {
       // Detach continuations owned by the previous scope, including open-detail actions.
       pendingRequests.clear();
+      state.openingSession = undefined;
       snapshotSerial++;
       clearRevisions();
       state.context = context;

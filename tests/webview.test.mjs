@@ -38,6 +38,7 @@ function sessionUi() {
     '\n({ renderSyncChecklistPage, renderSessionDetailPage, openSessionDetail, renderRevisionDetailPage, openRevisionDetail })');
   const ui = script.runInNewContext({
     state, element, section: element, pageHeader: element, collabMain: element('main'),
+    document: { getElementById() {} },
     TOPICS: [], mergePage: new Script(COLLAB_CORE_SCRIPT + '\nmergePage').runInNewContext(),
     shortId: String, topicLabel: String, modeLabel: String, inboxStateLabel: String, nextRequestId: () => 'req',
     revisionStatusLabel: String, formatTime: String,
@@ -81,12 +82,12 @@ test('F08 stop remains available during launch and a late reply cannot overwrite
   await stopping;
   requests[1].resolve({ ok: false, error: { message: 'late' } });
   await pending;
-  assert.equal(notices.at(-1), '已停止本窗口拉取');
+  assert.equal(notices.at(-1), '已处理停止请求');
   const retry = nodes.get('btn-open-pull')();
   assert.equal(requests[3].type, 'collab.openPull');
   requests[3].resolve({ ok: true });
   await retry;
-  assert.equal(notices.at(-1), '已连接 Codex 终端');
+  assert.equal(notices.at(-1), '已处理启动请求');
 });
 
 test('M06-07 only an available bound Codex terminal offers pull, independent of receipt status', async () => {
@@ -698,8 +699,17 @@ test('an uncertain record write warns that the clipboard already changed', async
 
 function scopeUi() {
   const events = new Map();
+  const elements = new Map();
+  const listeners = new Map();
   const node = () => ({
-    id: '', value: '', childNodes: [], replaceChildren() {}, append() {}, setAttribute() {}, focus() {},
+    id: '', value: '', childNodes: /** @type {Array<{id?: string}>} */ ([]), setAttribute() {}, focus() {},
+    get firstChild() { return this.childNodes[0]; },
+    append(/** @type {Array<{id?: string}>} */ ...children) {
+      this.childNodes.push(...children);
+      for (const child of children) if (child.id) elements.set(child.id, child);
+    },
+    replaceChildren() { this.childNodes.length = 0; },
+    replaceWith(/** @type {object} */ replacement) { elements.set(this.id, replacement); },
     addEventListener(/** @type {string} */ event, /** @type {Function} */ callback) {
       if (event === 'click') events.set(this.id, callback);
       if (event === 'change' && this.id) events.set(this.id, { node: this, change: callback });
@@ -713,13 +723,16 @@ function scopeUi() {
   const renders = { count: 0 };
   /** @type {object | undefined} */
   let persisted;
-  const ui = new Script(COLLAB_CORE_SCRIPT + COLLAB_SESSION_PAGES_SCRIPT + COLLAB_CONTEXT_PAGES_SCRIPT + COLLAB_HANDOFF_PAGES_SCRIPT + `
+  const client = getWebviewHtml('nonce').match(/<script\b[^>]*>([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(client);
+  const ui = new Script(client + `
     currentViewId = 'view';
     renderWorkspace = () => {
       renders.count++;
       const page = state.stack.at(-1)?.page;
       if (['manageGroup', 'sessionDetail', 'restorePreview', 'publish'].includes(page?.kind)) {
         events.clear();
+        elements.clear();
         renderContextBar();
         renderSubPage(page);
       }
@@ -729,10 +742,11 @@ function scopeUi() {
     ({ state, applySnapshotData, loadRevisions, refreshCollaboration, initCollaboration, pendingRequests,
        switchTab, pushPage, popPage, persistUiState, renderContextBar, openSessionDetail })
   `).runInNewContext({
-    events, renders, setTimeout, clearTimeout, crypto, tabButtons: [], window: { scrollTo() {} },
-    document: { createElement: node, getElementById: node },
-    collabMain: node(), contextBar: node(), noticeSlot: node(), liveStatus: node(),
-    vscode: { postMessage() {}, setState(/** @type {object} */ value) { persisted = value; } }
+    events, elements, renders, setTimeout, clearTimeout, crypto,
+    window: { scrollTo() {}, addEventListener: listeners.set.bind(listeners) },
+    document: { createElement: node, getElementById: (/** @type {string} */ id) => elements.get(id) || node(),
+      querySelector: () => null, querySelectorAll: () => [] },
+    acquireVsCodeApi: () => ({ postMessage() {}, getState() {}, setState(/** @type {object} */ value) { persisted = value; } })
   });
   const context = { selectedRootId: 'root', status: 'ready', roots: [] };
   function snapshot(/** @type {string} */ id) {
@@ -746,7 +760,8 @@ function scopeUi() {
     ui.pendingRequests.delete(key);
     return { message: JSON.parse(request.signature), resolve: request.resolve };
   }
-  return { ...ui, events, renders, snapshot, takeRequest, getSaved: () => persisted };
+  const receive = (/** @type {object} */ data) => listeners.get('message')({ data });
+  return { ...ui, events, elements, receive, renders, snapshot, takeRequest, getSaved: () => persisted };
 }
 
 test('F05 publish reserves one handoff slot and explains the transitive limit on rejection', async () => {
@@ -814,6 +829,204 @@ function restoredSession(revision = 9, workNote = 'old') {
     }
   };
 }
+
+function pullDetail(pullStatus = 'bound', pullVersion = 0, revision = 7) {
+  const result = restoredSession(revision);
+  const { detail, inbox } = inboxResponse('s1').data;
+  return { ...result, data: { ...result.data, inbox, bindingSuffix: '12345678', pullAvailable: true,
+    pullStatus, pullVersion, detail: { ...result.data.detail, membership: { ...detail.membership, topics: [] } }
+  } };
+}
+
+function pullUi() {
+  const ui = scopeUi();
+  const push = (/** @type {string} */ pullStatus, /** @type {unknown} */ pullVersion, extra = {}) =>
+    ui.receive({ type: 'collab.pullStatus', protocol: 1, viewId: 'view', sessionId: 's1', pullStatus, pullVersion, ...extra });
+  const open = (response = pullDetail()) => {
+    const pending = ui.openSessionDetail('s1');
+    ui.takeRequest().resolve(response);
+    return pending;
+  };
+  async function save(/** @type {ReturnType<typeof pullDetail>} */ detail, duringRead = () => {}) {
+    const saving = ui.events.get('submit')({ preventDefault() {} });
+    ui.takeRequest().resolve({ ok: true, stateRevision: detail.stateRevision });
+    await setImmediate();
+    const request = ui.takeRequest();
+    duringRead();
+    request.resolve(detail);
+    await setImmediate();
+    ui.takeRequest().resolve({ ok: true, stateRevision: detail.stateRevision, data: ui.snapshot('A') });
+    await saving;
+  }
+  const label = () => ui.elements.get('session-pull-status')?.textContent;
+  return { ...ui, push, open, save, label };
+}
+
+test('M08-02 only newer window and session events update the badge, preserving drafts, actions and receipts', async () => {
+  const ui = pullUi();
+  await ui.open();
+  const { events, elements, push, state, label } = ui;
+  assert.equal(label(), '本窗口拉取 · 已绑定');
+  const banner = elements.get('session-binding');
+  assert.match(banner.childNodes.map((/** @type {{textContent: string}} */ n) => n.textContent).join(''),
+    /与回执无关.*其他窗口.*重新打开详情/);
+  const draft = events.get('input-new-blocker');
+  draft.value = '未提交的草稿';
+  events.get('input')();
+  const button = elements.get('btn-open-pull');
+  const submit = events.get('submit');
+  const renders = ui.renders.count;
+  push('connected', 1);
+  assert.equal(label(), '本窗口拉取 · 已连接');
+  push('interrupted', 2);
+  for (const version of [0, 1, 2, -1, 2.5, '3', undefined, NaN, Number.MAX_SAFE_INTEGER + 1]) push('connected', version);
+  for (const extra of [{ protocol: 2 }, { viewId: 'other' }, { sessionId: 's2' }]) push('connected', 99, extra);
+  push('toString', 100);
+  assert.equal(label(), '本窗口拉取 · 连接中断');
+  push('unknown', 3);
+  assert.equal(label(), '本窗口拉取 · 状态未知');
+  assert.equal(ui.renders.count, renders);
+  assert.equal(elements.get('btn-open-pull'), button);
+  assert.equal(events.get('submit'), submit);
+  assert.equal(events.get('input-new-blocker'), draft);
+  assert.equal(state.stack[0].page.blockerDraft, draft.value);
+  assert.equal(state.stack[0].page.inbox.counts.received, 0);
+  assert.equal(state.stack[0].page.revision, 7);
+  assert.equal(state.stateRevision, 7);
+  assert.equal(ui.pendingRequests.size, 0);
+  ui.persistUiState();
+  assert.doesNotMatch(JSON.stringify(ui.getSaved()), /pullStatus|pullVersion|未提交的草稿/);
+});
+
+test('M08-02 an in-flight detail cannot revive an interrupted connection or leak across views', async () => {
+  const ui = pullUi();
+  const first = ui.openSessionDetail('s1');
+  const old = ui.takeRequest();
+  const opening = ui.openSessionDetail('s1');
+  const detail = ui.takeRequest();
+  ui.push('interrupted', 5);
+  ui.push('connected', 4);
+  ui.push('connected', 6, { sessionId: 's2' });
+  old.resolve(pullDetail('connected', 4));
+  await first;
+  assert.equal(ui.state.stack.length, 0);
+  detail.resolve(pullDetail('connected', 4));
+  await opening;
+  assert.equal(ui.label(), '本窗口拉取 · 连接中断');
+  ui.popPage();
+  const pending = ui.openSessionDetail('s1');
+  const request = ui.takeRequest();
+  ui.push('connected', 7);
+  ui.receive({ type: 'collab.init', protocol: 1, viewId: 'new', context: ui.snapshot('A').context });
+  ui.takeRequest().resolve({ ok: true, stateRevision: 7, data: ui.snapshot('A') });
+  request.resolve(pullDetail('connected', 7));
+  await pending;
+  assert.equal(ui.state.stack.length, 0);
+  await ui.open();
+  ui.push('connected', 8);
+  assert.equal(ui.label(), '本窗口拉取 · 已绑定');
+  ui.push('connected', 1, { viewId: 'new' });
+  assert.equal(ui.label(), '本窗口拉取 · 已连接');
+});
+
+test('M08-02 missing versions and unbound profiles cannot claim a connection', async () => {
+  const ui = pullUi();
+  const legacy = pullDetail('connected');
+  Reflect.deleteProperty(legacy.data, 'pullVersion');
+  await ui.open(legacy);
+  assert.equal(ui.label(), '本窗口拉取 · 状态未知');
+  assert.ok(ui.events.has('btn-open-pull'));
+  ui.popPage();
+  const unbound = pullDetail('connected', 3);
+  Reflect.deleteProperty(unbound.data, 'bindingSuffix');
+  await ui.open(unbound);
+  ui.push('connected', 4);
+  assert.equal(ui.label(), undefined);
+  assert.match(ui.elements.get('session-binding').firstChild.firstChild.textContent, /未绑定/);
+  assert.equal(ui.events.has('btn-open-pull'), false);
+});
+
+test('M08-02 start and stop acknowledgements never override live state or claim a receipt', async () => {
+  const ui = pullUi();
+  await ui.open();
+  const start = ui.events.get('btn-open-pull')();
+  const opening = ui.takeRequest();
+  ui.push('connected', 1);
+  ui.push('interrupted', 2);
+  assert.equal(ui.elements.get('btn-open-pull').disabled, true);
+  assert.equal(ui.elements.get('btn-stop-pull').disabled, false);
+  opening.resolve({ ok: true });
+  await start;
+  assert.equal(ui.label(), '本窗口拉取 · 连接中断');
+  assert.doesNotMatch(JSON.stringify(ui.state.notice), /已连接|已收到|已接收/);
+  const stop = ui.events.get('btn-stop-pull')();
+  const stopping = ui.takeRequest();
+  ui.push('bound', 3);
+  ui.push('connected', 4);
+  stopping.resolve({ ok: true });
+  await stop;
+  assert.equal(ui.label(), '本窗口拉取 · 已连接');
+  ui.push('interrupted', 5);
+  assert.equal(ui.label(), '本窗口拉取 · 连接中断');
+  assert.doesNotMatch(JSON.stringify(ui.state.notice), /已停止|已连接|已收到|已接收/);
+  assert.equal(ui.pendingRequests.size, 0);
+});
+
+test('M08-02 a replacement with the same suffix invalidates the old connection before verification', async () => {
+  const ui = pullUi();
+  await ui.open(pullDetail('connected', 5));
+  const pair = ui.events.get('btn-pair-session')();
+  ui.push('unknown', 7);
+  ui.takeRequest().resolve({ ok: true, stateRevision: 8 });
+  await setImmediate();
+  assert.match(ui.elements.get('session-binding').firstChild.textContent, /状态未知/);
+  ui.takeRequest().resolve(pullDetail('connected', 6, 8));
+  await pair;
+  ui.push('connected', 5);
+  assert.equal(ui.label(), '本窗口拉取 · 状态未知');
+  ui.push('connected', 8);
+  assert.equal(ui.label(), '本窗口拉取 · 已连接');
+  const unpair = ui.events.get('btn-unpair-session')();
+  ui.takeRequest().resolve({ ok: true, stateRevision: 9 });
+  await setImmediate();
+  ui.takeRequest().resolve(restoredSession(9));
+  await unpair;
+  ui.push('connected', 9);
+  assert.equal(ui.label(), undefined);
+  assert.equal(ui.elements.has('btn-open-pull'), false);
+});
+
+test('M08-02 returning to a parent and saving a profile retain newer channel events', async () => {
+  const ui = pullUi();
+  await ui.open(pullDetail('connected', 1));
+  ui.events.get('btn-open-restore')();
+  const preview = ui.takeRequest();
+  ui.push('interrupted', 2);
+  ui.events.get('btn-page-back')();
+  preview.resolve({ ok: false, error: { code: 'CONFLICT' } });
+  assert.equal(ui.label(), '本窗口拉取 · 连接中断');
+  await ui.save(pullDetail('interrupted', 2, 8), () => ui.push('connected', 3));
+  assert.equal(ui.label(), '本窗口拉取 · 已连接');
+  assert.equal(ui.state.stack[0].page.revision, 8);
+});
+
+test('M08-02 fresh details win ties when ownership changes in another window, equal pushes do not', async () => {
+  const ui = pullUi();
+  await ui.open(pullDetail('bound', 4));
+  ui.push('unknown', 4);
+  assert.equal(ui.label(), '本窗口拉取 · 已绑定');
+  await ui.save(pullDetail('unknown', 4, 8));
+  ui.push('bound', 4);
+  assert.equal(ui.label(), '本窗口拉取 · 状态未知');
+  await ui.save(pullDetail('bound', 4, 9));
+  assert.equal(ui.label(), '本窗口拉取 · 已绑定');
+  const changed = pullDetail('bound', 4, 10);
+  changed.data.bindingSuffix = '87654321';
+  await ui.save(changed, () => ui.push('connected', 5));
+  ui.push('connected', 5);
+  assert.equal(ui.label(), '本窗口拉取 · 状态未知');
+  assert.match(ui.elements.get('session-binding').firstChild.firstChild.textContent, /87654321/);
+});
 
 async function openRestore() {
   const ui = scopeUi();
