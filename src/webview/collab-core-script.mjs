@@ -379,7 +379,7 @@ export const COLLAB_CORE_SCRIPT = `
         renderContextBar();
         const page = state.stack.at(-1)?.page;
         if (page?.kind === 'pending') void loadPendingPage(page, page.version === state.stateRevision ? page.cursors : []);
-        if (page?.kind === 'sessionDetail' && page.inbox?.pendingCounts && !page.restoreReload) void refreshSessionInbox(page);
+        if (page?.kind === 'sessionDetail' && page.inbox && !page.restoreReload) void refreshSessionInbox(page);
         return;
       }
       currentViewId = message.viewId;
@@ -537,7 +537,7 @@ export const COLLAB_CORE_SCRIPT = `
         page.pending = undefined;
         return renderWorkspace();
       }
-      if (page?.kind === 'sessionDetail' && page.inbox?.pendingCounts && !page.restoreReload && !options?.skipRevisions) {
+      if (page?.kind === 'sessionDetail' && page.inbox && !page.restoreReload && !options?.skipRevisions) {
         void refreshSessionInbox(page);
       }
       if (page?.kind === 'manageGroup' && page.revision !== state.overviewRevision) {

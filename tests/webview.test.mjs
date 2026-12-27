@@ -1667,6 +1667,60 @@ test('M08-07 saved desktop and CLI sessions guide manual copy and explicit recei
   }
 });
 
+test('R03 a cross-window grant can be paged and revoked without rebasing a stale profile', async () => {
+  const ui = await pendingUi();
+  const { sessionId, membershipId } = pendingMember;
+  const initial = pendingSession();
+  Object.assign(initial.data, { bindingSuffix: '12345678' });
+  ui.click('member-row-' + membershipId);
+  ui.request('getSession', { sessionId })(initial);
+  await setImmediate();
+  const form = ui.collabMain.childNodes[2].firstChild;
+  const note = form.childNodes[4].childNodes[1];
+  note.value = '私有草稿';
+  note.handlers.get('input')();
+  const refresh = ui.refreshCollaboration();
+  ui.takeRequest().resolve({ ok: true, stateRevision: 8, data: { ...ui.snapshot('A'), activeGroup: ui.state.activeGroup } });
+  await refresh;
+  const updated = pendingSession();
+  Object.assign(updated.data.detail.session, { workNote: '另一个窗口的笔记' });
+  const older = updated.data.inbox.items.pop();
+  Object.assign(updated.data.inbox, { nextCursor: 3 });
+  Object.assign(updated.data.inbox.items[0], { approvalExpiresAtMs: Date.now() + 60_000 });
+  ui.request('getSession', { sessionId })({ ...updated, stateRevision: 8 });
+  await setImmediate();
+  const page = ui.state.stack.at(-1).page;
+  assert.equal(page.revision, 7);
+  assert.equal(page.inboxRevision, 8);
+  const more = ui.click('btn-more-inbox');
+  ui.request('getSession', { sessionId, beforeSeq: 3 })({ ok: true, stateRevision: 8,
+    data: { detail: updated.data.detail, inbox: { ...updated.data.inbox, items: [older], nextCursor: undefined } } });
+  await more;
+  assert.equal(page.inbox.items.length, 2);
+  const revoking = ui.click('revoke-approval-3');
+  const revoke = ui.takeRequest();
+  assert.equal(revoke.message.type, 'collab.revokeApproval');
+  assert.deepEqual(revoke.message.payload, { groupId: 'A', membershipId, seq: 3 });
+  assert.equal(revoke.message.expectedStateRevision, 8);
+  revoke.resolve({ ok: true, stateRevision: 9, data: null });
+  await setImmediate();
+  ui.request('getSession', { sessionId })({ ...pendingSession(), stateRevision: 9 });
+  await revoking;
+  assert.doesNotMatch(visibleText(ui.elements.get('session-inbox')), /撤销|读取许可至/);
+  assert.equal(page.inboxRevision, 9);
+  assert.equal(page.revision, 7);
+  assert.equal(ui.collabMain.childNodes[2].firstChild, form);
+  assert.equal(ui.state.draftDirty, true);
+  const saving = ui.events.get('submit')({ preventDefault() {} });
+  const save = ui.takeRequest();
+  assert.equal(save.message.expectedStateRevision, 7);
+  assert.equal(save.message.payload.workNote, '私有草稿');
+  save.resolve({ ok: false, error: { code: 'CONFLICT' } });
+  await saving;
+  assert.equal(note.value, '私有草稿');
+  assert.match(ui.state.notice.message, /重新打开会话/);
+});
+
 test('M08-07 a paused inbox refresh updates the manual guide without replacing the profile draft', async () => {
   const member = { ...pendingMember, agent: 'agy CLI' };
   const ui = await pendingUi([pendingPeer, member]);

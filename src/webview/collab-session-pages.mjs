@@ -388,12 +388,13 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
 
     function sessionDetailPage(res, sessionId, previous) {
       if (!res.ok || res.data?.detail?.session?.id !== sessionId || !Number.isSafeInteger(res.stateRevision) ||
-          res.stateRevision < Math.max(previous.revision ?? 0, previous.bindingChange?.revision ?? 0)) return;
+          res.stateRevision < Math.max(previous.revision ?? 0, previous.inboxRevision ?? 0, previous.bindingChange?.revision ?? 0)) return;
       const { detail, inbox, contextState, claudeAvailable, pullAvailable, compactAvailable } = res.data;
       const bindingSuffix = BINDABLE_AGENTS.has(detail.session.agent) ? res.data.bindingSuffix : undefined;
       const page = {
         kind: 'sessionDetail',
         revision: res.stateRevision,
+        inboxRevision: res.stateRevision,
         detail, inbox, contextState, bindingSuffix, claudeAvailable, pullAvailable, compactAvailable,
         bindingChange: undefined,
         pullStatus: bindingSuffix ? 'unknown' : undefined,
@@ -817,7 +818,10 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           setNotice('ok', '已保存会话档案', '私有角色与订阅已更新。');
         } else {
           if (page.revision === revision && res.stateRevision === revision + 1) page.revision = res.stateRevision;
-          if (refreshed?.revision === page.revision) Object.assign(page, refreshed);
+          if (refreshed?.revision === page.revision) {
+            Object.assign(page, refreshed);
+            if (page.inbox) replaceSessionInbox(page);
+          }
           state.draftDirty = true;
           setNotice('warn', submitted !== editVersion ? '仍有未保存的修改' : '保存后未能读取最新档案',
             '已保留当前输入，请核对后再保存。');
@@ -977,6 +981,13 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         data.detail.membership.membershipId === membershipId && data.inbox?.membershipId === membershipId;
     }
 
+    function replaceSessionInbox(page) {
+      document.getElementById('session-inbox')?.replaceWith(renderSessionInboxCard(page));
+      if (isAntigravity(page.detail.session.agent)) {
+        document.getElementById('session-binding')?.replaceWith(renderSessionBinding(page));
+      }
+    }
+
     // Refresh evidence and full counts independently of the editable form and its save baseline.
     async function refreshSessionInbox(page) {
       const { session, membership } = page.detail;
@@ -984,17 +995,18 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const request = page.inboxRequest = {};
       const res = await sendCollab('collab.getSession', { sessionId: session.id });
       if (state.stack.at(-1)?.page !== page || page.inbox !== inbox || page.inboxRequest !== request) return;
-      if (!res.ok || res.stateRevision < Math.max(page.revision, state.stateRevision) ||
+      if (!res.ok || !Number.isSafeInteger(res.stateRevision) ||
+          res.stateRevision < Math.max(page.revision, page.inboxRevision, state.stateRevision) ||
           !matchesInbox(res.data, session.id, membership.groupId, membership.membershipId)) {
         delete inbox.pendingCounts;
         setNotice('warn', '未能更新接收记录', '请保留草稿，重新打开会话核对。');
       } else {
         const fresh = res.data.inbox;
-        page.inbox = res.stateRevision === page.revision && inbox.items.length > fresh.items.length
+        page.inbox = res.stateRevision === page.inboxRevision && inbox.items.length > fresh.items.length
           ? { ...fresh, items: mergePage(inbox.items, fresh.items, 'seq'), nextCursor: inbox.nextCursor } : fresh;
+        page.inboxRevision = state.stateRevision = res.stateRevision;
       }
-      document.getElementById('session-inbox')?.replaceWith(renderSessionInboxCard(page));
-      if (isAntigravity(session.agent)) document.getElementById('session-binding')?.replaceWith(renderSessionBinding(page));
+      replaceSessionInbox(page);
     }
 
     async function refreshReceiptParent(parent, member) {
@@ -1063,20 +1075,22 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             revoke.addEventListener('click', async () => {
               if (state.stack.at(-1)?.page !== page || page.inbox !== inbox || revoke.disabled) return;
               revoke.disabled = true;
-              const revision = page.revision;
+              const revision = page.inboxRevision;
               const res = await sendCollab('collab.revokeApproval', {
                 groupId: membership.groupId, membershipId: membership.membershipId, seq: item.seq
               }, { expectedStateRevision: revision });
               if (state.stack.at(-1)?.page !== page || page.inbox !== inbox) return;
               revoke.disabled = false;
-              if (!res.ok || page.revision !== revision) {
+              if (!res.ok || page.inboxRevision !== revision) {
                 return setNotice('warn', '请重新核对读取许可', res.error?.message || '会话已变化。');
               }
               const recount = Boolean(inbox.pendingCounts);
               delete inbox.pendingCounts;
               delete item.approvalExpiresAtMs;
-              page.revision = res.stateRevision;
-              state.stateRevision = Math.max(state.stateRevision, page.revision);
+              // Only our own revocation can advance an otherwise current form.
+              if (page.revision === revision) page.revision = res.stateRevision;
+              page.inboxRevision = res.stateRevision;
+              state.stateRevision = Math.max(state.stateRevision, res.stateRevision);
               inboxSec.replaceWith(renderSessionInboxCard(page));
               setNotice('ok', '已撤销 v' + item.seq + ' 读取许可', '原接收记录保持不变。');
               if (recount) await refreshSessionInbox(page);
@@ -1095,7 +1109,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           const res = await sendCollab('collab.getSession', { sessionId: session.id, beforeSeq: inbox.nextCursor });
           if (state.stack.at(-1)?.page !== page || page.inbox !== inbox || !more.isConnected) return;
           more.disabled = false;
-          if (!res.ok || res.stateRevision !== page.revision ||
+          if (!res.ok || res.stateRevision !== page.inboxRevision ||
               !matchesInbox(res.data, session.id, membership.groupId, membership.membershipId)) {
             setNotice('error', '读取接收记录失败', res.error?.message || '会话已更新，请重新打开详情。');
             return;
