@@ -1,0 +1,140 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildSync } from 'esbuild';
+import { createRequire } from 'node:module';
+import { runInNewContext } from 'node:vm';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import * as pipe from '../src/collaboration/adapters/local-pipe';
+
+const { outputFiles } = buildSync({
+  entryPoints: ['src/collaboration/host/pairing-dialog.ts'], platform: 'node', bundle: true, write: false,
+  external: ['vscode', '../adapters/local-pipe'], format: 'cjs'
+});
+const previous = '019bf87c-c342-79a8-8a01-099dfe23b103';
+const id = '019bf87c-c342-79a8-8a01-66d009387001';
+const name = 'backend';
+
+/** @param {import('node:test').TestContext} t */
+async function setup(t) {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'extensor-picker-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const root = join(dir, 'project');
+  const home = join(dir, 'home');
+  const day = join(home, 'sessions', '2026', '12', '20');
+  await Promise.all([mkdir(root), mkdir(day, { recursive: true })]);
+  /** @param {string} thread @param {string} source @param {string} cwd */
+  async function session(thread, source, cwd) {
+    const file = join(day, 'rollout-2026-12-20T03-45-00-' + thread + '.jsonl');
+    await writeFile(file, JSON.stringify({ type: 'session_meta', payload: { source, id: thread, cwd } }) +
+      '\n{"content":"PRIVATE-CHAT-BODY"}\n');
+    return file;
+  }
+  await session(previous, 'vscode', root);
+  const file = await session(id, 'cli', root);
+  const target = { root, name, sessionId: 's1', previous, revoke: false };
+  const abort = new AbortController();
+  const state = {
+    pick: id.slice(-12), manual: '', detail: '', confirmed: true, cancelled: false,
+    picks: 0, scans: 0, checks: 0, items: /** @type {{ label: string, description?: string, detail?: string }[]} */ ([]),
+    beforeConfirm: async () => {},
+    discovery: pipe.discoverCodexSessions
+  };
+  const vscode = {
+    workspace: { isTrusted: true }, env: { remoteName: '' }, Uri: { file: String },
+    CancellationTokenSource: class { token = {}; cancel() { state.cancelled = true; } dispose() {} },
+    window: {
+      async showQuickPick(/** @type {Promise<typeof state.items>} */ items) {
+        state.picks++;
+        state.items = await items;
+        return state.items.find(item => item.label.includes(state.pick));
+      },
+      async showOpenDialog(/** @type {{defaultUri:string}} */ options) {
+        assert.equal(options.defaultUri, join(home, 'sessions'));
+        return state.manual ? [{ scheme: 'file', fsPath: state.manual }] : undefined;
+      },
+      async showWarningMessage(/** @type {string} */ title, /** @type {{detail:string}} */ options,
+        /** @type {string} */ action) {
+        state.detail = options.detail;
+        await state.beforeConfirm();
+        return state.confirmed ? action : undefined;
+      }
+    }
+  };
+  const transport = {
+    /** @param {Parameters<typeof pipe.discoverCodexSessions>} args */
+    discoverCodexSessions(...args) { state.scans++; return state.discovery(...args); },
+    /** @param {Parameters<typeof pipe.pairCodexFile>} args */
+    pairCodexFile(...args) { state.checks++; return pipe.pairCodexFile(...args); }
+  };
+  const module = { exports: /** @type {typeof import('../src/collaboration/host/pairing-dialog')} */ ({}) };
+  const require = createRequire(import.meta.url);
+  runInNewContext(outputFiles[0].text, {
+    module, AbortController, process: { platform: process.platform, env: { CODEX_HOME: home } },
+    require: (/** @type {string} */ key) => key === 'vscode' ? vscode
+      : key === '../adapters/local-pipe' ? transport : require(key)
+  });
+  const approve = module.exports.pairingDialog(resolve('dist/pairing-worker.cjs'));
+  return { state, target, abort, file, vscode, session, open: () => approve(target, abort.signal) };
+}
+
+test('M08-01 picks one root, names the existing binding and verifies the file again after approval', async t => {
+  const h = await setup(t);
+  const source = await h.open();
+  assert.ok(source && source !== 'revoke');
+  assert.equal(source.nativeSessionId, id);
+  assert.equal(h.state.items.length, 3);
+  assert.match(h.state.items.find(item => item.label.includes('VS Code'))?.description ?? '', /当前绑定/);
+  assert.ok(h.state.detail.includes(previous) && h.state.detail.includes(id) && h.state.detail.includes(h.target.root));
+  assert.doesNotMatch(JSON.stringify(h.state.items) + h.state.detail, /PRIVATE-CHAT-BODY/);
+  h.state.beforeConfirm = async () => { await h.session(id, 'cli', tmpdir()); };
+  await assert.rejects(h.open());
+  assert.equal(h.state.checks, 2);
+});
+
+test('M08-01 failed or partial discovery keeps the independent file picker and never implies acceptance', async t => {
+  const { state, file, open, target } = await setup(t);
+  state.discovery = async () => { throw Error('discovery failed'); };
+  state.pick = '手动选择';
+  assert.equal(await open(), undefined);
+  assert.match(state.items[0].detail ?? '', /不可用/);
+  state.discovery = async () => ({ candidates: [], incomplete: true });
+  state.manual = file;
+  const source = await open();
+  assert.ok(source && source !== 'revoke' && source.nativeSessionId === id);
+  assert.match(state.items[0].detail ?? '', /不完整/);
+  state.discovery = async () => ({ candidates: [], incomplete: false });
+  state.pick = 'cancel';
+  assert.equal(await open(), undefined);
+  assert.match(state.items[0].detail ?? '', /未找到/);
+  state.pick = '手动选择';
+  state.confirmed = false;
+  assert.equal(await open(), undefined);
+  assert.equal(state.checks, 1);
+  target.revoke = true;
+  state.confirmed = true;
+  assert.equal(await open(), 'revoke');
+  assert.equal(state.scans, 4);
+});
+
+test('M08-01 blocks remote and untrusted discovery and cancels the active scan on a project change', async t => {
+  const { vscode, open, abort, state } = await setup(t);
+  vscode.env.remoteName = 'ssh-remote';
+  assert.equal(await open(), undefined);
+  vscode.env.remoteName = '';
+  vscode.workspace.isTrusted = false;
+  assert.equal(await open(), undefined);
+  assert.equal(state.scans, 0);
+  vscode.workspace.isTrusted = true;
+  state.discovery = async (_worker, _root, _home, signal) => {
+    abort.abort();
+    assert.ok(signal.aborted);
+    return undefined;
+  };
+  state.pick = '手动选择';
+  assert.equal(await open(), undefined);
+  assert.equal(state.picks, 1);
+  assert.ok(state.cancelled);
+  assert.equal(state.checks, 0);
+});

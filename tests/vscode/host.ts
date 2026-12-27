@@ -5,7 +5,9 @@ import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Worker } from 'node:worker_threads';
-import { pairCodexFile } from '../../src/collaboration/adapters/local-pipe';
+import { canonical } from '../../src/collaboration/adapters/codex-file';
+import { discoverCodexSessions, pairCodexFile } from '../../src/collaboration/adapters/local-pipe';
+import { pairingDialog } from '../../src/collaboration/host/pairing-dialog';
 import { CollaborationWorkerClient } from '../../src/collaboration/storage/worker-client';
 import { ensureCollaborationStorage } from '../../src/collaboration/storage/paths';
 import type { WorkerQueryResult } from '../../src/collaboration/storage/worker-protocol';
@@ -110,18 +112,27 @@ export async function run() {
     const activateApiMs = +(performance.now() - start).toFixed(2);
     // Exercise Electron's actual process.execPath with a private test home and no live account.
     const id = '019bf87c-c342-79a8-8a01-099dfe23b103';
-    const home = join(__dirname, 'pair-test');
+    const home = canonical(join(__dirname, 'codex'));
+    assert.ok(process.env.CODEX_HOME);
+    assert.equal(canonical(process.env.CODEX_HOME), home);
     const root = join(__dirname, 'workspace');
     const dir = join(home, 'sessions', '2026', '12', '20');
     mkdirSync(dir, { recursive: true });
     const file = join(dir, 'rollout-2026-12-20T03-45-00-' + id + '.jsonl');
     writeFileSync(file, JSON.stringify({ type: 'session_meta', payload: { id, source: 'vscode', cwd: root } }) + '\n');
+    const worker = join(extension.extensionPath, 'dist', 'pairing-worker.cjs');
+    const signal = new AbortController().signal;
+    const startDiscovery = performance.now();
+    const discovered = await discoverCodexSessions(worker, root, home, signal);
+    assert.equal(discovered?.candidates.length, 1);
+    assert.equal(discovered?.candidates[0].source, 'vscode');
+    assert.equal(discovered?.candidates[0].file, file);
+    const discoveryMs = +(performance.now() - startDiscovery).toFixed(2);
     const startPair = performance.now();
-    const source = await pairCodexFile(join(extension.extensionPath, 'dist', 'pairing-worker.cjs'),
-      root, home, file, new AbortController().signal);
+    const source = await pairCodexFile(worker, root, home, file, signal);
     assert.equal(source?.nativeSessionId, id);
     const pairingMs = +(performance.now() - startPair).toFixed(2);
-    const info = { vscode: vscode.version, node: process.version, sqlite: process.versions.sqlite, activateApiMs, pairingMs };
+    const info = { vscode: vscode.version, node: process.version, sqlite: process.versions.sqlite, activateApiMs, discoveryMs, pairingMs };
     writeFileSync(report, JSON.stringify(info));
     const results = await collaboration(join(extension.extensionPath, 'dist', 'collaboration-worker.cjs'));
     writeFileSync(report, JSON.stringify({ ...info, results }));
@@ -132,6 +143,12 @@ export async function run() {
         await delay(50);
       }
     };
+    await wait('pick-session');
+    const selected = await pairingDialog(worker)({
+      root, name: 'Local test', sessionId: 'test', revoke: false
+    }, AbortSignal.timeout(15000));
+    assert.equal(selected, undefined);
+    writeFileSync(join(__dirname, 'picker-cancelled'), '');
     await wait('cli-only');
     await config.update('antigravityDataDir', join(__dirname, 'missing'), vscode.ConfigurationTarget.Global);
     await config.update('includeClaude', false, vscode.ConfigurationTarget.Global);

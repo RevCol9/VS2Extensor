@@ -393,9 +393,10 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           : '独立会话（未加入协作组，不接收组内消息）')
       );
       if (session.agent === 'Codex') {
+        idBanner.append(element('div', 'field-hint', '查找时只核对本机 Codex 会话的首条元数据，也可手选文件。绑定不授予读取权限。'));
         const controls = element('div', 'actions');
         for (const revoke of page.bindingSuffix ? [false, true] : [false]) {
-          const button = element('button', 'link-button', revoke ? '解除绑定' : page.bindingSuffix ? '更换会话' : '绑定本机会话');
+          const button = element('button', 'link-button', revoke ? '解除绑定' : page.bindingSuffix ? '查找并更换' : '查找并绑定');
           button.type = 'button';
           button.id = revoke ? 'btn-unpair-session' : 'btn-pair-session';
           button.disabled = Boolean(page.pairing);

@@ -30,6 +30,7 @@ exports.exercise = async (puppeteer, root, child) => {
   });
   const errors = [];
   let page, frame;
+  let checkedViews = 0;
   const elapsed = start => Math.round(performance.now() - start);
   const status = () => page.$eval('[id="revcol.extensor"]', e => e.ariaLabel);
   async function open(selector) {
@@ -44,7 +45,12 @@ exports.exercise = async (puppeteer, root, child) => {
         } catch { /* A previous document may be unloading. */ }
       }
     });
-    return elapsed(start);
+    const visibleMs = elapsed(start);
+    const csp = await frame.$eval('meta[http-equiv="Content-Security-Policy"]', node => node.content);
+    assert.match(csp, /default-src 'none'/);
+    assert.match(csp, /script-src 'nonce-/);
+    checkedViews++;
+    return visibleMs;
   }
   async function openStats() {
     await wait('stats tab active', async () => {
@@ -77,6 +83,14 @@ exports.exercise = async (puppeteer, root, child) => {
       }
     });
     await wait('activation', () => existsSync(join(root, 'host.json')), 25000);
+    signal('pick-session');
+    const picker = await wait('native Codex session picker', () => page.evaluate(() => {
+      const widget = document.querySelector('.quick-input-widget');
+      if (widget?.getBoundingClientRect().width && widget.innerText.includes('099dfe23b103')) return widget.innerText;
+    }));
+    assert.match(picker, /手动选择会话文件/);
+    await page.keyboard.press('Escape');
+    await wait('native picker cancellation', () => existsSync(join(root, 'picker-cancelled')));
     const icon = '.action-label[aria-label="Extensor"]';
     await page.waitForSelector(icon, { visible: true, timeout: 10000 });
     const start = performance.now();
@@ -84,9 +98,6 @@ exports.exercise = async (puppeteer, root, child) => {
     await openStats();
     await totals('current', 1, 15);
     const firstMs = elapsed(start);
-    const csp = await frame.$eval('meta[http-equiv="Content-Security-Policy"]', node => node.content);
-    assert.match(csp, /default-src 'none'/);
-    assert.match(csp, /script-src 'nonce-/);
     await delay(300);
     const firstScans = scans();
     console.log('First view', coldMs, firstMs, firstScans);
@@ -224,7 +235,7 @@ exports.exercise = async (puppeteer, root, child) => {
     await delay(300);
     assert.equal(scans(), idle + 1);
     assert.deepEqual(errors, []);
-    return { coldMs, firstMs, feedbackMs, warmP50P95Max, firstScans, reopenScans, burstMs, burstScans, errors };
+    return { checkedViews, coldMs, firstMs, feedbackMs, warmP50P95Max, firstScans, reopenScans, burstMs, burstScans, errors };
   } catch (error) {
     console.error('Page errors', errors, 'scans', scans());
     if (page) console.error('Status', await status().catch(() => 'unavailable'));

@@ -2,8 +2,58 @@ import * as vscode from 'vscode';
 import { isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
 import { threadId } from '../adapters/codex-file';
-import { pairCodexFile } from '../adapters/local-pipe';
+import { discoverCodexSessions, pairCodexFile } from '../adapters/local-pipe';
 import type { ApprovePairing } from './pairing';
+
+type SessionChoice = vscode.QuickPickItem & { file?: string };
+
+async function chooseSession(worker: string, root: string, home: string, previous: string | undefined,
+  signal: AbortSignal): Promise<string | undefined> {
+  const scan = new AbortController();
+  const token = new vscode.CancellationTokenSource();
+  const cancel = () => { scan.abort(); token.cancel(); };
+  signal.addEventListener('abort', cancel, { once: true });
+  let choice: SessionChoice | undefined;
+  try {
+    const items = discoverCodexSessions(worker, root, home, scan.signal).catch(() => undefined).then(result => {
+      const choices: SessionChoice[] = [];
+      for (const { file, modifiedMs, source } of result?.candidates ?? []) {
+        const id = threadId(file);
+        if (!id) continue;
+        choices.push({
+          label: (source === 'vscode' ? 'VS Code' : 'Codex CLI') + ' · …' + id.slice(-12),
+          description: (id === previous ? '当前绑定 · ' : '') + '文件修改于 ' + new Date(modifiedMs).toLocaleString(),
+          file
+        });
+      }
+      choices.push({
+        label: '$(folder-opened) 手动选择会话文件…', alwaysShow: true,
+        detail: !result ? '自动查找不可用，仍可手选文件或取消后手工交接。'
+          : result.incomplete ? '仅检查了部分记录，列表可能不完整。'
+          : choices.length ? '在本机 Codex 会话目录中选择 rollout 文件。' : '未找到当前项目的可核验根会话。'
+      });
+      return choices;
+    });
+    choice = await vscode.window.showQuickPick(items, {
+      title: 'Extensor · 选择当前项目的 Codex 根会话',
+      placeHolder: '按线程尾号或来源筛选。文件修改时间不代表在线状态。',
+      matchOnDescription: true
+    }, token.token);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    scan.abort();
+    token.dispose();
+  }
+  if (!choice || signal.aborted) return;
+  if (choice.file) return choice.file;
+  const selected = await vscode.window.showOpenDialog({
+    title: '选择当前项目的 Codex 根会话文件', defaultUri: vscode.Uri.file(join(home, 'sessions')),
+    filters: { 'Codex rollout': ['jsonl'] }, canSelectMany: false, canSelectFolders: false
+  });
+  if (!selected || signal.aborted) return;
+  if (selected.length !== 1 || selected[0].scheme !== 'file' || selected[0].authority) throw Error();
+  return selected[0].fsPath;
+}
 
 export function pairingDialog(worker: string): ApprovePairing {
   return async ({ name, sessionId, root, previous, revoke }, signal) => {
@@ -12,13 +62,8 @@ export function pairingDialog(worker: string): ApprovePairing {
     if (!revoke && (!isAbsolute(home) || /^[\\/]{2}/.test(home))) throw Error();
     let file: string | undefined;
     if (!revoke) {
-      const selected = await vscode.window.showOpenDialog({
-        title: '选择当前项目的 Codex 根会话文件', defaultUri: vscode.Uri.file(join(home, 'sessions')),
-        filters: { 'Codex rollout': ['jsonl'] }, canSelectMany: false, canSelectFolders: false
-      });
-      if (signal.aborted || !selected) return;
-      if (selected.length !== 1 || selected[0].scheme !== 'file' || selected[0].authority) throw Error();
-      file = selected[0].fsPath;
+      file = await chooseSession(worker, root, home, previous, signal);
+      if (!file || signal.aborted) return;
       if (!threadId(file)) throw Error();
     }
     const action = revoke ? '解除绑定' : previous ? '替换绑定' : '确认绑定';
@@ -27,12 +72,13 @@ export function pairingDialog(worker: string): ApprovePairing {
       previous && '原线程 ' + previous,
       file && '目标线程 ' + threadId(file),
       previous && '原绑定立即失效。',
-      file && '只核对所选文件的首条元数据。不会启动 Codex，也不授予记忆读取权限。'
+      file && '确认后将重新核对文件首条元数据。不会启动 Codex，也不授予记忆读取权限。'
     ].filter(Boolean).join('\n');
     const choice = await vscode.window.showWarningMessage('Extensor · ' + action, { modal: true, detail }, action);
     if (choice !== action || signal.aborted) return;
     if (!file) return 'revoke';
     const source = await pairCodexFile(worker, root, home, file, signal);
+    if (signal.aborted) return;
     if (!source) throw Error();
     return source;
   };
