@@ -44,6 +44,44 @@ test('M09 hides erased links in overview, list and detail without making deliver
   assert.ok(tombstone.ok && !tombstone.data.authorMembershipId && !tombstone.data.requiresSeqs);
 });
 
+test('M09 keeps references to active and withdrawn revisions with deletion markers as labels until erased', t => {
+  const store = fixture(t);
+  const original = { ...base, subject: 'deleted:main:1', title: '[deleted]' };
+  assert.ok(store.publishRevision({ ...original, requestId: 'original' }).ok);
+  assert.ok(store.publishRevision({ ...original, requestId: 'dependent', subject: 'deleted:main:2', requiresSeqs: [1] }).ok);
+
+  const checkReference = (erased = false) => {
+    const detail = store.getRevision(groupId, 2);
+    const page = store.listRevisions(groupId, 3, 1);
+    const overview = store.getOverviewPage({ groupId });
+    assert.ok(detail.ok && page.ok && overview.ok && overview.data.activeGroup);
+    for (const rows of [[detail.data], page.data, overview.data.activeGroup.recentRevisions]) {
+      const dependent = rows.find(row => row.seq === 2);
+      assert.ok(dependent);
+      assert.deepEqual(dependent.requiresSeqs, erased ? undefined : [1]);
+      assert.equal(dependent.unavailableLinks, erased ? true : undefined);
+    }
+  };
+  checkReference();
+
+  assert.ok(store.withdrawRevision({ groupId, seq: 1, requestId: 'withdraw' }).ok);
+  assert.ok(store.publishRevision({ ...original, requestId: 'restart', body: '0.50' }).ok);
+  const old = store.getRevision(groupId, 1);
+  assert.ok(old.ok && old.data.status === 'withdrawn');
+  assert.equal(old.data.body, original.body);
+  assert.equal(old.data.authorMembershipId, 'm1');
+  assert.equal(old.data.activeHeadSeq, 3);
+  checkReference();
+
+  assert.ok(store.deleteRevisionContent({ groupId, seq: 1, requestId: 'clear' }).ok);
+  const erased = store.getRevision(groupId, 1);
+  assert.ok(erased.ok);
+  assert.equal(erased.data.body, '');
+  assert.equal(erased.data.authorMembershipId, undefined);
+  assert.equal(erased.data.activeHeadSeq, undefined);
+  checkReference(true);
+});
+
 test('M09 detail hides authors after unsubscribing or leaving the group', t => {
   const store = fixture(t);
   const member = { groupId, membershipId: 'm1' };
