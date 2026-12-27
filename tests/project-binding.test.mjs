@@ -11,13 +11,14 @@ import { buildSync } from 'esbuild';
 import * as identity from '../src/collaboration/domain/identity';
 import { PullConnections } from '../src/collaboration/host/pull-connections';
 import { CollaborationHostController } from '../src/collaboration/host/controller';
+import { defaultCollaborationRoot } from '../src/collaboration/host/data-root';
 import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
 import { isOpaqueId } from '../src/collaboration/storage/validation';
 
 const WORKER_PATH = resolve('dist', 'collaboration-worker.cjs');
 
 /**
- * @param {{ roots: Array<{ id: string, label: string, fsPath: string, scheme: string }>, trusted?: boolean, dataRoot: string, resolveRealPath?: (path: string) => Promise<string> }} initial
+ * @param {{ roots: Array<{ id: string, label: string, fsPath: string, scheme: string }>, trusted?: boolean, dataRoot?: string, resolveDefaultDataRoot?: () => Promise<string>, resolveRealPath?: (path: string) => Promise<string> }} initial
  */
 function setupController(initial) {
   let trusted = initial.trusted ?? true;
@@ -43,6 +44,7 @@ function setupController(initial) {
     resolveRealPath: initial.resolveRealPath,
     getWorkspaceState: () => ({ trusted, environmentId: 'local:test', roots }),
     getDataRoot: () => dataRoot,
+    resolveDefaultDataRoot: initial.resolveDefaultDataRoot,
     writeClipboard: async () => {},
     now: () => 1_797_500_000_000 + (++seq) * 1000,
     newId: () => `pb-${++seq}`,
@@ -127,6 +129,46 @@ async function bindingRace(t, delayPath = false) {
   const snapshot = () => host.send('collab.snapshot');
   return { ...host, dataA, dataB, repoB, root, gate, snapshot, retarget: () => { target = repoB; } };
 }
+
+test('R02 first use without Antigravity creates a private store only after trust and keeps it on reopen', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'extensor-first-'));
+  const storage = join(base, 'globalStorage', 'extensor');
+  const desktop = join(base, 'desktop');
+  const config = {
+    roots: [{ id: 'local', label: 'project', fsPath: base, scheme: 'file' }],
+    resolveDefaultDataRoot: () => defaultCollaborationRoot(desktop, storage)
+  };
+  let host = setupController({ ...config, trusted: false });
+  t.after(async () => {
+    await host.controller.dispose();
+    await rm(base, { recursive: true, force: true, maxRetries: 3 });
+  });
+  host.controller.bindView('first');
+  await host.send('collab.snapshot');
+  assert.deepEqual(await readdir(base), []);
+  host.setTrusted(true);
+  host.controller.bindView('trusted');
+  const created = await host.send('collab.createGroup', { name: 'Offline' });
+  assert.ok(created.ok, JSON.stringify(created));
+  assert.deepEqual(await readdir(base), ['globalStorage']);
+  assert.deepEqual(await readdir(join(storage, 'plugin_data')), ['extensor']);
+  await host.controller.dispose();
+
+  await mkdir(desktop);
+  host = setupController(config);
+  host.controller.bindView('reopen');
+  const result = await host.send('collab.snapshot');
+  assert.ok(result.ok && result.data && 'groups' in result.data);
+  assert.deepEqual(result.data.groups.map(group => group.name), ['Offline']);
+  assert.deepEqual(await readdir(desktop), []);
+  const clean = join(base, 'fresh-extension');
+  assert.equal(await defaultCollaborationRoot(desktop, clean), desktop);
+  await assert.rejects(readdir(clean), { code: 'ENOENT' });
+
+  host.setDataRoot(join(base, 'explicit-missing'));
+  host.controller.bindView('explicit');
+  assert.equal((await host.send('collab.createGroup', { name: 'Invalid' })).ok, false);
+});
 
 test('01 removing B or switching A-B-A rejects delayed requests before opening either project', async t => {
   const host = await bindingRace(t);

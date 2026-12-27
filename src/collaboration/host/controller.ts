@@ -44,7 +44,8 @@ export interface CollaborationHostDependencies {
   diagnostics?: DiagnosticsSink;
   workerClient: CollaborationWorkerClient;
   getWorkspaceState(): HostWorkspaceState;
-  getDataRoot(): string;
+  getDataRoot(): string | undefined;
+  resolveDefaultDataRoot?(): Promise<string>;
   writeClipboard(text: string): Promise<void>;
   approvePairing?: ApprovePairing;
   codexAvailable?(): Promise<boolean>;
@@ -94,6 +95,7 @@ export class CollaborationHostController {
   private activeViewId: string | undefined;
   private selectedRootId: string | undefined;
   private activeProject: ActiveProjectBinding | undefined;
+  private defaultDataRoot?: string;
   private openingProject?: ReturnType<CollaborationWorkerClient['open']>;
   private lastBoundProjectId?: string;
   private projectKey?: string;
@@ -495,7 +497,7 @@ export class CollaborationHostController {
     };
     if (versionAtStart !== this.bindingVersion) return changed();
     const workspace = this.readWorkspace();
-    const { environmentId, platform, chosen, dataRoot, key } = workspace;
+    const { environmentId, platform, chosen, key } = workspace;
     if (!this.checkProject(key)) return changed();
     if (!workspace.trusted || !chosen) {
       const context = this.describeContextSync(workspace);
@@ -538,6 +540,23 @@ export class CollaborationHostController {
         context: { status: 'unavailable', roots: options, selectedRootId: chosen.id, projectLabel: chosen.label, error },
         error
       };
+    }
+
+    // Resolve an implicit root lazily. Never create directories in an untrusted
+    // workspace or fall back from a broken explicit configuration.
+    let dataRoot = workspace.dataRoot;
+    if (dataRoot === undefined) {
+      try {
+        dataRoot = this.defaultDataRoot ??= await this.deps.resolveDefaultDataRoot?.();
+      } catch {
+        // Report the same path-free error as a failed storage open.
+      }
+      if (!current()) return changed();
+      if (!dataRoot) {
+        const error: CollabError = { code: 'STORAGE_IO', message: '无法初始化本地协作目录，请检查存储权限。' };
+        return { ok: false, context: { status: 'unavailable', roots: options, selectedRootId: rootId,
+          projectLabel: chosen.label, error }, error };
+      }
     }
 
     if (this.activeProject &&

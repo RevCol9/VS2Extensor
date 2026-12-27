@@ -12,6 +12,7 @@ import {
 import { computeWorkspaceRootId } from './collaboration/domain/identity';
 import { pairingDialog } from './collaboration/host/pairing-dialog';
 import { CollaborationHostController } from './collaboration/host/controller';
+import { defaultCollaborationRoot } from './collaboration/host/data-root';
 import { isCollabMessage } from './collaboration/host/protocol';
 import { CollaborationWorkerClient } from './collaboration/storage/worker-client';
 import type {
@@ -82,8 +83,9 @@ class UsageViewProvider implements vscode.Disposable {
       getDataRoot: () => {
         const configured = this.config().get<string>('antigravityDataDir', '').trim();
         if (configured && !isAbsolute(configured)) return configured;
-        return resolveDataDirectory(configured);
+        return configured || process.env.ANTIGRAVITY_APP_DATA_DIR ? resolveDataDirectory(configured) : undefined;
       },
+      resolveDefaultDataRoot: () => defaultCollaborationRoot(resolveDataDirectory(), context.globalStorageUri.fsPath),
       writeClipboard: async text => {
         if (!vscode.env?.clipboard?.writeText) {
           throw new Error('Clipboard unavailable.');
