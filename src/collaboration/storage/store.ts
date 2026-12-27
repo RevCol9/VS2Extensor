@@ -25,6 +25,7 @@ import { isRestoreCommand, runNativeRestore, type RestoreCommand } from './store
 import * as members from './store-members';
 import { getPendingPage, type PendingPage } from './store-pending';
 import * as revisions from './store-revisions';
+import { searchRevisions, type RevisionSearchPage } from './store-search';
 import * as timeline from './store-timeline';
 import type {
   DeliverableBatch,
@@ -46,7 +47,7 @@ import type {
   StorageErrorCode,
   StorageResult
 } from './types';
-import { isOpaqueId, isTimestamp, type NameCursor, type PendingQuery, type ReceiptCursor } from './validation';
+import { isOpaqueId, isTimestamp, type NameCursor, type PendingQuery, type ReceiptCursor, type RevisionSearchQuery } from './validation';
 
 export type {
   CreateGroupInput,
@@ -342,6 +343,10 @@ export class CollaborationStore {
     limit = 30
   ): StorageResult<RevisionSummary[]> {
     return revisions.listRevisions(this.ctx, groupId, beforeSeq, limit);
+  }
+
+  searchRevisions(query: RevisionSearchQuery): StorageResult<RevisionSearchPage> {
+    return searchRevisions(this.ctx, query);
   }
 
   getRevision(groupId: string, seq: number, after?: NameCursor, limit = 30): StorageResult<RevisionDetail> {

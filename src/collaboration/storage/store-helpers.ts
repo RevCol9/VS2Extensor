@@ -80,8 +80,11 @@ export function prerequisiteFields(row: Record<string, unknown>): { requiresSeqs
 }
 
 export function revisionSummary(row: Record<string, unknown>): RevisionSummary {
+  return { ...prerequisiteFields(row), ...revisionFields(row) };
+}
+
+export function revisionFields(row: Record<string, unknown>): Omit<RevisionSummary, 'requiresSeqs'> {
   return {
-    ...prerequisiteFields(row),
     groupId: text(row.group_id),
     seq: integer(row.seq),
     subject: text(row.subject),
