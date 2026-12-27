@@ -41,6 +41,7 @@ export const COLLAB_HOME_SCRIPT = `
         const summaryParts = [];
         if (counts.approval > 0) summaryParts.push(counts.approval + ' 项待确认');
         if (counts.ready > 0) summaryParts.push(counts.ready + ' 项可手工领取');
+        if (counts.blocked) summaryParts.push(counts.blocked + ' 项前置失效');
         if (counts.paused > 0) summaryParts.push(counts.paused + ' 项已暂停');
         if (summaryParts.length === 0) summaryParts.push(counts.total > 0 ? '当前无待收项' : '发布变更后会按订阅生成交接清单');
         heroBody.append(heroHead, element('div', 'field-hint', summaryParts.join(' · ')));
@@ -98,6 +99,7 @@ export const COLLAB_HOME_SCRIPT = `
             else {
               if (member.counts.approval > 0) stateBits.push(member.counts.approval + ' 待确认');
               if (member.counts.ready > 0) stateBits.push(member.counts.ready + ' 可领取');
+              if (member.counts.blocked) stateBits.push(member.counts.blocked + ' 前置失效');
               if (stateBits.length === 0) stateBits.push('暂无待收');
             }
             if (member.hasGap) stateBits.push('存在更早缺口');

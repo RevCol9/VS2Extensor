@@ -534,7 +534,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const select = element('select', 'select-input');
       for (const m of members) {
         const suffix = page.targetMember ? '' : m.mode === 'paused' ? ' [暂停接收]' :
-          ' (' + (m.counts.approval + m.counts.ready) + ' 项未接收)';
+          ' (' + (m.counts.approval + m.counts.ready + (m.counts.blocked || 0)) + ' 项未接收)';
         const opt = element('option', undefined, m.name + ' #' + shortId(m.sessionId) + ' · ' + m.agent + suffix);
         opt.value = m.membershipId;
         if (m.membershipId === receiver.membershipId) opt.selected = true;
@@ -617,7 +617,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         return;
       }
 
-      const blocked = item => item.prerequisiteCheck === 'overflow' || item.prerequisiteCheck === 'unavailable';
+      const blocked = item => item.state === 'blocked' || item.prerequisiteCheck === 'overflow' || item.prerequisiteCheck === 'unavailable';
       const requiredSeqs = item => item.prerequisiteCheck?.selectSeqs ?? item.requiresSeqs;
       if (receiver.includeReceived || (counts.received && pendingItems.some(item => !blocked(item) && requiredSeqs(item)?.length))) {
         const toggle = element('button', 'link-button', receiver.includeReceived ? '只看待接收' : '显示已接收的前置修订');
@@ -1082,7 +1082,8 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
 
       if (rev.status === 'active' && Array.isArray(rev.deliveries)) {
         const counts = rev.deliveryCounts;
-        const delSec = section('成员接收明细', counts.received + ' / ' + counts.total + ' 已接收');
+        const delSec = section('成员接收明细', counts.received + ' / ' + counts.total + ' 已接收' +
+        (counts.blocked ? ' · 前置失效 ' + counts.blocked : ''));
         const list = element('div', 'row-list');
         if (rev.deliveries.length === 0) {
           const note = element('div', 'card-body');
@@ -1100,7 +1101,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
             sub.append(
               element('span', undefined, item.role + (item.receivedAtMs ? ' · ' + formatTime(item.receivedAtMs) : '')),
               (() => {
-                if (item.state === 'received' || item.state === 'paused') return element('span', undefined, '');
+                if (item.state === 'received' || item.state === 'paused' || item.state === 'blocked') return element('span', undefined, '');
                 const handoffBtn = element('button', 'link-button', '去交接 →');
                 handoffBtn.type = 'button';
                 handoffBtn.addEventListener('click', () => openMemberChecklist(rev.groupId, item, handoffBtn));

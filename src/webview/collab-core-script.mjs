@@ -213,6 +213,7 @@ export const COLLAB_CORE_SCRIPT = `
     function inboxStateLabel(item, agent = item.agent) {
       if (item.state === 'received') return '已接收 · ' + receiptSourceLabel(item.evidence);
       if (item.state === 'paused') return '暂停接收';
+      if (item.state === 'blocked') return item.evidence ? '前置失效 · 待核实' : '前置失效';
       if (item.evidence === 'failed') return '发送失败';
       if (item.evidence === 'handedOff') return '已交给通道 · 待核实';
       if (item.evidence === 'unknown') return '结果未知 · 待核实';
@@ -830,7 +831,8 @@ export const COLLAB_CORE_SCRIPT = `
         body.append(
           element('div', 'row-title', counts.received + ' / ' + counts.total + ' 已确认接收'),
           element('div', 'field-hint',
-            '待确认 ' + counts.approval + ' · 手工可领取 ' + counts.ready + ' · 暂停接收 ' + counts.paused + '（按手工交接资格分类，不随用量日期或范围变化）')
+            '待确认 ' + counts.approval + ' · 手工可领取 ' + counts.ready + ' · 暂停接收 ' + counts.paused +
+            (counts.blocked ? ' · 前置失效 ' + counts.blocked : '') + '（按手工交接资格分类，不随用量日期或范围变化）')
         );
       }
       sec.append(body);

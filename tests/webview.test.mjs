@@ -194,12 +194,15 @@ test('M06-06 sidebar distinguishes evidence and leaves uncertain deliveries out 
   assert.match(label({ state: 'ready', evidence: 'unknown' }), /待核实/);
   assert.match(label({ state: 'approval', evidence: 'handedOff' }), /通道/);
   assert.match(label({ state: 'ready', evidence: 'failed' }), /失败/);
+  assert.equal(label({ state: 'blocked' }), '前置失效');
+  assert.match(label({ state: 'blocked', evidence: 'unknown' }), /前置失效.*待核实/);
   const { state, nodes, requests, renderWorkspace } = sessionUi();
   state.stack.push({ page: { groupId: 'G' } });
   renderWorkspace();
   const res = inboxResponse('A');
   res.data.inbox.items.push({ ...res.data.inbox.items[0], seq: 2, ...{ evidence: 'unknown' } });
-  res.data.inbox.counts.total++;
+  res.data.inbox.items.push({ ...res.data.inbox.items[0], seq: 3, ...{ state: 'blocked' } });
+  res.data.inbox.counts.total += 2;
   requests[0].resolve(res);
   await setImmediate();
   nodes.get('btn-select-normal')();
