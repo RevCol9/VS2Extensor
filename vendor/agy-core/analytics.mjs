@@ -906,10 +906,12 @@ export function usageDashboard(appDataDir, options = {}) {
       let events = cached?.events;
       let effectiveStamp = stamp;
       if (force || cacheMiss || refreshDb) {
+        const stage = options?.sqliteStages?.get(dataDir);
         const db = readDatabase(dataDir, id, {
           force: force || refreshDb || stamp === null,
           walStamp,
-          stageRoot: allowWrite ? cacheDir : undefined,
+          stageRoot: allowWrite && (!options?.sqliteStages || stage) ? cacheDir : undefined,
+          stage,
           maxStageBytes, stageBudget
         });
         if (db) {

@@ -356,8 +356,30 @@ function copyFileBounded(src, dest, maxBytes) {
   }
 }
 
+function scanStageRoot(root, stage) {
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  if (!stage) return root;
+  const { name, identity } = stage;
+  if (!/^sqlite-[a-f0-9-]{36}$/.test(name)) throw new Error('Invalid SQLite stage name');
+  const dir = join(root, name);
+  const created = Atomics.load(identity, 2);
+  if (!created) mkdirSync(dir, { mode: 0o700 });
+  const stat = lstatSync(dir, { bigint: true });
+  if (!stat.isDirectory() || (created && (stat.dev !== identity[0] || stat.ino !== identity[1]))) {
+    throw new Error('SQLite staging directory changed');
+  }
+  if (!created) {
+    // Publish ownership before any sensitive copy, even if termination skips finally.
+    identity[0] = stat.dev;
+    identity[1] = stat.ino;
+    Atomics.store(identity, 2, 1n);
+  }
+  return dir;
+}
+
 function openReadOnlyDatabase(path, {
   stageRoot,
+  stage,
   walStamp = '',
   maxStageBytes = DEFAULT_MAX_STAGE_SNAPSHOT_BYTES,
   stageBudget = null
@@ -398,8 +420,7 @@ function openReadOnlyDatabase(path, {
   }
   const perDbCap = Number.isFinite(maxStageBytes) && maxStageBytes >= 0 ? maxStageBytes : DEFAULT_MAX_STAGE_SNAPSHOT_BYTES;
   if (!stageRoot) throw new Error('SQLite staging directory unavailable');
-  mkdirSync(stageRoot, { recursive: true, mode: 0o700 });
-  const stageDir = mkdtempSync(join(stageRoot, 'sqlite-'));
+  const stageDir = mkdtempSync(join(scanStageRoot(stageRoot, stage), 'sqlite-'));
   const stagedPath = join(stageDir, 'db.sqlite');
   const stagedWalPath = `${stagedPath}-wal`;
   try {
@@ -646,6 +667,7 @@ export function readDatabase(appDataDir, conversationId, {
   force = false,
   walStamp: observedWalStamp,
   stageRoot,
+  stage,
   maxStageBytes = DEFAULT_MAX_STAGE_SNAPSHOT_BYTES,
   stageBudget = null,
   toolCallOwnerStepIndices = []
@@ -671,6 +693,7 @@ export function readDatabase(appDataDir, conversationId, {
       const attemptWalStamp = readAttempt === 0 ? walStamp : walFileStamp(`${path}-wal`);
       ({ db, cleanup, verifyConsistent, snapshotStamp } = openReadOnlyDatabase(path, {
         stageRoot,
+        stage,
         walStamp: attemptWalStamp,
         maxStageBytes,
         stageBudget

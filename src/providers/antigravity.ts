@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync } from 'node:fs';
 import { flushPendingAnalyticsWrites, resolveCliDataDirectory, usageDashboard } from '../../vendor/agy-core/analytics.mjs';
 import type {
@@ -12,6 +13,8 @@ import type {
   ProviderSource,
   UsageProvider
 } from './types';
+
+export const scanStages = new AsyncLocalStorage<NonNullable<UsageDashboardOptions['sqliteStages']>>();
 
 export type AntigravityDashboardReader = (
   appDataDir: string,
@@ -67,6 +70,7 @@ export class AntigravityProvider implements UsageProvider {
 
     try {
       const dashboard = this.dashboardReader(this.dataDirectory, {
+        sqliteStages: scanStages.getStore(),
         force: context.force,
         maxAgeMs: 0,
         includeCli: this.includeCli,

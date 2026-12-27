@@ -1,4 +1,11 @@
+export interface SqliteStage {
+  name: string;
+  /** Shared [device, inode, ready] for the host to verify after worker exit. */
+  identity: BigUint64Array;
+}
+
 export interface UsageDashboardOptions {
+  sqliteStages?: ReadonlyMap<string, SqliteStage>;
   force?: boolean;
   maxAgeMs?: number;
   includeCli?: boolean;
