@@ -115,8 +115,15 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     const deadline = Date.now() + 8000;
     if (!usable() || !await options.current() || !usable()) return reply(id, empty);
     const claim = await mutate({ action: 'claim', tokens, deadline });
-    if (!claim.ok || !record(claim.data) || !isOpaqueId(claim.data.planId)) return reply(id, empty);
-    if (!usable() || !await options.current() || !usable() || Date.now() >= deadline) return reply(id, empty);
+    if (!claim.ok || !claim.data || !usable() || !await options.current() || !usable() ||
+        Date.now() >= deadline) return reply(id, empty);
+    if (claim.data === 'overflow') {
+      const text = tokens < 4096
+        ? '完整的修订批次超出限制。可将 tokens 提高到 4096 后重试，或改用手工交接。'
+        : '完整的修订批次超出限制。请改用手工交接。';
+      return reply(id, { isError: true, content: [{ type: 'text', text }] });
+    }
+    if (!record(claim.data) || !isOpaqueId(claim.data.planId)) return reply(id, empty);
     const { planId } = claim.data;
     const sent = await mutate({ action: 'send', tokens, planId, deadline });
     if (!sent.ok || !record(sent.data) || !('seqs' in sent.data) || !('text' in sent.data) ||

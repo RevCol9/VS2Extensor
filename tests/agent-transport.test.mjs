@@ -49,6 +49,7 @@ test('M06-05 Windows relay checks launcher, thread, strict arguments, and discon
             if (action === 'claim' && phase === 'deny' || action === 'send' && phase === 'withhold') valid = false;
             if (action === 'settle' || action === 'ack') reports.push(input);
             const data = action === 'send' ? { planId: 'plan', seqs: [1, 2], text: 'shared' }
+              : action === 'claim' && phase === 'overflow' ? 'overflow'
               : action === 'claim' ? { planId: 'plan' } : true;
             return { ok: true, stateRevision: 1, replayed: false, data };
           }
@@ -93,6 +94,15 @@ test('M06-05 Windows relay checks launcher, thread, strict arguments, and discon
       assert.deepEqual((await request('tools/call', target)).result.content, []);
       assert.deepEqual(actions, ['connect', 'claim']);
       valid = true;
+      phase = 'overflow';
+      for (const tokens of [1536, 4096]) {
+        const { result } = await request('tools/call', { ...target, arguments: { tokens } });
+        assert.equal(result.isError, true);
+        assert.equal(result._meta, undefined);
+        assert.match(result.content[0].text, /手工交接/);
+        assert.equal(result.content[0].text.includes('4096'), tokens < 4096);
+      }
+      assert.deepEqual(actions, ['connect', 'claim', 'claim', 'claim']);
       phase = 'read';
       const response = await request('tools/call', target);
       assert.deepEqual(response.result._meta, { planId: 'plan', seqs: [1, 2] });
