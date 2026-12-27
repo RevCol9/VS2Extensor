@@ -7,6 +7,23 @@ import {
   normalizeUsageRecord,
   sumTokens
 } from '../src/model/usage';
+import { filterUsageRecordsByScope } from '../src/workspace/scope';
+
+test('Antigravity paths retain POSIX filename characters through workspace filtering', () => {
+  const path = '/tmp/repo\\name ';
+  for (const fields of [{ projectPath: path }, { project: { path } }, { workspace: { path } }]) {
+    const row = normalizeUsageRecord({ source: 'app', ...fields });
+    assert.ok(row);
+    assert.equal(row.projectPath, path);
+    const options = /** @type {const} */ ({ mode: 'current', platform: 'posix' });
+    assert.equal(filterUsageRecordsByScope([row], {
+      ...options, workspaceFolders: [{ path: path.trim() }]
+    }).matchedRecords, 0);
+    assert.equal(filterUsageRecordsByScope([row], {
+      ...options, workspaceFolders: [{ path }]
+    }).matchedRecords, 1);
+  }
+});
 
 test('normalizes an Antigravity request into a usage record', () => {
   const record = normalizeUsageRecord({

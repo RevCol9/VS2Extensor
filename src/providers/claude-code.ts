@@ -1,7 +1,6 @@
-import { createReadStream } from 'node:fs';
 import { basename } from 'node:path';
-import { createInterface } from 'node:readline';
 import {
+  asPath,
   asRecord,
   asText,
   nonNegativeNumber,
@@ -14,44 +13,25 @@ import type {
   ProviderPayload,
   UsageProvider
 } from './types';
-import { scanSessionFiles } from './file-cache';
+import { projectName, readSessionEvents, scanSessionFiles, type SessionProviderOptions } from './file-cache';
 
-export interface ClaudeCodeProviderOptions {
-  dataDirectory: string;
-}
+const CLAUDE_PARSER_VERSION = 1;
 
-function projectName(projectPath: string): string {
-  if (!projectPath) return 'Claude Code';
-  return basename(projectPath.replace(/\\/g, '/')) || 'Claude Code';
-}
+export type ClaudeCodeProviderOptions = SessionProviderOptions;
 
-async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
+async function parseSessionFile(filePath: string) {
   const candidates = new Map<string, UsageRecord>();
   let currentSessionId = basename(filePath, '.jsonl');
   let currentProjectPath = '';
   let currentGitBranch = '';
-  let lineNumber = 0;
-  const input = createReadStream(filePath, { encoding: 'utf8' });
-  const lines = createInterface({ input, crlfDelay: Infinity });
 
-  for await (const line of lines) {
-    lineNumber += 1;
-    if (!line.trim()) continue;
-
-    let event: Record<string, unknown> | undefined;
-    try {
-      event = asRecord(JSON.parse(line));
-    } catch {
-      continue;
-    }
-    if (!event) continue;
-
+  const integrity = await readSessionEvents(filePath, (event, lineNumber) => {
     const message = asRecord(event.message);
     const isSidechain = event.isSidechain === true;
     const sidechainAgentId = isSidechain ? asText(event.agentId) : '';
     const sessionId = sidechainAgentId ||
       (isSidechain ? currentSessionId : asText(event.sessionId) || currentSessionId);
-    const cwd = asText(event.cwd);
+    const cwd = asPath(event.cwd);
     if (sessionId !== currentSessionId || (cwd && cwd !== currentProjectPath)) {
       currentGitBranch = '';
       currentProjectPath = '';
@@ -64,7 +44,7 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
     const eventType = asText(event.type);
     const messageRole = asText(message?.role);
     if (!usage || (eventType !== 'assistant' && messageRole !== 'assistant')) {
-      continue;
+      return;
     }
 
     const requestId = asText(event.requestId) ||
@@ -79,7 +59,7 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
       timestampMs,
       sessionId: currentSessionId,
       model: asText(message?.model) || 'Claude',
-      projectName: projectName(currentProjectPath),
+      projectName: projectName(currentProjectPath, 'Claude Code'),
       ...(currentProjectPath ? { projectPath: currentProjectPath } : {}),
       ...(currentGitBranch ? { gitBranch: currentGitBranch } : {}),
       inputTokens:
@@ -90,9 +70,9 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
       status: event.error || event.isApiErrorMessage ? 'error' : 'ok'
     };
     candidates.set(candidate.id, candidate);
-  }
+  });
 
-  return [...candidates.values()];
+  return { records: [...candidates.values()], integrity };
 }
 
 export class ClaudeCodeProvider implements UsageProvider {
@@ -106,8 +86,8 @@ export class ClaudeCodeProvider implements UsageProvider {
 
   scan(context: ProviderContext): Promise<ProviderPayload> {
     return scanSessionFiles(
-      this.options.dataDirectory, 'projects', 'claude-code-usage-cache.json',
-      this.descriptor.label, context.force, parseSessionFile
+      this.options, 'projects', 'claude-code-usage-cache.json',
+      this.descriptor.label, context.force, parseSessionFile, CLAUDE_PARSER_VERSION
     );
   }
 }

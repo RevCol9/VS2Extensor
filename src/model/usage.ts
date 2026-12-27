@@ -128,6 +128,11 @@ export function asText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+// Leave platform-specific normalization to workspace matching.
+export function asPath(value: unknown): string {
+  return typeof value === 'string' && value.trim() ? value : '';
+}
+
 export function nonNegativeNumber(value: unknown): number {
   const number = Number(value);
   return Number.isFinite(number) && number > 0 ? number : 0;
@@ -203,6 +208,7 @@ export function normalizeUsageRecord(
     id;
   const project = asRecord(record.project);
   const workspace = asRecord(record.workspace);
+  const projectPath = asPath(record.projectPath) || asPath(project?.path) || asPath(workspace?.path);
   const error = asText(record.error);
   const status: RequestStatus = error ||
     record.status === 'error' ||
@@ -217,13 +223,7 @@ export function normalizeUsageRecord(
     timestampMs,
     model,
     ...(asText(record.projectName) ? { projectName: asText(record.projectName) } : {}),
-    ...(asText(record.projectPath) || asText(project?.path) || asText(workspace?.path)
-      ? {
-        projectPath: asText(record.projectPath) ||
-          asText(project?.path) ||
-          asText(workspace?.path)
-      }
-      : {}),
+    ...(projectPath ? { projectPath } : {}),
     ...(asText(record.gitBranch) || asText(record.branch)
       ? { gitBranch: asText(record.gitBranch) || asText(record.branch) }
       : {}),

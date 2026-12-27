@@ -1,7 +1,6 @@
-import { createReadStream } from 'node:fs';
 import { basename } from 'node:path';
-import { createInterface } from 'node:readline';
 import {
+  asPath,
   asRecord,
   asText,
   nonNegativeNumber,
@@ -14,14 +13,11 @@ import type {
   ProviderPayload,
   UsageProvider
 } from './types';
-import { scanSessionFiles } from './file-cache';
+import { projectName, readSessionEvents, scanSessionFiles, type SessionProviderOptions } from './file-cache';
 
-// Older caches dated repeated counters at the last notification.
-const CODEX_PARSER_VERSION = 1;
+const CODEX_PARSER_VERSION = 2;
 
-export interface CodexProviderOptions {
-  dataDirectory: string;
-}
+export type CodexProviderOptions = SessionProviderOptions;
 
 function tokenCounts(usage: ReturnType<typeof asRecord>): {
   inputTokens: number;
@@ -44,20 +40,13 @@ function hasTokens(counts: ReturnType<typeof tokenCounts>): boolean {
   return counts.inputTokens + counts.cacheReadTokens + counts.outputTokens > 0;
 }
 
-function projectName(projectPath: string): string {
-  if (!projectPath) return 'Codex';
-  const normalized = projectPath.replace(/\\/g, '/');
-  const name = basename(normalized);
-  return name || 'Codex';
-}
-
 interface TurnContext {
   projectPath: string;
   gitBranch: string;
   model: string;
 }
 
-async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
+async function parseSessionFile(filePath: string) {
   let sessionId = basename(filePath, '.jsonl');
   let currentTurn = '';
   let current: TurnContext = { projectPath: '', gitBranch: '', model: '' };
@@ -65,36 +54,25 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
   const aborted = new Set<string>();
   const explicitTurns = new Set<string>();
   const candidates = new Map<string, { turn: string; explicit: boolean; record: UsageRecord }>();
-  let lineNumber = 0;
-  const input = createReadStream(filePath, { encoding: 'utf8' });
-  const lines = createInterface({ input, crlfDelay: Infinity });
 
-  for await (const line of lines) {
-    lineNumber++;
-    if (!line.trim()) continue;
-    let event;
-    try {
-      event = asRecord(JSON.parse(line));
-    } catch {
-      continue;
-    }
-    const payload = asRecord(event?.payload);
-    if (!event || !payload) continue;
+  const integrity = await readSessionEvents(filePath, (event, lineNumber) => {
+    const payload = asRecord(event.payload);
+    if (!payload) return;
 
     if (event.type === 'session_meta') {
       sessionId = asText(payload.id) || asText(payload.session_id) || sessionId;
       currentTurn = '';
       current = {
-        projectPath: asText(payload.cwd),
+        projectPath: asPath(payload.cwd),
         gitBranch: asText(asRecord(payload.git)?.branch),
         model: asText(payload.model)
       };
-      continue;
+      return;
     }
     const message = event.type === 'event_msg';
     if (event.type === 'turn_context' || (message && payload.type === 'task_started')) {
       currentTurn = asText(payload.turn_id) || currentTurn;
-      const projectPath = asText(payload.cwd) || current.projectPath;
+      const projectPath = asPath(payload.cwd) || current.projectPath;
       current = {
         projectPath,
         gitBranch: asText(asRecord(payload.git)?.branch) || asText(payload.git_branch) ||
@@ -102,25 +80,25 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
         model: asText(payload.model) || current.model
       };
       turns.set(`${sessionId}:${currentTurn}`, current);
-      continue;
+      return;
     }
 
     const explicit = event.type === 'token_usage_record';
-    if (!explicit && !(message && (payload.type === 'token_count' || payload.type === 'turn_aborted'))) continue;
+    if (!explicit && !(message && (payload.type === 'token_count' || payload.type === 'turn_aborted'))) return;
     const info = asRecord(payload.info);
     const session = asText(payload.session_id) || sessionId;
     const turnId = asText(payload.turn_id) || asText(info?.turn_id) || currentTurn;
     const turn = `${session}:${turnId}`;
     if (message && payload.type === 'turn_aborted') {
       if (turnId) aborted.add(turn);
-      continue;
+      return;
     }
     const usage = asRecord(explicit ? payload.usage : info?.last_token_usage);
-    if (!usage) continue;
+    if (!usage && !explicit) return;
     const counts = tokenCounts(usage);
     const failed = Boolean(payload.error || asText(payload.message) || asText(payload.reason));
     const billable = hasTokens(counts);
-    if (!failed && !billable) continue;
+    if (!failed && !billable) return;
 
     // A cumulative counter can repeat in rate-limit notifications. Equal deltas alone are valid.
     const total = nonNegativeNumber(asRecord(info?.total_token_usage)?.total_tokens);
@@ -133,26 +111,26 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
       // Repeated counters only fill a missing usage time or report a failure.
       if (billable && !previous.timestampMs) previous.timestampMs = parseTimestampMs(event.timestamp);
       if (failed) previous.status = 'error';
-      continue;
+      return;
     }
     // Explicit updates may refine counts. An error without usage cannot set the billing date.
     const timestampMs = previous && hasTokens(previous) && previous.timestampMs
       ? previous.timestampMs
       : parseTimestampMs(event.timestamp);
-    if (explicit) explicitTurns.add(turn);
+    if (explicit && billable) explicitTurns.add(turn);
     const { projectPath, gitBranch, model } = turns.get(turn) ?? current;
     const record: UsageRecord = {
       id, agent: 'codex', sessionId: session,
       timestampMs,
       model: asText(payload.model) || model || 'Unknown model',
-      projectName: projectName(projectPath),
+      projectName: projectName(projectPath, 'Codex'),
       ...(projectPath ? { projectPath } : {}),
       ...(gitBranch ? { gitBranch } : {}),
       ...counts,
       status: failed || previous?.status === 'error' ? 'error' : 'ok'
     };
     candidates.set(key, { turn, explicit, record });
-  }
+  });
 
   const records: UsageRecord[] = [];
   for (const { turn, explicit, record } of candidates.values()) {
@@ -160,7 +138,7 @@ async function parseSessionFile(filePath: string): Promise<UsageRecord[]> {
     if (aborted.has(turn)) record.status = 'error';
     records.push(record);
   }
-  return records;
+  return { records, integrity };
 }
 
 export class CodexProvider implements UsageProvider {
@@ -174,7 +152,7 @@ export class CodexProvider implements UsageProvider {
 
   scan(context: ProviderContext): Promise<ProviderPayload> {
     return scanSessionFiles(
-      this.options.dataDirectory, 'sessions', 'codex-usage-cache.json',
+      this.options, 'sessions', 'codex-usage-cache.json',
       this.descriptor.label, context.force, parseSessionFile, CODEX_PARSER_VERSION
     );
   }

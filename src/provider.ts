@@ -94,15 +94,20 @@ export async function readUsageSnapshot(
   const codexDataDir = resolveCodexDataDirectory(codexDataDirectory);
   const claudeDataDir = resolveClaudeDataDirectory(claudeDataDirectory);
   const registry = new ProviderRegistry();
+  const fileFallbacks = new Set<string>();
   registry.register(new AntigravityProvider({
     dataDirectory: dataDir,
     includeCli
   }));
   if (includeCodex) {
-    registry.register(new CodexProvider({ dataDirectory: codexDataDir }));
+    registry.register(new CodexProvider({
+      dataDirectory: codexDataDir, onFileFallback: () => fileFallbacks.add('codex')
+    }));
   }
   if (includeClaude) {
-    registry.register(new ClaudeCodeProvider({ dataDirectory: claudeDataDir }));
+    registry.register(new ClaudeCodeProvider({
+      dataDirectory: claudeDataDir, onFileFallback: () => fileFallbacks.add('claude-code')
+    }));
   }
   const scan = await registry.scan({
     workspaceFolders,
@@ -132,11 +137,12 @@ export async function readUsageSnapshot(
     ...(includeClaude ? [['claude-code', claudeDataDir] as [string, string]] : [])
   ]);
   const providers = scan.results.map(result => {
-    // A warning also means an incomplete read, including a missing sessions directory.
-    const providerScope = effectiveUsage(
-      history, keys?.get(result.providerId), result.ok && !result.warning, now,
-      () => filterUsageRecordsByScope(result.ok ? result.records : [], scopeOptions)
-    );
+    const key = keys?.get(result.providerId);
+    const readScope = () => filterUsageRecordsByScope(result.ok ? result.records : [], scopeOptions);
+    // A per-file fallback keeps healthy sessions live without replacing complete history.
+    const providerScope = fileFallbacks.has(result.providerId)
+      ? { ...readScope(), stale: true, lastSuccessAtMs: key ? history?.get(key)?.lastSuccessAtMs : undefined }
+      : effectiveUsage(history, key, result.ok && !result.warning, now, readScope);
     totalRecords += providerScope.totalRecords;
     unattributedRecords += providerScope.unattributedRecords;
     for (const record of providerScope.records) records.push(record);

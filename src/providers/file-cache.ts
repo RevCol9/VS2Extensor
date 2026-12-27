@@ -1,10 +1,49 @@
+import { createReadStream } from 'node:fs';
 import { lstat, readFile, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
+import { createInterface } from 'node:readline';
+import { isDeepStrictEqual } from 'node:util';
 import { atomicWriteFile, safeCacheDirectory } from '../../vendor/agy-core/atomic-fs.mjs';
 import type { ProviderPayload } from './types';
-import type { UsageRecord } from '../model/usage';
+import { asRecord, type UsageRecord } from '../model/usage';
 
 const CACHE_VERSION = 3;
+
+export interface SessionProviderOptions {
+  dataDirectory: string;
+  // The scan can show live siblings alongside records from the last complete file cache.
+  onFileFallback?: () => void;
+}
+
+export function projectName(path: string, fallback: string): string {
+  return (path.startsWith('/') ? posix : win32).basename(path) || fallback;
+}
+
+type Integrity = 'complete' | 'damaged' | 'unfinished';
+
+export async function readSessionEvents(
+  path: string, visit: (event: Record<string, unknown>, lineNumber: number) => void
+): Promise<Integrity> {
+  const input = createReadStream(path, { encoding: 'utf8' });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  let integrity: Integrity = 'complete';
+  let lineNumber = 0;
+  for await (const line of lines) {
+    lineNumber++;
+    if (!line.trim()) continue;
+    let event;
+    try {
+      event = asRecord(JSON.parse(line));
+    } catch {
+      // A malformed final line may still be in flight. Never retain the raw text.
+      integrity = 'unfinished';
+      continue;
+    }
+    if (integrity === 'unfinished') integrity = 'damaged';
+    if (event) visit(event, lineNumber);
+  }
+  return integrity;
+}
 
 export interface CachedFileRecords {
   mtimeMs: number;
@@ -87,24 +126,57 @@ function saveFileCache(
 }
 
 export async function scanSessionFiles(
-  dataDirectory: string,
+  { dataDirectory, onFileFallback }: SessionProviderOptions,
   subdirectory: string,
   cacheName: string,
   label: string,
   force: boolean,
-  parse: (file: string) => Promise<UsageRecord[]>,
-  parserVersion?: number
+  parse: (file: string) => Promise<{ records: UsageRecord[]; integrity: Integrity }>,
+  parserVersion: number
 ): Promise<ProviderPayload> {
   const root = join(dataDirectory, subdirectory);
   const cachePath = join(dataDirectory, 'plugin_data', 'extensor', cacheName);
   const cacheSafe = safeCacheDirectory(dataDirectory);
-  const cached = force || !cacheSafe
-    ? { found: false, entries: new Map<string, CachedFileRecords>() }
-    : await loadFileCache(cachePath, parserVersion);
+  // A forced scan only needs the old cache if a file turns out to be incomplete.
+  let cached = cacheSafe && !force ? await loadFileCache(cachePath, parserVersion) : undefined;
   const next = new Map<string, CachedFileRecords>();
   const records: UsageRecord[] = [];
-  let dirty = !cached.found;
+  let dirty = !cached?.found;
   let failed = 0;
+  let incomplete = 0;
+
+  async function readSession(path: string): Promise<UsageRecord[]> {
+    const before = await lstat(path);
+    if (!before.isFile()) return [];
+    const { mtimeMs, size } = before;
+    const file = cached?.entries.get(path);
+    if (!force && file && file.mtimeMs === mtimeMs && file.size === size) {
+      next.set(path, file);
+      return file.records;
+    }
+
+    const parsed = await parse(path);
+    const after = await lstat(path);
+    const changed = after.size !== size || after.mtimeMs !== mtimeMs ||
+      after.ctimeMs !== before.ctimeMs || after.ino !== before.ino;
+    if (!changed && parsed.integrity === 'complete') {
+      dirty = true;
+      next.set(path, { mtimeMs, size, records: parsed.records });
+      return parsed.records;
+    }
+
+    incomplete++;
+    if (cacheSafe && !cached && safeCacheDirectory(dataDirectory)) {
+      cached = await loadFileCache(cachePath, parserVersion);
+    }
+    const previous = cached?.entries.get(path)?.records;
+    if (changed) return previous ?? [];
+    if (!previous) return parsed.records;
+    // Show appends past a bad line only if every previously billed record survived intact.
+    const continued = parsed.integrity === 'damaged' && parsed.records.length > previous.length &&
+      previous.every((row, i) => isDeepStrictEqual(row, parsed.records[i]));
+    return continued ? parsed.records : previous;
+  }
 
   async function visit(directory: string): Promise<void> {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -113,16 +185,7 @@ export async function scanSessionFiles(
         if (entry.isDirectory()) {
           await visit(path);
         } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-          const info = await lstat(path);
-          if (!info.isFile()) continue;
-          const { mtimeMs, size } = info;
-          let file = cached.entries.get(path);
-          if (!file || file.mtimeMs !== mtimeMs || file.size !== size) {
-            file = { mtimeMs, size, records: await parse(path) };
-            dirty = true;
-          }
-          next.set(path, file);
-          for (const record of file.records) records.push(record);
+          for (const record of await readSession(path)) records.push(record);
         }
       } catch {
         failed++;
@@ -138,14 +201,16 @@ export async function scanSessionFiles(
     }
     return { ok: false, code: 'SCAN_FAILED', error: `${label} directory could not be read.` };
   }
-  if (failed && !next.size) {
-    return { ok: false, code: 'SCAN_FAILED', error: `${label} session data could not be read.` };
+  if (failed || incomplete) {
+    if (!next.size && !records.length) {
+      return { ok: false, code: 'SCAN_FAILED', error: `${label} session data could not be read.` };
+    }
+    if (!failed && cached?.found) onFileFallback?.();
+    const warning = `${failed + incomplete} ${label} session file(s) or directories could not be fully read.`;
+    return { ok: true, records, warning };
   }
-  if (cacheSafe && (dirty || next.size !== cached.entries.size) && safeCacheDirectory(dataDirectory)) {
+  if (cacheSafe && (dirty || next.size !== cached?.entries.size) && safeCacheDirectory(dataDirectory)) {
     saveFileCache(cachePath, next, parserVersion);
   }
-  return {
-    ok: true, records,
-    ...(failed ? { warning: `${failed} ${label} session file(s) or directories could not be read.` } : {})
-  };
+  return { ok: true, records };
 }

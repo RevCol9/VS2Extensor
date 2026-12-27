@@ -142,6 +142,38 @@ test('F12 a failure without tokens cannot mask the first billable event', async 
     [[afterMidnight, 'error', 30]]);
 });
 
+test('zero-token explicit failures preserve fallback billing in either order until a response is billed', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-zero-error-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const provider = new CodexProvider({ dataDirectory: root });
+  const fallback = tokenCount(beforeMidnight, 45);
+  fallback.payload.info.last_token_usage.output_tokens = 5;
+  const response = { type: 'token_usage_record', timestamp: afterMidnight };
+  const ids = { turn_id: 'turn', response_id: 'r' };
+  for (const usage of [{}, { input_tokens: 0 }, undefined]) {
+    const failure = { ...response, payload: { ...ids, usage, error: 'private failure' } };
+    for (const events of [[failure, fallback], [fallback, failure]]) {
+      await writeSession(root, 's.jsonl', [...events, failure]);
+      const result = await provider.scan(context);
+      if (!result.ok) assert.fail(result.error);
+      const summary = summarizeRecords(result.records, { now: afterMidnight });
+      assert.equal(summary.totalTokens, 45);
+      assert.equal(summary.totalErrors, 1);
+      assert.equal(summary.ranges?.today.totalTokens, 0);
+      assert.equal(summary.ranges?.today.totalErrors, 1);
+      assert.doesNotMatch(JSON.stringify(result), /private failure/);
+
+      const billed = { ...response, timestamp: afterMidnight + 1,
+        payload: { ...ids, usage: { input_tokens: 40, output_tokens: 5 } } };
+      await writeSession(root, 's.jsonl', [...events, billed, failure, billed]);
+      const updated = await provider.scan(context);
+      if (!updated.ok) assert.fail(updated.error);
+      assert.deepEqual(updated.records.map(r => [r.id, r.timestampMs, r.status, r.inputTokens, r.outputTokens]),
+        [['s:r', afterMidnight + 1, 'error', 40, 5]]);
+    }
+  }
+});
+
 test('F12 rebuilds old Codex cache entries even when session files are unchanged', async t => {
   const root = await mkdtemp(join(tmpdir(), 'extensor-date-cache-'));
   t.after(() => rm(root, { recursive: true, force: true }));
