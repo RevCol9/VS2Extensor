@@ -28,7 +28,7 @@ function stats(values: number[]) {
 
 // Use only the isolated test home and project. Leave an owner in SQLite for one
 // profile without opening a channel in the UI's Extension Host.
-async function seedPullStates(worker: string, root: string, source: NativeSource) {
+async function seedSidebarProject(worker: string, root: string, source: NativeSource) {
   const project = resolveProjectIdentity({
     rootPath: realpathSync(root), environmentId: source.environmentId,
     platform: process.platform === 'win32' ? 'win32' : 'posix'
@@ -50,6 +50,20 @@ async function seedPullStates(worker: string, root: string, source: NativeSource
         source: id === 'model' ? source : { ...source, nativeSessionId: 'synthetic-foreign-thread' }
       }));
     }
+    const revision = {
+      groupId, sourceMemberId: 'model', subject: 'model.output', topic: 'api',
+      risk: 'normal', status: 'active'
+    } as const;
+    success(await db.mutate('publishRevision', {
+      ...revision, title: '检测框格式', body: '使用左上角坐标和宽高', publishedAtMs: 10
+    }));
+    success(await db.mutate('confirmReceipts', {
+      groupId, membershipId: 'backend', seqs: [1], receivedAtMs: 20
+    }));
+    success(await db.mutate('publishRevision', {
+      ...revision, baseSeq: 1, title: '检测框新格式', body: '使用左上角和右下角坐标', publishedAtMs: 30
+    }));
+    success(await db.mutate('withdrawRevision', { groupId, seq: 2 }));
     const binding = success(await db.query('getBinding', { sessionId: 'backend' })).data;
     assert.ok(binding);
     const connected = success(await db.mutate('pull', {
@@ -170,7 +184,7 @@ export async function run() {
     assert.equal(source?.nativeSessionId, id);
     const pairingMs = +(performance.now() - startPair).toFixed(2);
     assert.ok(source);
-    await seedPullStates(join(extension.extensionPath, 'dist', 'collaboration-worker.cjs'), root, source);
+    await seedSidebarProject(join(extension.extensionPath, 'dist', 'collaboration-worker.cjs'), root, source);
     const info = { vscode: vscode.version, node: process.version, sqlite: process.versions.sqlite, activateApiMs, discoveryMs, pairingMs };
     writeFileSync(report, JSON.stringify(info));
     const results = await collaboration(join(extension.extensionPath, 'dist', 'collaboration-worker.cjs'));

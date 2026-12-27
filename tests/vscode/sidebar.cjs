@@ -113,6 +113,32 @@ exports.exercise = async (puppeteer, root, child) => {
       assert.doesNotMatch(text, /已连接|synthetic-previous-window|synthetic-foreign-thread|019bf87c-c342/);
       await frame.click('[aria-label="返回上一页"]');
     }
+    await frame.click('#tab-memory');
+    const filter = 'select[aria-label="按状态筛选"]';
+    await frame.waitForSelector(filter, { visible: true });
+    await frame.select(filter, 'all');
+    await frame.waitForSelector('#mem-rev-2', { visible: true });
+    await frame.click('#mem-rev-2');
+    await frame.waitForSelector('#btn-revision-timeline', { visible: true });
+    await frame.click('#btn-revision-timeline');
+    await frame.waitForSelector('#timeline-receipts-1', { visible: true });
+    const history = await frame.$eval('#collab-main', el => el.innerText);
+    assert.match(history, /已撤回/);
+    assert.match(history, /替代.*v1/);
+    assert.match(history, /模型优化/);
+    assert.equal(await frame.$eval('#timeline-receipts-2', el => el.disabled), true);
+    assert.equal(await frame.$eval('#timeline-receipts-1', el => el.disabled), false);
+    assert.doesNotMatch(history, /左上角|后处理|synthetic-foreign-thread/);
+    await frame.click('#timeline-receipts-1');
+    await wait('receipt on the superseded revision', () => frame.evaluate(() =>
+      document.getElementById('collab-main')?.innerText.includes('后处理')));
+    assert.match(await frame.$eval('#collab-main', el => el.innerText), /手工核实|人工核实/);
+    assert.ok(await frame.$eval('#collab-main', el => el.scrollWidth <= el.clientWidth + 1));
+    await frame.click('#timeline-revision-1');
+    await wait('original revision body', () => frame.evaluate(() =>
+      document.querySelector('#collab-main .pre-box')?.innerText.includes('使用左上角坐标和宽高')));
+    await frame.click('#btn-page-back');
+    await frame.waitForSelector('#timeline-receipts-1', { visible: true });
     await openStats();
     await frame.click('[data-scope="all"]');
     await totals('all', 4, 52);
@@ -247,7 +273,8 @@ exports.exercise = async (puppeteer, root, child) => {
     await delay(300);
     assert.equal(scans(), idle + 1);
     assert.deepEqual(errors, []);
-    return { pullStates: ['bound', 'unknown'], checkedViews, coldMs, firstMs, feedbackMs, warmP50P95Max, firstScans, reopenScans, burstMs, burstScans, errors };
+    return { pullStates: ['bound', 'unknown'], timeline: ['replaced', 'withdrawn', 'manual'], checkedViews,
+      coldMs, firstMs, feedbackMs, warmP50P95Max, firstScans, reopenScans, burstMs, burstScans, errors };
   } catch (error) {
     console.error('Page errors', errors, 'scans', scans());
     if (page) console.error('Status', await status().catch(() => 'unavailable'));
