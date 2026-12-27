@@ -22,7 +22,7 @@ import type {
 } from './shared/types';
 import { ScanWorkerClient } from './worker/client';
 import { createLineDiagnosticsSink, safeRecord, type DiagnosticsSink } from './shared/diagnostics';
-import { RefreshQueue } from './worker/refresh-queue';
+import { FileRefreshScheduler, RefreshQueue } from './worker/refresh-queue';
 import { getWebviewHtml } from './webview.mjs';
 import {
   isUsageScopeMode,
@@ -46,7 +46,7 @@ class UsageViewProvider implements vscode.Disposable {
   private lastUsage?: UsageSnapshotSuccess;
   private scanningRevision: number | undefined;
   private scopeOverride: UsageScopeMode | undefined;
-  private fileTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly fileRefresh = new FileRefreshScheduler(() => this.refreshIfReady());
   private disposed = false;
   private timer: ReturnType<typeof setInterval> | undefined;
   private watchers: vscode.FileSystemWatcher[] = [];
@@ -228,7 +228,7 @@ class UsageViewProvider implements vscode.Disposable {
   private invalidate(): void {
     this.revision++;
     this.scanWorker.cancel();
-    clearTimeout(this.fileTimer);
+    this.fileRefresh.cancel();
   }
 
   private resetUsage(): void {
@@ -278,7 +278,6 @@ class UsageViewProvider implements vscode.Disposable {
   }
 
   private async refresh(force = false): Promise<void> {
-    clearTimeout(this.fileTimer);
     await this.refreshQueue.request({ revision: this.revision, force }, async request => {
       if (request.revision === this.revision) await this.performRefresh(request.force);
     });
@@ -291,9 +290,7 @@ class UsageViewProvider implements vscode.Disposable {
   }
 
   private readonly scheduleFileRefresh = (): void => {
-    if (!this.webviewReady || !this.view?.visible) return;
-    clearTimeout(this.fileTimer);
-    this.fileTimer = setTimeout(() => void this.refresh(), 250);
+    if (this.webviewReady && this.view?.visible) this.fileRefresh.changed();
   };
 
   private scanOptions(force: boolean) {
@@ -316,7 +313,7 @@ class UsageViewProvider implements vscode.Disposable {
   private async performRefresh(force: boolean): Promise<void> {
     const view = this.view;
     if (this.disposed || (!force && (!view?.visible || !this.webviewReady))) return;
-    clearTimeout(this.fileTimer);
+    this.fileRefresh.scanStarted();
     const revision = this.revision;
     this.scanningRevision = revision;
     if (view?.visible && this.webviewReady) {
@@ -328,6 +325,7 @@ class UsageViewProvider implements vscode.Disposable {
 
     this.scanningRevision = undefined;
     if (revision !== this.revision) return;
+    this.fileRefresh.scanFinished();
     if (!snapshot.ok || snapshot.providerFailures?.length) safeRecord(this.diagnostics, {
       stage: 'usage.refresh', operation: 'refresh', durationMs: snapshot.durationMs,
       code: snapshot.ok ? 'PROVIDER_FAILED' : snapshot.code,

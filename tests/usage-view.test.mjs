@@ -257,6 +257,7 @@ test('R1 coalesces reveal, file bursts and forced refresh while discarding old s
   callbacks.finish();
   await setImmediate();
   assert.deepEqual(scans, ['all']);
+  t.mock.timers.tick(2_000);
   for (let i = 0; i < 100; i++) {
     callbacks.change();
     t.mock.timers.tick(2);
@@ -329,6 +330,9 @@ test('R1 workspace and configuration changes invalidate in-flight scans', async 
   t.mock.timers.tick(300);
   callbacks.finish();
   await setImmediate();
+  t.mock.timers.tick(1_999);
+  assert.equal(scans.length, 2);
+  t.mock.timers.tick(1);
   assert.equal(scans.length, 3);
   view.visible = false;
   callbacks.visible();
@@ -338,4 +342,77 @@ test('R1 workspace and configuration changes invalidate in-flight scans', async 
   await setImmediate();
   assert.deepEqual(snapshots, ['all']);
   assert.equal(scans.length, 3);
+});
+
+test('R07 continuous writes leave idle time between scans and the last write is eventually visible', async t => {
+  const { callbacks, scans, messages, status } = host(t);
+  const starts = [0];
+  let writes = 0;
+  let sampledWrites = 0;
+  let loadingSamples = 0;
+  for (let ms = 50; ms <= 15_000; ms += 50) {
+    t.mock.timers.tick(50);
+    if (ms <= 10_000 && ms % 500 === 0) {
+      writes++;
+      callbacks.change();
+    }
+    if (scans.length > starts.length) {
+      starts.push(ms);
+      sampledWrites = writes;
+    }
+    if (ms === starts[starts.length - 1] + 1_000) {
+      callbacks.finish({ ok: true, scope: 'all', providers: [],
+        data: { totalRequests: sampledWrites, totalTokens: 1 } });
+      await setImmediate();
+    }
+    if (ms <= 10_000 && messages.at(-1).type === 'loading') loadingSamples++;
+  }
+  assert.deepEqual(starts, [0, 3_000, 6_000, 9_000, 12_000]);
+  assert.equal(loadingSamples, 79);
+  assert.equal(messages.at(-1).type, 'snapshot');
+  assert.equal(messages.at(-1).data.totalRequests, 20);
+  assert.match(status.text, /20 req/);
+  assert.equal(messages.some(m => m.type === 'collab.refresh'), false);
+});
+
+test('R07 forced scans bypass cooldown and supersede dirty events even when queued', async t => {
+  const { callbacks, scans } = host(t);
+  callbacks.change();
+  callbacks.finish();
+  await setImmediate();
+  t.mock.timers.tick(500);
+  callbacks.change();
+  void callbacks['extensor.refresh']();
+  assert.deepEqual(scans, ['all', 'all!']);
+  callbacks.change();
+  t.mock.timers.tick(300);
+  callbacks.message({ type: 'refresh' });
+  callbacks.change();
+  callbacks.finish();
+  await setImmediate();
+  assert.deepEqual(scans, ['all', 'all!', 'all!']);
+  callbacks.finish();
+  await setImmediate();
+  t.mock.timers.tick(10_000);
+  assert.equal(scans.length, 3);
+});
+
+test('R07 hiding cancels a dirty cooldown, and revealing performs only one fresh scan', async t => {
+  const { callbacks, view, scans } = host(t);
+  callbacks.change();
+  callbacks.finish();
+  await setImmediate();
+  t.mock.timers.tick(1_999);
+  view.visible = false;
+  callbacks.visible();
+  callbacks.change();
+  t.mock.timers.tick(310_000);
+  assert.deepEqual(scans, ['all']);
+  view.visible = true;
+  callbacks.visible();
+  callbacks.message({ type: 'ready' });
+  callbacks.finish();
+  await setImmediate();
+  t.mock.timers.tick(3_000);
+  assert.deepEqual(scans, ['all', 'all']);
 });

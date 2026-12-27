@@ -1,6 +1,48 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RefreshQueue } from '../src/worker/refresh-queue';
+import { FileRefreshScheduler, RefreshQueue } from '../src/worker/refresh-queue';
+
+test('file refresh debounces idle bursts and bounds the wait for an unbroken stream', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let runs = 0;
+  const files = new FileRefreshScheduler(() => { runs++; });
+  files.changed();
+  t.mock.timers.tick(200);
+  files.changed();
+  t.mock.timers.tick(249);
+  assert.equal(runs, 0);
+  t.mock.timers.tick(1);
+  assert.equal(runs, 1);
+  for (let i = 0; i < 20; i++) {
+    files.changed();
+    t.mock.timers.tick(100);
+  }
+  assert.equal(runs, 2);
+  t.mock.timers.tick(2_000);
+  assert.equal(runs, 2);
+});
+
+test('a scan consumes prior file changes, retains later writes and starts cooldown at completion', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let runs = 0;
+  const files = new FileRefreshScheduler(() => { runs++; });
+  files.changed();
+  files.scanStarted();
+  files.changed();
+  t.mock.timers.tick(10_000);
+  assert.equal(runs, 0);
+  files.scanFinished();
+  t.mock.timers.tick(1_999);
+  files.changed();
+  assert.equal(runs, 0);
+  t.mock.timers.tick(1);
+  assert.equal(runs, 1);
+  files.changed();
+  files.scanStarted();
+  files.scanFinished();
+  t.mock.timers.tick(3_000);
+  assert.equal(runs, 1);
+});
 
 test('coalesces refresh requests and runs only the latest pending payload', async () => {
   const queue = new RefreshQueue();
