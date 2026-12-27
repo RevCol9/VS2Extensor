@@ -68,7 +68,7 @@ code --install-extension extensor-0.1.0.vsix
 
 | 类别 | 该做什么 |
 | --- | --- |
-| 前置失效 | 检查依赖的版本、主题订阅和交接上限。即使旧内容已接收，前置变化后仍要复核。确认兼容后发布替代版本。 |
+| 前置失效 | 检查依赖的版本、主题订阅和交接上限。这类修订不计入可领取数量，批量勾选也会跳过。已接收的旧版本仍保留回执。确认兼容后发布替代版本。 |
 | 待核实 | 区分已授权未发送、已交给通道、结果未知和发送失败。先核对目标会话，只有实际收到才确认。 |
 | 待批准 | 检查需要逐次确认的更新和关键变更。可手工交接，已绑定的 Codex 或 Claude Code 根会话也可在预览后批准读取。 |
 
@@ -89,7 +89,7 @@ code --install-extension extensor-0.1.0.vsix
 
 **谁确认了哪一版？** 在「共享记忆」打开一条约定，点「协作时间线」。若约定已撤回，可先把「现行修订」切到「全部历史」。点开某一版的回执，就能区分手工核实和 Agent 回执。测试会话确认过 v2，不能据此认定它也收到 v4。
 
-时间线列出当前组中业务键相同的版本。撤回后用原业务键重新发布，会另列一次发布，不会标为替代。已清除正文的版本不出现在时间线里。来源和回执只显示当前仍在组内并订阅该版主题的会话，名称取自当前档案。旧数据没有撤回时间时会明确标注。
+时间线列出当前组中业务键相同的版本。撤回后用原业务键重新发布，会另列一次发布，不会标为替代。已清除正文的版本不出现在时间线里。来源和回执只显示当前仍在组内并订阅该版主题的会话，名称取自当前档案。更换组再回来也不会重新显示原身份。交接与恢复沿用相同的署名规则。旧数据没有撤回时间时会明确标注。
 
 <details>
 <summary>如何填写前置修订，如何处理已有约定？</summary>
@@ -126,7 +126,7 @@ code --install-extension extensor-0.1.0.vsix
 
 在会话详情中选择「跨工具接续」，再选择新建独立目标或交给已有会话。
 
-- 新建独立目标、跨组目标和暂停接收的目标都不会附带源组约定。目标保留自己的职责，不继承源会话的私有规则、许可或回执。私有工作笔记默认不带出。
+- 新建独立目标时请填写目标职责。独立、跨组或暂停接收的目标都不会附带源组约定。目标保留自己的职责，不继承源会话的私有规则、许可或回执。私有工作笔记默认不带出。
 - 交给同组已有会话时，只考虑双方仍订阅、源会话已收到或发布的有效约定。目标尚未收到或发布的部分，需要逐项核对，再点「确认所选并更新预览」。这次确认只对当前预览有效。
 - 若项目在预览后发生变化，请重新生成。复制前会复核项目版本，但数据库检查与系统剪贴板写入之间仍可能发生并发变更。
 
@@ -148,6 +148,8 @@ code --install-extension extensor-0.1.0.vsix
 **某个来源突然读不到了？** 桌面端与 agy CLI 分别保留上次完整结果。一个来源失效时，另一个继续更新。面板和状态栏计入可用的旧值，标明过期情况。多个来源共用一行时，显示过期来源中最早的成功读取时间。重启后若仅有文件缓存，会提示时间未知。成功读到的空目录按零条计算。
 
 完整统计快照仅在当前扩展进程内复用，按来源、目录和统计范围隔离。Codex 和 Claude Code 另有本机文件缓存。遇到损坏或尚未写完的 JSONL，扩展优先复用该文件的可信记录，并继续更新可读文件。没有可靠数据时，请查看「不可用」或「不完整」提示。修复来源后点「重试扫描」。
+
+同步或迁移日志后，Codex 和 Claude Code 会在各自来源内按可靠的会话和请求标识合并重复记录。缺少稳定标识的记录分别统计，即使时间和 Token 数相同。
 
 **只使用 agy CLI 也能统计。** 保持 `extensor.includeCli` 开启，无需创建 Antigravity 桌面端目录。默认查找 `~/.gemini/antigravity-cli`。如果日志放在别处，用 `ANTIGRAVITY_CLI_DATA_DIR` 指向包含 `conversations` 的 CLI 根目录。记录缺少工作区信息时，可切到「全局」查看。
 
@@ -181,7 +183,7 @@ code --install-extension extensor-0.1.0.vsix
 | 连接中断 | 本窗口曾经连通，随后终端或通道关闭。核对是否已有回执，再决定是否重连。 |
 | 状态未知 | 当前无法核实连接归属。可能是其他窗口已接管，或上一次运行留下了记录。先核对终端，再重新打开详情。 |
 
-隐藏侧栏后已建立的连接仍然有效。暂停接收时仍可点「停止拉取」或关闭终端来断开连接。Codex CLI 会使用自己的登录状态、网络和历史记录，拉取的内容可能发往模型。停止拉取或撤销许可都无法收回已经发出的内容。
+隐藏侧栏后已建立的连接仍然有效。再次启动时，取消确认或新连接认证失败会保留原连接。暂停接收时仍可点「停止拉取」或关闭终端来断开连接。Codex CLI 会使用自己的登录状态、网络和历史记录，拉取的内容可能发往模型。停止拉取或撤销许可都无法收回已经发出的内容。
 
 详见[本机档案配对](src/collaboration/adapters/README.md#本机档案配对)、[授权范围](src/collaboration/adapters/README.md#接收授权)和[中断处理](src/collaboration/adapters/README.md#codex-按需拉取)。
 
@@ -242,6 +244,8 @@ Codex 和 Claude Code 配置项填写根目录，扩展会继续查找 `sessions
 | `extensor.claudeExecutable` | 空 | 本机 Claude Code 拉取程序的绝对路径，仅接受用户设置 |
 | `extensor.refreshIntervalMinutes` | `5` | 面板可见时的刷新间隔，可设为 1–60 分钟 |
 
+侧栏的刷新按钮与刷新命令都会更新协作进度并强制重扫用量。连续写入日志时，文件监听会把更新合并到下一轮，两次文件触发的扫描之间至少间隔两秒。
+
 </details>
 
 <details>
@@ -253,7 +257,11 @@ Codex 和 Claude Code 配置项填写根目录，扩展会继续查找 `sessions
 | Extensor: 刷新协作与用量数据 | `extensor.refresh` |
 | Extensor: 配置 Antigravity 数据目录 | `extensor.configureDataDirectory` |
 
-在选定的 Antigravity 数据目录下，扫描缓存位于 `plugin_data/extensor/`，协作库位于 `plugin_data/extensor/collaboration/v1/<projectId>/state.sqlite`，备份在同级的 `backups/`。切换数据目录后，看到的项目数据也可能改变。
+**协作库在哪？** 打开受信任的本地项目后，扩展在数据根目录下使用 `plugin_data/extensor/collaboration/v1/<projectId>/state.sqlite`。升级已有数据库前先校验备份，备份保存在同级的 `backups/`。扫描缓存也只写入各来源的 `plugin_data/extensor/`。
+
+- 设置了 `extensor.antigravityDataDir` 或 `ANTIGRAVITY_APP_DATA_DIR` 时，协作库跟随该目录。路径无效时会提示错误。切换目录不会搬迁原库。
+- 未指定目录时，优先沿用 VS Code 分配给 Extensor 的独立存储中已有的协作库。首次使用时如存在默认 Antigravity 目录，继续使用该目录。否则使用独立存储，之后安装 Antigravity 仍能看到原有数据。
+- 主库缺失或为空、但旁边有非空的 `state.sqlite-wal` 时，Extensor 会停止初始化。请保留该目录及其中的配套文件，先备份再排查。
 
 扫描、协作或迁移失败时，打开 VS Code 的「输出 → Extensor」。诊断仅记录预设阶段、操作、错误码和可选的内部序号、耗时与计数，排除原始异常、正文、凭据和路径。
 
@@ -269,6 +277,7 @@ Codex 和 Claude Code 配置项填写根目录，扩展会继续查找 `sessions
 | `npm test` | 先构建，再运行全量测试 |
 | `npm run build` / `npm run watch` | 类型检查与构建，或监听源码变动 |
 | `npm run typecheck` / `npm run check` | 检查 TypeScript 类型或五个构建入口的语法 |
+| `node scripts/test-m04-host.mjs "<Code.exe>" --no-clipboard` | 在独立用户目录验证无用量来源时建组、刷新及未信任和空窗口不建库 |
 | `npm run test:host -- "<VS Code 可执行文件路径>"` | 在隔离的 VS Code 宿主中测试 |
 | `npm run test:codex -- "<Code.exe>" "<codex.exe>" --compact` | [压缩与恢复实测](src/collaboration/adapters/README.md#如何复验)，使用隔离会话和回环模拟模型 |
 | `npm run test:claude -- "<Code.exe>" "<claude.exe>" "<Git bash.exe>"` | [双根会话实测](src/collaboration/adapters/README.md#claude-code-按需拉取)，核对读取、回执、子代理拒绝与撤权 |
