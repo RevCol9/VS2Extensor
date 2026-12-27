@@ -1,9 +1,10 @@
-import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { lstat, mkdir, realpath, stat } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isAbsolute, join } from 'node:path';
 import { isPathWithinWorkspace } from '../../workspace/scope';
+import { readUserVersion } from './migrations';
 
 const PROJECT_ID = /^[a-f0-9]{64}$/;
 
@@ -103,6 +104,13 @@ export async function ensureCollaborationStorage(
   }
 }
 
+function checkBackupDirectory(directory: string): void {
+  const info = lstatSync(directory);
+  if (!info.isDirectory() || info.isSymbolicLink() || realpathSync(directory) !== directory) {
+    throw new Error('Unsafe backup directory.');
+  }
+}
+
 // Called only after the migration writer lock is held. A second reader includes committed WAL pages.
 export function backupProject(
   Database: typeof DatabaseSync,
@@ -111,17 +119,39 @@ export function backupProject(
 ): void {
   const directory = join(path.projectDirectory, 'backups');
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const info = lstatSync(directory);
-  if (!info.isDirectory() || info.isSymbolicLink() || realpathSync(directory) !== directory) {
-    throw new Error('Unsafe backup directory.');
-  }
-  const source = new Database(path.databasePath, { readOnly: true });
+  checkBackupDirectory(directory);
+
+  // .b-XXXXXX/db is no longer than state.sqlite, leaving room for SQLite's journal on Windows.
+  const scratch = mkdtempSync(join(path.projectDirectory, '.b-'));
+  const temporary = join(scratch, 'db');
   try {
-    // Leave headroom for SQLite's journal suffix on long Windows profile paths.
+    const meta = 'SELECT project_id, state_rev FROM meta WHERE singleton = 1';
+    const source = new Database(path.databasePath, { readOnly: true });
+    let before;
+    try {
+      before = source.prepare(meta).get();
+      source.prepare('VACUUM INTO ?').run(temporary);
+    } finally {
+      source.close();
+    }
+
+    const copy = new Database(temporary, { readOnly: true });
+    try {
+      const saved = copy.prepare(meta).get();
+      if (!before || !saved || saved.project_id !== before.project_id || saved.state_rev !== before.state_rev ||
+          readUserVersion(copy) !== version || copy.prepare('PRAGMA foreign_key_check').get() ||
+          copy.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok') {
+        throw new Error('Database backup verification failed.');
+      }
+    } finally {
+      copy.close();
+    }
+
+    checkBackupDirectory(directory);
     const destination = join(directory, `v${version}-${randomBytes(16).toString('base64url')}.sqlite`);
-    source.prepare('VACUUM INTO ?').run(destination);
+    renameSync(temporary, destination);
   } finally {
-    source.close();
+    rmSync(scratch, { recursive: true, force: true });
   }
 }
 

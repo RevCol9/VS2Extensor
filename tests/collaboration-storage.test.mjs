@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, realpath, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -1113,6 +1113,70 @@ test('projects the inbox and rolls back an invalid receipt batch', async () => {
     store.close();
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('R02 upgrades a long Windows path and publishes a readable pre-upgrade snapshot', async t => {
+  const root = await realpath(await temporaryRoot(t));
+  const dataRoot = join(root, 'x'.repeat(Math.max(1, 108 - root.length)));
+  await mkdir(dataRoot);
+  const options = { dataRoot, projectId: PROJECT_ID };
+  const path = await ensureCollaborationStorage(options);
+  if (!path.ok) assert.fail(path.message);
+  assert.ok(path.databasePath.length >= 225);
+  const old = new DatabaseSync(path.databasePath);
+  try {
+    assert.ok(runMigrations(old, PROJECT_ID, { migrations: MIGRATIONS.slice(0, 8) }).ok);
+    old.exec("INSERT INTO groups VALUES ('g', 'Before'); UPDATE meta SET state_rev = 17");
+  } finally {
+    old.close();
+  }
+  const store = requireOpen(await openCollaborationStore(options));
+  try {
+    assert.equal(assertResult(store.getStateRevision()).data, 17);
+    assert.deepEqual(assertResult(store.listGroups()).data, [{ id: 'g', name: 'Before' }]);
+  } finally {
+    store.close();
+  }
+  assert.deepEqual((await readdir(path.projectDirectory)).sort(), ['backups', 'state.sqlite']);
+  const directory = join(path.projectDirectory, 'backups');
+  const files = await readdir(directory);
+  assert.equal(files.length, 1);
+  assert.match(files[0], /^v8-[\w-]+\.sqlite$/);
+  const backup = new DatabaseSync(join(directory, files[0]), { readOnly: true });
+  try {
+    assert.equal(readUserVersion(backup), 8);
+    assert.equal(backup.prepare('PRAGMA integrity_check').get()?.integrity_check, 'ok');
+    assert.equal(backup.prepare('SELECT state_rev FROM meta').get()?.state_rev, 17);
+    assert.equal(backup.prepare('SELECT name FROM groups').get()?.name, 'Before');
+  } finally {
+    backup.close();
+  }
+});
+
+test('R02 a failed snapshot check leaves the old database and prior backups untouched', async t => {
+  const path = await ensureCollaborationStorage({ dataRoot: await temporaryRoot(t), projectId: PROJECT_ID });
+  if (!path.ok) assert.fail(path.message);
+  const db = new DatabaseSync(path.databasePath);
+  try {
+    assert.ok(runMigrations(db, PROJECT_ID, { migrations: MIGRATIONS.slice(0, 8) }).ok);
+    const directory = join(path.projectDirectory, 'backups');
+    backupProject(DatabaseSync, path, 8);
+    const files = await readdir(directory);
+    assert.equal(files.length, 1);
+    const previous = await readFile(join(directory, files[0]));
+    db.exec("INSERT INTO groups VALUES ('g', 'Still here')");
+    // Simulate a snapshot that does not match the requested schema version.
+    const failed = runMigrations(db, PROJECT_ID, { backup: version => backupProject(DatabaseSync, path, version + 1) });
+    assert.ok(!failed.ok && failed.code === 'STORAGE_IO' && failed.migrationPhase === 'backup');
+    assert.match(failed.message, /verification failed/);
+    assert.equal(readUserVersion(db), 8);
+    assert.equal(db.prepare('SELECT name FROM groups').get()?.name, 'Still here');
+    assert.deepEqual(await readdir(directory), files);
+    assert.deepEqual(await readFile(join(directory, files[0])), previous);
+    assert.deepEqual((await readdir(path.projectDirectory)).sort(), ['backups', 'state.sqlite']);
+  } finally {
+    db.close();
   }
 });
 
