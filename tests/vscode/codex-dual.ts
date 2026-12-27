@@ -68,13 +68,13 @@ export async function run() {
       async approvePairing({ sessionId, revoke }, cancel) {
         return revoke ? 'revoke' : pairCodexFile(worker('pairing-worker'), cwd, home, files.get(sessionId)!, cancel);
       },
-      async openPull(active, binding, cancel, current, closed) {
+      async openPull(active, binding, cancel, current, closed, owner) {
         const threadId = binding.nativeSessionId;
         assert.ok(threadId === first.id || threadId === second.id);
         const model = threadId === first.id ? a : b;
         channels++;
         return openPullChannel({
-          signal: cancel, current, threadId, bindingId: binding.id,
+          signal: cancel, current, threadId, bindingId: binding.id, owner,
           onClose() { channels--; closed(); },
           connection: { ...active.connection, mutate(...args) { calls++; return active.connection.mutate(...args); } },
           async launch(env) {
@@ -193,7 +193,9 @@ export async function run() {
     await main.change('openPull', right.sessionId);
     await Promise.all([a.next(), b.next()]);
     assert.equal(channels, 2);
-    assert.equal((await inbox(right)).counts.received, 0);
+    const rightPage = (await main.session(right.sessionId)).data;
+    assert.equal(rightPage.pullStatus, 'connected', 'Host and MCP must share a connection owner');
+    assert.equal(rightPage.inbox!.counts.received, 0);
     stage = 'B only after sidebar rotation';
     main.rotateView();
     assert.equal(channels, 2);
@@ -224,6 +226,8 @@ export async function run() {
     for (const model of [a, b]) assert.ok((await model.call('get_context')) === '');
     assert.equal((await inbox(left)).counts.received, 0);
     assert.equal((await inbox(right)).counts.received, 1);
+    // Reading both details rechecks ownership. Neither pre-swap channel may survive.
+    assert.equal(channels, 0, 'Reading the replacement bindings should close both old channels');
     report.staleRejected = true;
     stage = 'offline';
     await main.change('stopPull', left.sessionId);
@@ -236,8 +240,19 @@ export async function run() {
     a.finish();
     b.finish();
     await delay(1000);
-    stage = 'reconnect';
-    terminals[0].dispose();
+    async function retire(terminal: vscode.Terminal) {
+      if (terminal.exitStatus) return;
+      await new Promise<void>(resolve => {
+        const listener = vscode.window.onDidCloseTerminal(closed => {
+          if (closed !== terminal) return;
+          listener.dispose();
+          resolve();
+        });
+        terminal.dispose();
+      });
+    }
+    stage = 'reconnect A';
+    await retire(terminals[0]);
     await other.change('openPull', right.sessionId);
     await a.next();
     const three = plan(await a.call('get_context'), 3);
@@ -246,8 +261,15 @@ export async function run() {
     assert.equal((await inbox(left)).counts.received, 0);
     report.newConnection = true;
     a.finish();
+    stage = 'reconnect B';
+    await retire(terminals[1]);
+    await main.change('openPull', left.sessionId);
+    await b.next();
+    assert.equal(await b.call('get_context'), '');
+    b.finish();
     await delay(1000);
     stage = 'idle';
+    assert.equal(channels, 2);
     const before = [calls, a.requests(), b.requests()];
     await delay(60000);
     assert.deepEqual([calls, a.requests(), b.requests()], before);
@@ -255,7 +277,7 @@ export async function run() {
     report.idleSeconds = 60;
     report.idleCalls = 0;
     stage = 'teardown';
-    await main.change('stopPull', right.sessionId);
+    await other.change('stopPull', right.sessionId);
     assert.equal(channels, 1);
     terminals.at(-1)!.dispose();
     for (let i = 0; i < 100 && channels; i++) await delay(100);
@@ -264,6 +286,9 @@ export async function run() {
     report.passed = true;
   } catch (error) {
     report.failedStage = stage;
+    report.terminalCount = terminals.length;
+    report.exitCodes = terminals.map(terminal => terminal.exitStatus?.code);
+    report.modelRequests = [a.requests(), b.requests()];
     report.error = error instanceof Error ? error.message.slice(0, 150) : 'unknown';
     throw error;
   } finally {
