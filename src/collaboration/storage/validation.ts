@@ -44,6 +44,18 @@ export function isNameCursor(value: unknown): value is NameCursor {
     normalizeLabel(value.name, limits.session) === value.name && isOpaqueId(value.id);
 }
 
+export interface ReceiptCursor {
+  receivedAtMs: number;
+  membershipId: string;
+}
+
+export function isReceiptCursor(value: unknown): value is ReceiptCursor {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length === 2 && keys.every(key => key === 'receivedAtMs' || key === 'membershipId') &&
+    'receivedAtMs' in value && isTimestamp(value.receivedAtMs) && 'membershipId' in value && isOpaqueId(value.membershipId);
+}
+
 export const MAX_PAGE_SIZE = 100;
 
 export function isPageSize(value: unknown): value is number {

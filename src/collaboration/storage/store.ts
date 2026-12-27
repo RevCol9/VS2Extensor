@@ -23,6 +23,7 @@ import { savePreCompact, type SavePreCompactInput } from './store-precompact';
 import { isRestoreCommand, runNativeRestore, type RestoreCommand } from './store-native-restore';
 import * as members from './store-members';
 import * as revisions from './store-revisions';
+import * as timeline from './store-timeline';
 import type {
   DeliverableBatch,
   GroupOverviewPage,
@@ -43,7 +44,7 @@ import type {
   StorageErrorCode,
   StorageResult
 } from './types';
-import { isOpaqueId, isTimestamp, type NameCursor } from './validation';
+import { isOpaqueId, isTimestamp, type NameCursor, type ReceiptCursor } from './validation';
 
 export type {
   CreateGroupInput,
@@ -336,6 +337,18 @@ export class CollaborationStore {
 
   getRevision(groupId: string, seq: number, after?: NameCursor, limit = 30): StorageResult<RevisionDetail> {
     return revisions.getRevision(this.ctx, groupId, seq, after, limit);
+  }
+
+  getRevisionTimeline(
+    groupId: string, seq: number, expectedStateRevision: number, beforeSeq?: number, limit?: number
+  ): StorageResult<timeline.RevisionTimelinePage> {
+    return timeline.getRevisionTimeline(this.ctx, groupId, seq, expectedStateRevision, beforeSeq, limit);
+  }
+
+  getRevisionReceipts(
+    groupId: string, seq: number, expectedStateRevision: number, after?: ReceiptCursor, limit?: number
+  ): StorageResult<timeline.RevisionReceiptPage> {
+    return timeline.getRevisionReceipts(this.ctx, groupId, seq, expectedStateRevision, after, limit);
   }
 
   getDeliverableRevisions(

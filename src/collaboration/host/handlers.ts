@@ -124,6 +124,22 @@ export async function dispatchCollabCommand(
       });
     }
 
+    case 'collab.getRevisionTimeline': {
+      const result = await connection.query('getRevisionTimeline', {
+        ...request.payload, expectedStateRevision: request.expectedStateRevision
+      });
+      if (!result.ok) return mapFailure(request, result);
+      return successResponse(request.requestId, request.viewId, result.stateRevision, { timeline: result.data });
+    }
+
+    case 'collab.getRevisionReceipts': {
+      const result = await connection.query('getRevisionReceipts', {
+        ...request.payload, expectedStateRevision: request.expectedStateRevision
+      });
+      if (!result.ok) return mapFailure(request, result);
+      return successResponse(request.requestId, request.viewId, result.stateRevision, { receipts: result.data });
+    }
+
     case 'collab.getSession': {
       const { sessionId, pendingOnly, beforeSeq } = request.payload;
       const snapshot = !pendingOnly && !beforeSeq && runtime.pulls.snapshot(sessionId);

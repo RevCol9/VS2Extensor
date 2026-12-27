@@ -1,9 +1,10 @@
 import type { CollaborationStore } from './store';
 import type { OverviewQuery, RestoreScope, StorageResult } from './types';
-import type { NameCursor } from './validation';
+import type { NameCursor, ReceiptCursor } from './validation';
 
 type NamePage = { after?: NameCursor; limit?: number };
 type RevisionPage = { groupId: string; beforeSeq?: number; limit?: number };
+type TimelineTarget = { groupId: string; seq: number; expectedStateRevision: number; limit?: number };
 type SessionTarget = { sessionId: string };
 
 export interface QueryPayloads {
@@ -22,6 +23,8 @@ export interface QueryPayloads {
   projectInbox: RevisionPage & { membershipId: string };
   listRevisions: RevisionPage;
   getRevision: NamePage & { groupId: string; seq: number };
+  getRevisionTimeline: TimelineTarget & { beforeSeq?: number };
+  getRevisionReceipts: TimelineTarget & { after?: ReceiptCursor };
   getDeliverableRevisions: { groupId: string; membershipId: string; seqs: number[] };
   getSessionContextState: SessionTarget;
   getRestoreBundle: SessionTarget & RestoreScope & { targetSessionId?: string; skipRevisions?: boolean };

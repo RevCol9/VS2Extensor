@@ -2,7 +2,7 @@ import { parentPort } from 'node:worker_threads';
 import { isPullCommand } from '../collaboration/storage/store-pull';
 import { isRestoreCommand } from '../collaboration/storage/store-native-restore';
 import type { CommandTime } from '../collaboration/storage/command';
-import { isNameCursor } from '../collaboration/storage/validation';
+import { isNameCursor, isReceiptCursor } from '../collaboration/storage/validation';
 import { isNativeSource, type BindSessionInput, type RevokeBindingInput } from '../collaboration/storage/store-bindings';
 import type { ApproveContextInput, RevokeApprovalInput } from '../collaboration/storage/store-approvals';
 import {
@@ -174,6 +174,12 @@ function handleQuery(
     case 'getRevision':
       if (!matches(payload, { ...namePage, groupId: string, seq: integer })) break;
       return current.getRevision(payload.groupId, payload.seq, payload.after, payload.limit);
+    case 'getRevisionTimeline':
+      if (!matches(payload, { ...timelineTarget, beforeSeq: optional(integer) })) break;
+      return current.getRevisionTimeline(payload.groupId, payload.seq, payload.expectedStateRevision, payload.beforeSeq, payload.limit);
+    case 'getRevisionReceipts':
+      if (!matches(payload, { ...timelineTarget, after: optional(isReceiptCursor) })) break;
+      return current.getRevisionReceipts(payload.groupId, payload.seq, payload.expectedStateRevision, payload.after, payload.limit);
     case 'getDeliverableRevisions':
       if (!matches(payload, { groupId: string, membershipId: string, seqs })) break;
       return current.getDeliverableRevisions(payload.groupId, payload.membershipId, payload.seqs);
@@ -213,6 +219,7 @@ const integer: Check<number> = (value): value is number => Number.isSafeInteger(
 const time: Check<CommandTime> = (value): value is CommandTime => value === 'now' || integer(value);
 const namePage = { after: optional(isNameCursor), limit: optional(integer) };
 const page = { groupId: string, beforeSeq: optional(integer), limit: optional(integer) };
+const timelineTarget = { groupId: string, seq: integer, expectedStateRevision: integer, limit: optional(integer) };
 const strings: Check<string[]> = (value): value is string[] =>
   Array.isArray(value) && value.every(string);
 const seqs: Check<number[]> = (value): value is number[] =>

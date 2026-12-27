@@ -2,6 +2,7 @@ import {
   isNameCursor,
   isOpaqueId,
   isPageSize,
+  isReceiptCursor,
   isReceiveMode,
   isRisk,
   isSequence,
@@ -192,6 +193,30 @@ function decodePayload(
           }
         }
       };
+
+    case 'collab.getRevisionTimeline':
+    case 'collab.getRevisionReceipts': {
+      const { expectedStateRevision } = envelope;
+      const { groupId, seq, limit, beforeSeq, after } = payload;
+      if (expectedStateRevision === undefined || !isOpaqueId(groupId) ||
+        !isSequence(seq) || !optionalLimit(limit)) {
+        return invalid(requestId, viewId, 'Invalid timeline request.');
+      }
+      const target = { groupId, seq, ...(limit === undefined ? {} : { limit }) };
+      if (type === 'collab.getRevisionTimeline') {
+        if (!hasOnlyKeys(payload, ['groupId', 'seq', 'beforeSeq', 'limit']) || !optionalSeq(beforeSeq)) {
+          return invalid(requestId, viewId, 'Invalid timeline page.');
+        }
+        return { ok: true, request: { ...envelope, type, expectedStateRevision,
+          payload: { ...target, ...(beforeSeq === undefined ? {} : { beforeSeq }) } } };
+      }
+      if (!hasOnlyKeys(payload, ['groupId', 'seq', 'after', 'limit']) ||
+        (after !== undefined && !isReceiptCursor(after))) {
+        return invalid(requestId, viewId, 'Invalid receipt page.');
+      }
+      return { ok: true, request: { ...envelope, type, expectedStateRevision,
+        payload: { ...target, ...(after === undefined ? {} : { after }) } } };
+    }
 
     case 'collab.withdraw':
     case 'collab.deleteContent':
