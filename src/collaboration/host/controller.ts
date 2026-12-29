@@ -14,6 +14,8 @@ import {
   type ActiveProjectBinding
 } from './handlers';
 import { MemoryTransfers, type PickMemoryFile } from './memory-transfers';
+import { HistoryBrowser, isHistoryRequest } from './history';
+import type { HistoryTool } from '../adapters/history';
 import { Pairing, type ApprovePairing } from './pairing';
 import { PreviewStore } from './previews';
 import { ClipboardRequests } from './requests';
@@ -47,6 +49,8 @@ export interface CollaborationHostDependencies {
   workerClient: CollaborationWorkerClient;
   getWorkspaceState(): HostWorkspaceState;
   getDataRoot(): string | undefined;
+  getHistoryHome?(tool: HistoryTool): string | undefined;
+  historyWorkerPath?: string;
   resolveDefaultDataRoot?(): Promise<string>;
   writeClipboard(text: string): Promise<void>;
   pickMemoryFile?: PickMemoryFile;
@@ -103,6 +107,7 @@ export class CollaborationHostController {
   });
   private pendingTransfer?: { requestId: string };
   private readonly transfers: MemoryTransfers;
+  private readonly history: HistoryBrowser;
   private activeViewId: string | undefined;
   private selectedRootId: string | undefined;
   private activeProject: ActiveProjectBinding | undefined;
@@ -120,6 +125,7 @@ export class CollaborationHostController {
     this.clipboard = new ClipboardRequests(now);
     this.previews = previewStores(deps, 'zh-CN');
     this.transfers = new MemoryTransfers(now, newId, deps.pickMemoryFile);
+    this.history = new HistoryBrowser(now, tool => deps.getHistoryHome?.(tool), deps.historyWorkerPath);
     this.selectedRootId = deps.getPersistedRootId?.();
   }
 
@@ -134,6 +140,7 @@ export class CollaborationHostController {
     this.pullStarts.clear();
     this.pulls.clear(reason);
     this.pairing.clear();
+    this.history.clear(reason === 'rotate');
     this.previews.clear();
     this.pendingTransfer = undefined;
     this.transfers.clear();
@@ -142,6 +149,13 @@ export class CollaborationHostController {
 
   get viewId(): string | undefined {
     return this.activeViewId;
+  }
+
+  invalidateHistory(): boolean {
+    const open = this.history.open;
+    this.history.clear();
+    if (open && this.activeViewId) this.activeViewId = 'view-' + randomUUID();
+    return open;
   }
 
   bindView(viewId = 'view-' + randomUUID(), language = this.previews.language): CollabProjectContext {
@@ -273,6 +287,11 @@ export class CollaborationHostController {
     }
 
     const versionAtStart = this.bindingVersion;
+    if (request.type === 'collab.closeHistory') {
+      this.history.clear(true);
+      return successResponse(request.requestId, request.viewId, request.expectedStateRevision ?? 0, null);
+    }
+    const historyRequest = isHistoryRequest(request) ? this.history.begin() : undefined;
     if (request.type === 'collab.cancelMemoryTransfer') {
       const { previewRequestId } = request.payload;
       if (this.pendingTransfer?.requestId === previewRequestId) this.pendingTransfer = undefined;
@@ -320,6 +339,28 @@ export class CollaborationHostController {
       isCurrent: () => this.isStillCurrent(request.viewId, versionAtStart) &&
         this.activeProject === active && this.checkProject(this.readWorkspace().key)
     });
+    if (isHistoryRequest(request)) {
+      if (!historyRequest || historyRequest.aborted) return failureResponse(request.requestId, request.viewId, 0, {
+        code: 'INVALID_STATE', message: 'History request cancelled.'
+      });
+      const workspace = this.readWorkspace();
+      if (workspace.environmentId !== 'local:' + process.platform) {
+        return failureResponse(request.requestId, request.viewId, 0, {
+          code: 'NOT_AUTHORIZED', message: 'History requires a trusted local project.'
+        });
+      }
+      const response = await this.history.handle(request, resolved.active, workspace.roots,
+        memoryScope(resolved.active), historyRequest);
+      if ((request.type === 'collab.joinHistory' || request.type === 'collab.unlinkHistory') &&
+          (response.ok || response.error.outcome === 'unknown')) {
+        this.previews.clear();
+        if (this.activeProject === resolved.active) await this.pulls.recheck(resolved.active);
+      }
+      if (!this.isStillCurrent(request.viewId, versionAtStart)) {
+        return failureResponse(request.requestId, request.viewId, 0, { code: 'INVALID_VIEW', message: 'Project changed.' });
+      }
+      return response;
+    }
     if (request.type === 'collab.previewMemoryTransfer' || request.type === 'collab.confirmMemoryTransfer') {
       const response = await this.transfers.handle(request, resolved.active, memoryScope(resolved.active));
       if (!this.isStillCurrent(request.viewId, versionAtStart)) {
@@ -379,6 +420,11 @@ export class CollaborationHostController {
     }
 
     const dispatch = async (target: Extract<ResolvedTarget, { ok: true }>) => {
+      if (request.type === 'collab.publish' && request.payload.historyRef && !this.history.canPublish(request)) {
+        return failureResponse(request.requestId, request.viewId, 0, {
+          code: 'INVALID_STATE', message: 'The history comparison expired. Review the source again.'
+        });
+      }
       const response = await dispatchCollabCommand(request, {
         active: target.active,
         memoryScope: memoryScope(target.active),

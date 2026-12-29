@@ -136,6 +136,68 @@ function decodePayload(
 ): DecodeCollabResult {
   const { requestId, viewId } = envelope;
   switch (type) {
+    case 'collab.listHistory': {
+      const { agent, cursor, refresh } = payload;
+      if (!hasOnlyKeys(payload, ['agent', 'cursor', 'refresh']) ||
+          (agent !== 'codex' && agent !== 'claude-code' && agent !== 'antigravity-app' && agent !== 'agy') ||
+          !optionalOpaqueId(cursor) || (refresh !== undefined && typeof refresh !== 'boolean') || (refresh && cursor)) {
+        return invalid(requestId, viewId, 'Invalid history directory request.');
+      }
+      return { ok: true, request: { ...envelope, type, payload: { agent, cursor, refresh } } };
+    }
+    case 'collab.previewHistory': {
+      const { ref, cursor } = payload;
+      if (!hasOnlyKeys(payload, ['ref', 'cursor']) || !isOpaqueId(ref) || !optionalOpaqueId(cursor)) {
+        return invalid(requestId, viewId, 'Invalid history selection.');
+      }
+      return { ok: true, request: { ...envelope, type, payload: { ref, cursor } } };
+    }
+    case 'collab.closeHistory':
+      if (Object.keys(payload).length) return invalid(requestId, viewId, 'Unexpected history fields.');
+      return { ok: true, request: { ...envelope, type, payload: {} } };
+
+    case 'collab.joinHistory': {
+      const { ref, groupId, newGroupName, name, role, mode, reuseSessionId, switchFrom } = payload;
+      const topics = parseTopics(payload.topics);
+      const { expectedStateRevision } = envelope;
+      if (expectedStateRevision === undefined || !isOpaqueId(ref) || !topics ||
+          !hasOnlyKeys(payload, ['ref', 'groupId', 'newGroupName', 'name', 'role', 'mode', 'topics', 'reuseSessionId', 'switchFrom']) ||
+          (groupId === undefined ? !requiredString(newGroupName, limits.group * 2) :
+            !isOpaqueId(groupId) || newGroupName !== undefined)) {
+        return invalid(requestId, viewId, 'Invalid history group selection.');
+      }
+      const target = { ref, topics, ...(isOpaqueId(groupId) ? { groupId } : { newGroupName: String(newGroupName) }) };
+      if (reuseSessionId !== undefined) {
+        if (!isOpaqueId(reuseSessionId) || !optionalOpaqueId(switchFrom) ||
+            name !== undefined || role !== undefined || mode !== undefined) {
+          return invalid(requestId, viewId, 'Invalid history profile selection.');
+        }
+        return { ok: true, request: { ...envelope, type, expectedStateRevision,
+          payload: { ...target, reuseSessionId, switchFrom } } };
+      }
+      if (!requiredString(name, limits.session * 2) || !requiredString(role, limits.role * 2) ||
+          (mode !== undefined && !isReceiveMode(mode)) || switchFrom !== undefined) {
+        return invalid(requestId, viewId, 'Invalid history profile.');
+      }
+      return { ok: true, request: { ...envelope, type, expectedStateRevision, payload: { ...target, name, role, mode } } };
+    }
+    case 'collab.unlinkHistory': {
+      const { expectedStateRevision } = envelope;
+      if (expectedStateRevision === undefined || !hasOnlyKeys(payload, ['sessionId']) || !isOpaqueId(payload.sessionId)) {
+        return invalid(requestId, viewId, 'Invalid history association.');
+      }
+      return { ok: true, request: { ...envelope, type, expectedStateRevision, payload: { sessionId: payload.sessionId } } };
+    }
+    case 'collab.getHistoryBase': {
+      const { ref, groupId, sessionId, membershipId, subject } = payload;
+      if (!hasOnlyKeys(payload, ['ref', 'groupId', 'sessionId', 'membershipId', 'subject']) || !isOpaqueId(ref) ||
+          !isOpaqueId(groupId) || !isOpaqueId(membershipId) ||
+          !isOpaqueId(sessionId) || !requiredString(subject, limits.subject * 2)) {
+        return invalid(requestId, viewId, 'Invalid subject or group.');
+      }
+      return { ok: true, request: { ...envelope, type, payload: { ref, groupId, sessionId, membershipId, subject } } };
+    }
+
     case 'collab.snapshot':
       if (!hasOnlyKeys(payload, ['groupId', 'groupAfter', 'memberAfter', 'independentAfter', 'limit']) ||
         !optionalOpaqueId(payload.groupId) || !optionalCursor(payload.groupAfter) ||
@@ -447,7 +509,9 @@ function decodePayload(
 
     case 'collab.publish': {
       const requiresSeqs = normalizePrerequisites(payload.requiresSeqs);
-      if (!hasOnlyKeys(payload, ['groupId', 'sourceMemberId', 'subject', 'baseSeq', 'requiresSeqs', 'topic', 'title', 'body', 'risk']) ||
+      if (!hasOnlyKeys(payload, ['groupId', 'sourceMemberId', 'subject', 'baseSeq', 'requiresSeqs', 'topic', 'title', 'body', 'risk', 'historyRef']) ||
+        (payload.historyRef !== undefined && (!isOpaqueId(payload.historyRef) || !isOpaqueId(payload.sourceMemberId) ||
+          envelope.expectedStateRevision === undefined)) ||
         (payload.requiresSeqs !== undefined && !requiresSeqs) ||
         !isOpaqueId(payload.groupId) || !optionalOpaqueId(payload.sourceMemberId) ||
         !requiredString(payload.subject, limits.subject * 2) || !optionalSeq(payload.baseSeq) ||
@@ -461,6 +525,7 @@ function decodePayload(
           ...envelope,
           type: 'collab.publish',
           payload: {
+            ...(payload.historyRef === undefined ? {} : { historyRef: payload.historyRef }),
             groupId: payload.groupId,
             ...(payload.sourceMemberId === undefined ? {} : { sourceMemberId: payload.sourceMemberId }),
             subject: payload.subject,

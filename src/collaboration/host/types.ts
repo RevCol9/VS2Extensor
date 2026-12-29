@@ -4,6 +4,7 @@ import type {
   ContextOmission,
   InvalidationWarning
 } from '../context/types';
+import type { HistoryTool } from '../adapters/history';
 import type { ReceiveMode, Risk } from '../domain/types';
 import type { PendingPage } from '../storage/store-pending';
 import type { OperationData, QueryPayloads, MutationPayloads } from '../storage/worker-protocol';
@@ -207,7 +208,43 @@ export type TransferRequest =
   | VersionedRequest<'collab.previewMemoryTransfer', TransferTarget>
   | VersionedRequest<'collab.confirmMemoryTransfer', TransferTarget & { previewId: string }>;
 
+export type HistoryRequest =
+  | (CollabEnvelopeBase & {
+    type: 'collab.listHistory';
+    payload: { agent: HistoryTool; cursor?: string; refresh?: boolean };
+  })
+  | (CollabEnvelopeBase & { type: 'collab.previewHistory'; payload: { ref: string; cursor?: string } })
+  | (CollabEnvelopeBase & { type: 'collab.closeHistory'; payload: Record<string, never> })
+  | VersionedRequest<'collab.joinHistory', {
+    ref: string;
+    groupId?: string;
+    newGroupName?: string;
+    topics: string[];
+    name?: string;
+    role?: string;
+    mode?: ReceiveMode;
+    reuseSessionId?: string;
+    switchFrom?: string;
+  }>
+  | VersionedRequest<'collab.unlinkHistory', { sessionId: string }>
+  | (CollabEnvelopeBase & { type: 'collab.getHistoryBase'; payload: {
+    ref: string; sessionId: string; groupId: string; membershipId: string; subject: string
+  } });
+
+export interface HistoryItem {
+  ref: string;
+  title: string;
+  agent: HistoryTool;
+  identityLabel: string;
+  updatedAt: number;
+  projectLabel: string;
+  rootId?: string;
+  unavailableReason?: 'unverified' | 'other-project' | 'conflict';
+  linked?: NonNullable<OperationData<'getHistoryProfiles'>[number]>;
+}
+
 export type CollabRequest =
+  | HistoryRequest
   | TransferRequest
   | (CollabEnvelopeBase & { type: 'collab.cancelMemoryTransfer'; payload: { previewRequestId: string } })
   | VersionedRequest<'collab.searchRevisions', QueryPayloads['searchRevisions']>
@@ -308,6 +345,7 @@ export type CollabRequest =
   | (CollabEnvelopeBase & {
     type: 'collab.publish';
     payload: {
+      historyRef?: string;
       groupId: string;
       sourceMemberId?: string;
       subject: string;
@@ -401,6 +439,10 @@ export type CollabRequest =
   });
 
 export type CollabResponseData =
+  | { items: HistoryItem[]; nextCursor?: string; notice?: 'unsupported' | 'unavailable' | 'incomplete' }
+  | { messages: { role: 'user' | 'assistant'; text: string }[]; nextCursor?: string; notice?: 'incomplete' }
+  | { sessionId: string; groupId: string; membershipId: string }
+  | { head?: OperationData<'getRevisionHead'> }
   | CollabSnapshotData
   | CollabSessionDetailData
   | CollabPreviewData

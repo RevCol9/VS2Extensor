@@ -3,7 +3,7 @@ import { claudeAvailable, claudeLauncher } from './collaboration/host/claude-ter
 import { codexAvailable, compactAvailable, compactCodex, startCodexTerminal } from './collaboration/host/codex-terminal';
 import { randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
-import { resolveDataDirectory } from './provider';
+import { resolveClaudeDataDirectory, resolveCliDataDirectory, resolveCodexDataDirectory, resolveDataDirectory } from './provider';
 import { configuredCollaborationRoot, dashboardSettings } from './settings';
 import { computeWorkspaceRootId } from './collaboration/domain/identity';
 import { pairingDialog } from './collaboration/host/pairing-dialog';
@@ -72,6 +72,14 @@ class UsageViewProvider implements vscode.Disposable {
     return new CollaborationHostController({
       diagnostics,
       workerClient: collabWorker,
+      historyWorkerPath: vscode.Uri.joinPath(context.extensionUri, 'dist', 'pairing-worker.cjs').fsPath,
+      getHistoryHome: tool => {
+        const { sources } = this.settings;
+        if (tool === 'codex') return resolveCodexDataDirectory(sources.codexDataDirectory);
+        if (tool === 'claude-code') return resolveClaudeDataDirectory(sources.claudeDataDirectory);
+        const desktop = resolveDataDirectory(sources.dataDirectory);
+        return tool === 'agy' ? resolveCliDataDirectory(desktop) : desktop;
+      },
       pickMemoryFile: async direction => {
         const filters = { 'Extensor JSON': ['json'] };
         const uri = direction === 'import'
@@ -271,6 +279,7 @@ class UsageViewProvider implements vscode.Disposable {
   }
 
   workspaceChanged(): void {
+    this.collab?.invalidateHistory();
     if (this.settings.usageEnabled) this.resetUsage();
     this.postCollabInit(this.collab?.invalidateEnvironment());
     this.refreshIfReady();
@@ -508,7 +517,11 @@ class UsageViewProvider implements vscode.Disposable {
       this.startMonitoring();
     }
     const customRoot = config.get<unknown>('collaborationDataDir', '');
-    if (!reloadPage && this.collab && (event.affectsConfiguration('extensor.collaborationDataDir') ||
+    const historyChanged = previous.sources.codexDataDirectory !== next.sources.codexDataDirectory ||
+      previous.sources.claudeDataDirectory !== next.sources.claudeDataDirectory ||
+      previous.sources.dataDirectory !== next.sources.dataDirectory;
+    if (!reloadPage && this.collab && ((historyChanged && this.collab.invalidateHistory()) ||
+        event.affectsConfiguration('extensor.collaborationDataDir') ||
         (event.affectsConfiguration('extensor.antigravityDataDir') && typeof customRoot === 'string' && !customRoot.trim()))) {
       this.postCollabInit(this.collab.invalidateEnvironment());
     }

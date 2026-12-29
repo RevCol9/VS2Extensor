@@ -17,6 +17,7 @@ import { resourceId, type ClipboardRequests } from './requests';
 import type { RestorePreviewStore } from './restore-previews';
 import type {
   CollabRequest,
+  HistoryRequest,
   CollabResponseData,
   CollabResponseMessage,
   CollabSnapshotData,
@@ -94,8 +95,8 @@ export async function buildSnapshot(
 }
 
 // Resolve the project before the final read. A clear can overtake either the page or realpath.
-async function checkedMemoryPage<T>(
-  request: CollabRequest, runtime: CommandRuntime, result: WorkerQueryResult<T>,
+export async function checkedMemoryPage<T>(
+  request: CollabRequest, runtime: Pick<CommandRuntime, 'active' | 'memoryScope'>, result: WorkerQueryResult<T>,
   wrap: (data: T) => CollabResponseData
 ): Promise<CollabResponseMessage> {
   if (!result.ok) return mapFailure(request, result);
@@ -119,7 +120,7 @@ async function checkedMemoryPage<T>(
 export async function dispatchCollabCommand(
   request: Exclude<CollabRequest, { type: 'collab.selectRoot' | 'collab.openPull' | 'collab.stopPull' |
     'collab.pairSession' | 'collab.unpairSession' | 'collab.compactCodex' |
-    'collab.previewMemoryTransfer' | 'collab.confirmMemoryTransfer' | 'collab.cancelMemoryTransfer' }>,
+    'collab.previewMemoryTransfer' | 'collab.confirmMemoryTransfer' | 'collab.cancelMemoryTransfer' } | HistoryRequest>,
   runtime: CommandRuntime
 ): Promise<CollabResponseMessage> {
   const { active, roots, previews, restorePreviews } = runtime;
