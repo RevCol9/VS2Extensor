@@ -42,11 +42,12 @@ class UsageViewProvider implements vscode.Disposable {
   private webviewReady = false;
   private revision = 0;
   private lastUsage?: UsageSnapshotSuccess;
+  private usageDirty = false;
   private scanningRevision: number | undefined;
   private scopeOverride: UsageScopeMode | undefined;
   private readonly fileRefresh = new FileRefreshScheduler(() => this.refreshIfReady());
   private disposed = false;
-  private timer: ReturnType<typeof setInterval> | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
   private watchers: vscode.FileSystemWatcher[] = [];
   private viewDisposables: vscode.Disposable[] = [];
 
@@ -136,9 +137,8 @@ class UsageViewProvider implements vscode.Disposable {
         if (message?.type === 'ready') {
           this.webviewReady = true;
           if (this.documentUsageEnabled !== this.settings.usageEnabled) this.sendUsageMode();
-          this.startMonitoring();
           this.postCollabInit();
-          this.refreshIfReady();
+          this.resumeUsage();
         } else if (message?.type === 'refresh') {
           if (this.webviewReady && view.visible) void this.refreshAll();
         } else if (message?.type === 'openSettings') {
@@ -157,13 +157,13 @@ class UsageViewProvider implements vscode.Disposable {
       }),
       view.onDidChangeVisibility(() => {
         if (view.visible) {
-          this.startMonitoring();
-          this.refreshIfReady();
+          this.resumeUsage();
         } else {
-          // VS Code discards the hidden document. Rotate viewId so stale responses cannot land on reveal.
+          // The document goes away, but a scan for the same workspace can finish.
+          // Keep the watchers passive so a quick return can reuse the result.
           this.webviewReady = false;
-          this.invalidate();
-          this.stopMonitoring();
+          this.pauseTimer();
+          if (this.scanningRevision !== this.revision) this.fileRefresh.cancel();
           if (this.view === view) this.collab?.bindView();
         }
       }),
@@ -322,8 +322,35 @@ class UsageViewProvider implements vscode.Disposable {
     }
   }
 
+  private usageForToday(): UsageSnapshotSuccess | undefined {
+    const last = this.lastUsage;
+    return last && new Date(last.data.generatedAt).toDateString() === new Date().toDateString() ? last : undefined;
+  }
+
+  private resumeUsage(): void {
+    // Visibility and the new document's ready message may arrive in either order.
+    if (!this.settings.usageEnabled || !this.webviewReady || !this.view?.visible || this.timer !== undefined) return;
+    const last = this.usageForToday();
+    const { intervalMs } = this.settings;
+    const age = last ? Date.now() - last.data.generatedAt : Infinity;
+    const fresh = age >= 0 && age < intervalMs;
+    this.startMonitoring(fresh ? intervalMs - age : intervalMs);
+    if (last) {
+      const message: ExtensionToWebviewMessage = { type: 'snapshot', ...last };
+      void this.view.webview.postMessage(message);
+      if (fresh && !this.usageDirty && !last.refreshFailure && !this.pendingForce) return;
+    }
+    if (this.scanningRevision === this.revision) {
+      this.postLoading(this.pendingForce !== undefined);
+    } else {
+      this.refreshIfReady();
+    }
+  }
+
   private readonly scheduleFileRefresh = (): void => {
-    if (this.settings.usageEnabled && this.webviewReady && this.view?.visible) this.fileRefresh.changed();
+    if (!this.settings.usageEnabled) return;
+    this.usageDirty = true;
+    if (this.webviewReady && this.view?.visible) this.fileRefresh.changed();
   };
 
   private scanOptions(force: boolean) {
@@ -337,22 +364,33 @@ class UsageViewProvider implements vscode.Disposable {
     };
   }
 
+  private postLoading(force: boolean): void {
+    if (!this.view?.visible || !this.webviewReady) return;
+    const message: ExtensionToWebviewMessage = { type: 'loading', force };
+    void this.view.webview.postMessage(message);
+  }
+
   private async performRefresh(force: boolean): Promise<void> {
     const view = this.view;
     if (this.disposed || (!force && (!view?.visible || !this.webviewReady))) return;
+    this.usageDirty = false;
     this.fileRefresh.scanStarted();
     const revision = this.revision;
     this.scanningRevision = revision;
-    if (view?.visible && this.webviewReady) {
-      const message: ExtensionToWebviewMessage = { type: 'loading', force };
-      void view.webview.postMessage(message);
-    }
+    this.postLoading(force);
 
     let snapshot = await this.scanWorker.scan(this.scanOptions(force));
 
     this.scanningRevision = undefined;
     if (revision !== this.revision) return;
-    this.fileRefresh.scanFinished();
+    if (view?.visible && this.webviewReady) {
+      // A write can arrive while hidden and the same scan can still be running on return.
+      if (this.usageDirty) this.fileRefresh.changed();
+      this.fileRefresh.scanFinished();
+      this.startMonitoring();
+    } else {
+      this.fileRefresh.cancel();
+    }
     if (!snapshot.ok || snapshot.providerFailures?.length) safeRecord(this.diagnostics, {
       stage: 'usage.refresh', operation: 'refresh', durationMs: snapshot.durationMs,
       code: snapshot.ok ? 'PROVIDER_FAILED' : snapshot.code,
@@ -360,19 +398,16 @@ class UsageViewProvider implements vscode.Disposable {
     });
     // Only the host chooses the displayed snapshot. A crashed worker cannot
     // recompute relative ranges, so never reuse yesterday's aggregate here.
-    if (snapshot.ok) {
-      this.lastUsage = snapshot;
-    } else if (snapshot.code.startsWith('WORKER_') && this.lastUsage &&
-      new Date(this.lastUsage.data.generatedAt).toDateString() === new Date().toDateString()) {
+    const last = this.usageForToday();
+    if (!snapshot.ok && snapshot.code.startsWith('WORKER_') && last) {
       snapshot = {
-        ...this.lastUsage, refreshFailure: snapshot.message, durationMs: snapshot.durationMs,
-        providers: this.lastUsage.providers.map(provider => ({
+        ...last, refreshFailure: snapshot.message, durationMs: snapshot.durationMs,
+        providers: last.providers.map(provider => ({
           ...provider, stale: provider.stale || provider.lastSuccessAtMs !== undefined, status: 'error'
         }))
       };
-    } else {
-      this.lastUsage = undefined;
     }
+    this.lastUsage = snapshot.ok ? snapshot : undefined;
     if (view?.visible && this.webviewReady) {
       const message: ExtensionToWebviewMessage = { type: 'snapshot', ...snapshot };
       void view.webview.postMessage(message);
@@ -408,16 +443,23 @@ class UsageViewProvider implements vscode.Disposable {
     }
   }
 
-  private stopMonitoring(): void {
-    if (this.timer) clearInterval(this.timer);
+  private pauseTimer(): void {
+    clearTimeout(this.timer);
     this.timer = undefined;
+  }
+
+  private stopMonitoring(): void {
+    this.pauseTimer();
+    if (this.watchers.length) this.usageDirty = true;
     for (const watcher of this.watchers) watcher.dispose();
     this.watchers = [];
   }
 
-  private startMonitoring(): void {
-    if (this.timer || !this.settings.usageEnabled || !this.webviewReady || !this.view?.visible) return;
-    this.timer = setInterval(() => this.refreshIfReady(), this.settings.intervalMs);
+  private startMonitoring(delay = this.settings.intervalMs): void {
+    if (!this.settings.usageEnabled || !this.webviewReady || !this.view?.visible) return;
+    this.pauseTimer();
+    this.timer = setTimeout(() => this.refreshIfReady(), delay);
+    if (this.watchers.length) return;
     for (const { root, pattern } of this.settings.targets) {
       const watcher = vscode.workspace.createFileSystemWatcher(
         new vscode.RelativePattern(vscode.Uri.file(root), pattern)
@@ -463,7 +505,6 @@ class UsageViewProvider implements vscode.Disposable {
       this.startMonitoring();
       this.refreshIfReady();
     } else if (previous.intervalMs !== next.intervalMs) {
-      this.stopMonitoring();
       this.startMonitoring();
     }
     const customRoot = config.get<unknown>('collaborationDataDir', '');

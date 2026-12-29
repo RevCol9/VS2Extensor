@@ -362,7 +362,7 @@ exports.exercise = async (puppeteer, root, child) => {
     await delay(400);
     const reopenScans = scans() - beforeReopen;
     console.log('Reopened', warmMs, reopenScans);
-    assert.equal(reopenScans, 1);
+    assert.equal(reopenScans, 0, 'The hidden manual scan already produced a fresh snapshot');
 
     const explorer = '.action-label[aria-label^="Explorer ("]';
     const statusItem = '[id="revcol.extensor"] .statusbar-item-label';
@@ -383,7 +383,7 @@ exports.exercise = async (puppeteer, root, child) => {
     }
     warmTimes.sort((a, b) => a - b);
     const warmP50P95Max = [warmTimes[14], warmTimes[28], warmTimes[29]];
-    assert.equal(scans() - beforeReopen, 30);
+    assert.equal(scans() - beforeReopen, 0, 'Unchanged data must survive all 30 reopens without scanning');
     console.log('30 reopens', warmP50P95Max);
 
     // 98 new files plus two existing JSONL sessions, four existing requests across all sources.

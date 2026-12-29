@@ -18,7 +18,7 @@ const { outputFiles } = buildSync({
  * @param {Record<string, unknown>} [settings]
  */
 function host(t, collaboration, settings = {}) {
-  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: new Date(2026, 11, 29, 12).getTime() });
   const disposable = { dispose() {} };
   /** @type {Record<string, Function>} */
   const callbacks = {};
@@ -74,13 +74,13 @@ function host(t, collaboration, settings = {}) {
     scans.push(scope + (force ? '!' : ''));
     return new Promise(resolve => {
       callbacks.finish = (/** @type {unknown} */ value) => resolve(value ?? { ok: true, scope, providers: [],
-        data: { totalRequests: scope === 'all' ? 500 : 1, totalTokens: 10 } });
+        data: { generatedAt: Date.now(), totalRequests: scope === 'all' ? 500 : 1, totalTokens: 10 } });
     });
   }
   const require = createRequire(import.meta.url);
   const module = { exports: /** @type {any} */ ({}) };
   runInNewContext(outputFiles[0].text, {
-    module, process, console, Buffer, setInterval, clearInterval, setTimeout, clearTimeout,
+    module, process, console, Buffer, Date, setInterval, clearInterval, setTimeout, clearTimeout,
     require: (/** @type {string} */ id) => id === 'vscode' ? vscode : require(id)
   });
   let scope = '';
@@ -158,6 +158,8 @@ test('v0.6 disabling usage retires queued work and leaves the collaboration view
   assert.equal(messages.filter(m => m.type === 'collab.init').length, 1);
   view.visible = false;
   callbacks.visible();
+  assert.equal(watchers.size, count);
+  callbacks.dispose();
   assert.equal(watchers.size, 0);
 });
 
@@ -185,7 +187,8 @@ for (const running of [false, true]) {
     assert.equal(scans.at(-1), 'all!');
     callbacks.finish();
     await setImmediate();
-    assert.deepEqual(snapshots, running ? ['all', 'all'] : ['all']);
+    // Reloaded views can show the previous result before the manual refresh completes.
+    assert.deepEqual(snapshots, running ? ['all', 'all', 'all'] : ['all']);
     t.mock.timers.tick(300_000);
     assert.equal(scans.at(-1), 'all');
   });
@@ -443,20 +446,161 @@ test('R1 coalesces reveal, file bursts and forced refresh while discarding old s
   assert.equal(scans.length, 3);
 });
 
-test('a reopened sidebar waits for its own ready message before scanning', async t => {
-  const { callbacks, view, scans, snapshots } = host(t);
+test('a reopened sidebar receives the current result on ready without loading or repeating scans', async t => {
+  const { callbacks, view, scans, snapshots, messages, watchers } = host(t);
+  callbacks.finish();
+  await setImmediate();
+  const active = [...watchers];
+  for (let i = 0; i < 3; i++) {
+    view.visible = false;
+    callbacks.visible();
+    view.visible = true;
+    await callbacks['extensor.openDashboard']();
+    assert.equal(snapshots.length, i + 1);
+    const start = messages.length;
+    callbacks.message({ type: 'ready' });
+    assert.deepEqual(messages.slice(start).filter(m => m.type !== 'collab.init').map(m => m.type), ['snapshot']);
+    assert.equal(messages.at(-1).data.totalRequests, 500);
+    assert.deepEqual([...watchers], active);
+  }
+  assert.deepEqual(scans, ['all']);
+  assert.equal(snapshots.length, 4);
+});
+
+test('hidden writes trigger a single background update after replay, even before the interval', async t => {
+  const { callbacks, view, scans, messages } = host(t);
   callbacks.finish();
   await setImmediate();
   view.visible = false;
   callbacks.visible();
-  view.visible = true;
-  await callbacks['extensor.openDashboard']();
-  assert.deepEqual(scans, ['all']);
+  for (let i = 0; i < 100; i++) callbacks.change();
+  t.mock.timers.tick(5_000);
+  const start = messages.length;
   callbacks.message({ type: 'ready' });
+  assert.ok(!messages.slice(start).some(m => m.type === 'snapshot'));
+  assert.deepEqual(scans, ['all']);
+  view.visible = true;
+  callbacks.visible();
+  assert.deepEqual(messages.slice(start).filter(m => m.type !== 'collab.init').map(m => m.type), ['snapshot', 'loading']);
+  assert.equal(messages.at(-1).force, false);
   callbacks.finish();
   await setImmediate();
+  t.mock.timers.tick(5_000);
   assert.deepEqual(scans, ['all', 'all']);
+});
+
+test('switching views keeps a scan in progress and picks up later hidden changes', async t => {
+  const { callbacks, view, scans, snapshots, messages } = host(t);
+  view.visible = false;
+  callbacks.visible();
+  callbacks.change();
+  view.visible = true;
+  callbacks.visible();
+  callbacks.message({ type: 'ready' });
+  assert.equal(messages.at(-1).type, 'loading');
+  callbacks.finish();
+  await setImmediate();
+  assert.deepEqual(scans, ['all']);
+  assert.deepEqual(snapshots, ['all']);
+  t.mock.timers.tick(2_000);
+  assert.deepEqual(scans, ['all', 'all']);
+  view.visible = false;
+  callbacks.visible();
+  callbacks.finish();
+  await setImmediate();
+  assert.deepEqual(snapshots, ['all']);
+  view.visible = true;
+  callbacks.visible();
+  callbacks.message({ type: 'ready' });
   assert.deepEqual(snapshots, ['all', 'all']);
+  assert.deepEqual(scans, ['all', 'all']);
+});
+
+test('the new document keeps the last cards visible while changed files refresh in the background', async t => {
+  const { callbacks, view, scans } = host(t, undefined, { collaborationEnabled: false });
+  assert.doesNotMatch(view.webview.html.split('<script')[0], /class="spinner"/);
+  function result(tokens = 450) {
+    const now = Date.now();
+    const data = summarizeDashboard({ requests: [{ id: 'fixture', timestampMs: now, inputTokens: tokens }] }, { now });
+    return { ok: true, scope: 'all', providers: [], data };
+  }
+  callbacks.finish(result());
+  await setImmediate();
+  view.visible = false;
+  callbacks.visible();
+  callbacks.change();
+  view.visible = true;
+  callbacks.visible();
+  const get = connectSidebar(view.webview.html, callbacks);
+  assert.deepEqual(scans, ['all', 'all']);
+  assert.match(get('content').text, /Token 总量\s+450/);
+  assert.doesNotMatch(get('content').text, /正在扫描/);
+  assert.equal(get('refresh').disabled, false);
+  callbacks.finish(result(600));
+  await setImmediate();
+  assert.match(get('content').text, /Token 总量\s+600/);
+});
+
+test('reopening uses the remaining refresh interval and catches up after expiry', async t => {
+  const { callbacks, view, scans, messages } = host(t, undefined, { refreshIntervalMinutes: 1 });
+  callbacks.finish();
+  await setImmediate();
+  view.visible = false;
+  callbacks.visible();
+  t.mock.timers.tick(59_999);
+  view.visible = true;
+  callbacks.visible();
+  callbacks.message({ type: 'ready' });
+  assert.deepEqual(scans, ['all']);
+  t.mock.timers.tick(1);
+  assert.deepEqual(scans, ['all', 'all']);
+  callbacks.finish();
+  await setImmediate();
+  view.visible = false;
+  callbacks.visible();
+  t.mock.timers.tick(60_001);
+  assert.equal(scans.length, 2);
+  view.visible = true;
+  callbacks.visible();
+  callbacks.message({ type: 'ready' });
+  assert.equal(messages.at(-2).type, 'snapshot');
+  assert.equal(scans.length, 3);
+});
+
+for (const reason of ['date', 'workspace', 'source', 'scope', 'disabled']) {
+  test('never replays a previous usage result after changing ' + reason + ' while hidden', async t => {
+    const { callbacks, view, configure, scans, snapshots } = host(t);
+    callbacks.finish();
+    await setImmediate();
+    view.visible = false;
+    callbacks.visible();
+    if (reason === 'date') t.mock.timers.tick(24 * 60 * 60_000);
+    if (reason === 'workspace') callbacks.folders();
+    if (reason === 'source') configure('includeCodex', false);
+    if (reason === 'scope') configure('usageScope', 'current');
+    if (reason === 'disabled') configure('usageEnabled', false);
+    view.visible = true;
+    callbacks.visible();
+    callbacks.message({ type: 'ready' });
+    assert.deepEqual(snapshots, ['all']);
+    assert.deepEqual(scans, reason === 'disabled' ? ['all'] : ['all', reason === 'scope' ? 'current' : 'all']);
+  });
+}
+
+test('reopening after a worker failure preserves the stale warning while retrying', async t => {
+  const { callbacks, view, messages, scans } = host(t);
+  callbacks.finish();
+  await setImmediate();
+  callbacks.message({ type: 'refresh' });
+  callbacks.finish({ ok: false, code: 'WORKER_TIMEOUT', message: 'timeout', durationMs: 5 });
+  await setImmediate();
+  view.visible = false;
+  callbacks.visible();
+  view.visible = true;
+  callbacks.visible();
+  callbacks.message({ type: 'ready' });
+  assert.equal(messages.at(-2).refreshFailure, 'timeout');
+  assert.deepEqual(scans, ['all', 'all!', 'all']);
 });
 
 test('R1 suppresses late results for both the sidebar and status bar', async t => {

@@ -158,6 +158,8 @@ Pairing uses the tool's environment or default root independently of usage setti
 
 `extensor.includeAntigravity` (desktop), `extensor.includeCli`, `extensor.includeCodex` and `extensor.includeClaude` are independent and default to enabled. Turning off all sources stops scanning. `extensor.usageScope` defaults to `current` and also accepts `all`. `extensor.refreshIntervalMinutes` defaults to 5 and accepts 1–60. Manual refresh in the sidebar reloads progress and forces a scan for enabled modules. File events are coalesced for two seconds after a scan.
 
+When you switch to another sidebar, a scan already in progress can finish. Timed refreshes pause and file watchers only flag changes. When you return, Extensor immediately shows the last result from today in this VS Code session. If a log changed or a refresh is due, the figures update in the background. A new day, workspace, usage scope or set of active sources requires a fresh scan.
+
 ## Storage and troubleshooting
 
 The collaboration database lives at `plugin_data/extensor/collaboration/v1/<projectId>/state.sqlite` below the selected data root. Usage caches stay under each source's `plugin_data/extensor/`.

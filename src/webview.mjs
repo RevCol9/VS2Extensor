@@ -89,9 +89,7 @@ export function getWebviewHtml(nonce, options = {}) {
       </div>
       <span id="scope-meta" class="scope-meta"></span>
     </div>
-    <div id="content" class="content">
-      <div class="loading"><span class="spinner"></span><span>${t('正在扫描本地用量...', 'Scanning local usage…')}</span></div>
-    </div>
+    <div id="content" class="content"></div>
     <div id="footer" class="footer"></div>
     </div>
   </section>

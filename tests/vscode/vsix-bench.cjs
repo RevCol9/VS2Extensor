@@ -398,7 +398,12 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
     const p03Large100kColdMs = heavyScanMeta.durationMs;
 
     // Switch back to sample S codex dir before lifecycle cycles
+    const beforeReturn = (await h.hostCall('metrics')).scanCount;
     await h.hostCall('updateSetting', { key: 'extensor.codexDataDir', value: paths.codexSmall });
+    await h.wait('sample S restored before reopens', async () => {
+      const m = await h.hostCall('metrics');
+      return m.scanCount > beforeReturn && m.lastScan?.totalRequests === 10_000;
+    });
     await frame.click('#tab-sessions');
     await waitText(h.wait, frame, '组内会话', 'back to sessions for P07');
 
@@ -421,6 +426,9 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
       await waitText(h.wait, frame, '组内会话', 'reopen ' + i);
       if (i === 14) memMid = await h.hostCall('metrics');
     }
+
+    const reopenScans = (await h.hostCall('metrics')).scanCount - memStart.scanCount;
+    assert.equal(reopenScans, 0, 'Reopening unchanged usage started a redundant scan');
 
     // Wait for each project to render. Programmatic changes also fire on disabled selects.
     for (let i = 0; i < 10; i++) {
@@ -487,6 +495,7 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
       },
       p07: {
         viewReopenCycles: 30,
+        reopenScans,
         rootSwitches: 10,
         memStart: { heapUsedMB: memStart.heapUsedMB, rssMB: memStart.rssMB, liveWorkers: memStart.liveWorkers },
         memMid: { heapUsedMB: memMid.heapUsedMB, rssMB: memMid.rssMB, liveWorkers: memMid.liveWorkers },
