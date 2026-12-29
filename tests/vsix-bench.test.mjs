@@ -9,6 +9,7 @@ import { runInNewContext } from 'node:vm';
 import { buildSync } from 'esbuild';
 import { readUsageSnapshot } from '../src/provider';
 import { discoverHistory, readHistory } from '../src/collaboration/adapters/history';
+import { ownWindowsFixture } from './fixtures/windows-owner.mjs';
 
 const require = createRequire(import.meta.url);
 const { waitForScan, measureSampleS, seedHistory } = require('./vscode/vsix-bench.cjs');
@@ -39,6 +40,7 @@ test('M11 pre-install fixtures expose only the two visible messages from each se
     'antigravity-app': join(root, 'desktop'), agy: join(root, 'cli')
   };
   const originals = seedHistory(homes, cwd);
+  await ownWindowsFixture(root);
   const signal = new AbortController().signal;
   for (const tool of /** @type {const} */ (['codex', 'claude-code', 'antigravity-app', 'agy'])) {
     const scope = { home: homes[tool], root: cwd, workspaceFolders: [{ path: cwd }] };

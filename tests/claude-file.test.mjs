@@ -6,6 +6,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { claudeInstallation, pairClaudeFile } from '../src/collaboration/adapters/claude-file';
 import { canonical, currentUser } from '../src/collaboration/adapters/codex-file';
+import { ownWindowsFixture } from './fixtures/windows-owner.mjs';
 
 const signal = new AbortController().signal;
 
@@ -15,30 +16,35 @@ function jsonl(...rows) {
 }
 
 /** @param {import('node:test').TestContext} t */
-async function fixture(t) {
+async function fixture(t, longPath = false) {
   const scratch = join(await realpath(fileURLToPath(new URL('..', import.meta.url))), '.vscode-test');
   await mkdir(scratch, { recursive: true });
   assert.equal(await realpath(scratch), scratch);
   const base = await mkdtemp(join(scratch, 'm86-pair-'));
   t.after(() => rm(base, { recursive: true, force: true, maxRetries: 5 }));
   const root = join(base, 'Workspace');
-  const home = join(base, "config [test] $x's");
-  const folder = join(home, 'projects', canonical(root).replace(/[^a-z0-9]/gi, '-'));
+  const home = longPath ? join(base, 'a'.repeat(120), 'b'.repeat(120), 'config') : join(base, "config [test] $x's");
+  const folder = join(home, 'projects', longPath ? 'workspace' : canonical(root).replace(/[^a-z0-9]/gi, '-'));
   await Promise.all([mkdir(root), mkdir(folder, { recursive: true })]);
   const sessionId = randomUUID();
   const file = join(folder, sessionId + '.jsonl');
+  const second = join(folder, randomUUID() + '.jsonl');
+  if (process.platform === 'win32') {
+    // Subsequent writes truncate the same files, preserving their owners.
+    await Promise.all([writeFile(file, ''), writeFile(second, '')]);
+    await ownWindowsFixture(base, [root, file, second]);
+  }
   const route = { type: 'api-request-route', sessionId, credential: 'synthetic-credential' };
   const queue = { type: 'queue-operation', sessionId, content: 'synthetic-queue-content' };
   const user = { type: 'user', sessionId, cwd: root, isSidechain: false, entrypoint: 'sdk-cli',
     version: '2.1.358', message: { content: 'synthetic-message' } };
-  return { base, root, home, folder, file, route, queue, user };
+  return { base, root, home, folder, file, second, route, queue, user };
 }
 
 test('M08-06 Claude 2.1.358 pairs only the selected root and returns no transcript or path', async t => {
-  const { root, home, folder, file, route, queue, user } = await fixture(t);
+  const { root, home, file, second, route, queue, user } = await fixture(t);
   const contents = jsonl(route, queue, queue, user) + 'not another header\n';
-  const other = { ...user, sessionId: randomUUID() };
-  const second = join(folder, other.sessionId + '.jsonl');
+  const other = { ...user, sessionId: basename(second, '.jsonl') };
   await Promise.all([writeFile(file, contents), writeFile(second, jsonl(other))]);
   const installationId = createHash('sha256').update(JSON.stringify([currentUser(), canonical(home)])).digest('hex');
   assert.equal(await claudeInstallation(home), installationId);
@@ -53,11 +59,7 @@ test('M08-06 Claude 2.1.358 pairs only the selected root and returns no transcri
 test('M08-06 Claude verifies Windows ownership for long configuration and transcript paths', {
   skip: process.platform !== 'win32'
 }, async t => {
-  const { base, root, user } = await fixture(t);
-  const home = join(base, 'a'.repeat(120), 'b'.repeat(120), 'config');
-  const folder = join(home, 'projects', 'workspace');
-  const file = join(folder, user.sessionId + '.jsonl');
-  await mkdir(folder, { recursive: true });
+  const { root, home, file, user } = await fixture(t, true);
   await writeFile(file, jsonl(user));
   assert.ok(home.length > 260);
   const installationId = await claudeInstallation(home);

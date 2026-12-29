@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { historyWorkspaces } from '../src/collaboration/adapters/history-workspace';
 import { stamp } from '../src/collaboration/adapters/history-jsonl';
+import { ownWindowsFixture } from './fixtures/windows-owner.mjs';
 
 const worker = resolve('dist/pairing-worker.cjs');
 const signal = new AbortController().signal;
@@ -55,6 +56,7 @@ test('offline Antigravity metadata reads nested and legacy local workspaces with
   const many = add(Buffer.concat([field(1, field(1, project)), field(1, field(2, home))]));
   const legacy = add(field(7, project.replaceAll('\\', '/')));
   const absent = randomUUID();
+  await ownWindowsFixture(home);
   const initial = await readFile(path(one));
   const files = await readdir(conversations);
   const result = await historyWorkspaces(home, [one, many, legacy, absent], signal, worker);
@@ -90,6 +92,7 @@ test('unreadable or hot databases cannot silently fall back to a weaker project 
     computed.exec("CREATE TABLE trajectory_metadata_blob(id PRIMARY KEY, data AS (X'" +
       valid.toString('hex') + "')); INSERT INTO trajectory_metadata_blob(id) VALUES ('main')");
   } finally { computed.close(); }
+  await ownWindowsFixture(home);
   await Promise.all([
     writeFile(path(wal) + '-wal', 'active'), writeFile(path(journal) + '-journal', 'hot'),
     link(path(db), path(alias))
@@ -128,6 +131,7 @@ test('agy database identity rejects renamed roots and child metadata before a tr
     add(Buffer.concat([workspace, Buffer.from([0x88, 1, 1])])), // Field 17, depth 1.
     add(Buffer.concat([workspace, field(6, id), field(6, randomUUID())]))
   ];
+  await ownWindowsFixture(home);
   const result = await historyWorkspaces(home, [id, ...blocked], signal, worker);
   assert.deepEqual(result.get(id), [project]);
   for (const child of blocked) assert.deepEqual(result.get(child), []);
