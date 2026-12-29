@@ -50,6 +50,24 @@ test('M08-06 Claude 2.1.358 pairs only the selected root and returns no transcri
   assert.equal(await readFile(file, 'utf8'), contents);
 });
 
+test('M08-06 Claude verifies Windows ownership for long configuration and transcript paths', {
+  skip: process.platform !== 'win32'
+}, async t => {
+  const { base, root, user } = await fixture(t);
+  const home = join(base, 'a'.repeat(120), 'b'.repeat(120), 'config');
+  const folder = join(home, 'projects', 'workspace');
+  const file = join(folder, user.sessionId + '.jsonl');
+  await mkdir(folder, { recursive: true });
+  await writeFile(file, jsonl(user));
+  assert.ok(home.length > 260);
+  const installationId = await claudeInstallation(home);
+  assert.ok(installationId);
+  assert.deepEqual(await pairClaudeFile(root, home, file, signal), {
+    adapterId: 'claude-code', environmentId: 'local:win32', installationId,
+    nativeSessionId: user.sessionId, nativeAgentId: null
+  });
+});
+
 test('M08-06 Claude rejects partial, conflicting, cross-project and child identities before a good row', async t => {
   const { root, home, file, route, queue, user } = await fixture(t);
   const other = randomUUID();

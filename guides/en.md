@@ -113,6 +113,8 @@ Choose separate profiles for Antigravity desktop and agy CLI. Both support local
 
 Open Statistics (`统计`). Choose Current workspace (`当前工作区`) or All projects (`全局`), then all dates, seven days, today, or one day. Explore requests, tokens, cache reuse, errors, tools and models. Creating a group is optional. Usage is based on local records and cannot establish how many tokens a handoff saved.
 
+**Cache reuse** divides cached input tokens by total input tokens (cached plus uncached). With no input, the card shows Unknown (`未知`). With input and no cache hits, it shows 0.0%. The chart leaves gaps for periods without input and excludes those periods from its average and peak.
+
 Workspace attribution uses the project path in the log. A record under overlapping roots is counted once. Switch to All projects when a tool omits the path. Within each of Codex and Claude Code, copies of the same request are merged when the log provides stable session and request identifiers.
 
 An unavailable or damaged source may retain its last trusted data while other sources update. Check the stale or incomplete indicator. A successful scan of an empty directory counts as zero. Full snapshots live in memory, scoped to the source, directory and workspace selection. Codex and Claude Code also cache per file. Retry after fixing the source.

@@ -79,7 +79,8 @@ export interface UsageRangeSummary {
   cacheReadTokens: number;
   outputTokens: number;
   totalTokens: number;
-  cacheHitRate: number;
+  /** Null when no input tokens are available to measure cache reuse. */
+  cacheHitRate: number | null;
   errorRate: number;
   sources: SourceSummary[];
   models: ModelSummary[];
@@ -168,9 +169,10 @@ export function sumTokens(
 export function calculateCacheHitRate(
   inputTokens: number,
   cacheReadTokens: number
-): number {
-  const eligibleTokens = nonNegativeNumber(inputTokens) + nonNegativeNumber(cacheReadTokens);
-  return eligibleTokens > 0 ? nonNegativeNumber(cacheReadTokens) / eligibleTokens : 0;
+): number | null {
+  const cached = nonNegativeNumber(cacheReadTokens);
+  const eligibleTokens = nonNegativeNumber(inputTokens) + cached;
+  return eligibleTokens > 0 ? cached / eligibleTokens : null;
 }
 
 export function calculateErrorRate(

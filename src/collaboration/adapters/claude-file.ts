@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep, toNamespacedPath } from 'node:path';
 import { promisify } from 'node:util';
 import { canonical, currentUser } from './codex-file';
 import type { NativeSource } from '../storage/store-bindings';
@@ -42,7 +42,8 @@ async function installationId(directory: string, entries: string[] = [], signal?
     const { stdout } = await promisify(execFile)(shell, ['-NoProfile', '-NonInteractive', '-Command', check], {
       cwd: SystemRoot, windowsHide: true, timeout: 5000, maxBuffer: 1024, signal,
       env: { SystemRoot, WINDIR: SystemRoot, TEMP, TMP, PSModuleAnalysisCachePath: 'NUL',
-        EXTENSOR_PATHS: [directory, ...entries].join('|') }
+        // Windows PowerShell's ACL API needs extended paths beyond MAX_PATH.
+        EXTENSOR_PATHS: [directory, ...entries].map(toNamespacedPath).join('|') }
     });
     if (stdout !== 'ok') return;
   }

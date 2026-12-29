@@ -39,7 +39,7 @@ test('wraps a snapshot scan in the worker response protocol', async () => {
       cacheReadTokens: 0,
       outputTokens: 0,
       totalTokens: 0,
-      cacheHitRate: 0,
+      cacheHitRate: null,
       errorRate: 0,
       sources: [],
       models: [],
@@ -54,5 +54,6 @@ test('wraps a snapshot scan in the worker response protocol', async () => {
   assert.equal(response.type, 'result');
   assert.equal(response.requestId, 'request-1');
   assert.equal(response.snapshot.ok, true);
+  assert.equal(response.snapshot.data.cacheHitRate, null);
   assert.equal(response.snapshot.durationMs, 12);
 });

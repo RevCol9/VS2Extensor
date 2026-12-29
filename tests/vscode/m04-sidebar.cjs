@@ -424,9 +424,9 @@ exports.exerciseMain = async (puppeteer, root, child) => {
     const selectRootByLabel = async label => {
       const switched = await frame.evaluate(targetLabel => {
         const sel = document.querySelector('#context-bar select[aria-label="选择项目工作区"]');
-        if (!sel) return false;
+        if (!sel || sel.disabled) return false;
         const opt = Array.from(sel.options).find(o => o.textContent?.trim() === targetLabel);
-        if (!opt) return false;
+        if (!opt || opt.selected) return false;
         sel.value = opt.value;
         sel.dispatchEvent(new Event('change'));
         return true;
@@ -438,10 +438,11 @@ exports.exerciseMain = async (puppeteer, root, child) => {
     await selectRootByLabel('root-b');
     await waitText(h.wait, frame, '尚未创建协作组', 'root-b isolated empty state');
 
-    // Rapidly toggle roots 10 times
+    // Verify that every switch completed before using the selector again.
     for (let i = 0; i < 10; i++) {
-      await selectRootByLabel(i % 2 === 0 ? 'root-a' : 'root-b');
-      await delay(40);
+      const toA = i % 2 === 0;
+      await selectRootByLabel(toA ? 'root-a' : 'root-b');
+      await waitText(h.wait, frame, toA ? '算法研发组' : '尚未创建协作组', 'root switch ' + (i + 1));
     }
     // Settle back on root-a
     await selectRootByLabel('root-a');

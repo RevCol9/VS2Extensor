@@ -117,7 +117,20 @@ test('handles an empty dashboard', () => {
   const summary = summarizeDashboard({ requests: [] }, { now: 1 });
   assert.equal(summary.totalRequests, 0);
   assert.equal(summary.totalTokens, 0);
-  assert.equal(summary.cacheHitRate, 0);
+  assert.equal(summary.cacheHitRate, null);
   assert.deepEqual(summary.models, []);
   assert.deepEqual(summary.days, []);
+});
+
+test('cache reuse distinguishes output-only ranges from zero hits and weights eligible tokens', () => {
+  const now = new Date(2026, 11, 12, 12).getTime();
+  const day = 24 * 60 * 60 * 1000;
+  const summary = summarizeDashboard({ requests: [
+    { id: 'old', timestampMs: now - 10 * day, inputTokens: 100, cacheReadTokens: 300, outputTokens: 50 },
+    { id: 'miss', timestampMs: now - day, inputTokens: 100, cacheReadTokens: 0 },
+    { id: 'output', timestampMs: now, outputTokens: 10 }
+  ] }, { now });
+  assert.equal(summary.ranges?.today.cacheHitRate, null);
+  assert.equal(summary.ranges?.['7d'].cacheHitRate, 0);
+  assert.equal(summary.ranges?.all.cacheHitRate, 300 / 500);
 });

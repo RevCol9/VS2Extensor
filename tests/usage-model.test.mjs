@@ -85,7 +85,9 @@ test('normalizes CLI aliases and sanitizes invalid token values', () => {
 test('calculates shared usage and query metrics', () => {
   assert.equal(sumTokens(100, 50, 25), 175);
   assert.equal(calculateCacheHitRate(100, 50), 50 / 150);
-  assert.equal(calculateCacheHitRate(0, 0), 0);
+  assert.equal(calculateCacheHitRate(0, 0), null);
+  assert.equal(calculateCacheHitRate(100, 0), 0);
+  assert.equal(calculateCacheHitRate(0, 100), 1);
   assert.equal(calculateErrorRate(2, 8), 0.25);
   assert.equal(calculateErrorRate(1, 0), 0);
   assert.equal(

@@ -165,8 +165,12 @@ function planImport(ctx: StoreContext, groupId: string, document: MemoryTransfer
     }
     if (pending.size === before) return blocked('前置约定存在循环依赖。');
   }
-  const exists = ctx.database.prepare('SELECT 1 FROM revisions WHERE group_id = ? AND subject = ? LIMIT 1');
-  const conflicts = items.map(item => item.subject).filter(key => exists.get(groupId, key));
+  // Check the full history once per phase and keep the import order even for repeated revisions.
+  const conflicts = ctx.database.prepare(`
+    SELECT k.value AS subject FROM json_each(?) AS k
+    WHERE EXISTS (SELECT 1 FROM revisions WHERE group_id = ? AND subject = k.value)
+    ORDER BY k.key
+  `).all(JSON.stringify(items.map(item => item.subject)), groupId).map(row => text(row.subject));
   return { document: { format, items }, conflicts };
 }
 
@@ -203,7 +207,11 @@ export function importMemory(ctx: StoreContext, input: ImportMemoryInput): Stora
     for (const item of items) {
       const seq = last + seqs.size + 1;
       insert.run(groupId, seq, item.subject, item.topic, item.title, item.body, Number(item.risk === 'critical'), now);
-      for (const key of item.requires) edge.run(groupId, seq, seqs.get(key)!);
+      for (const key of item.requires) {
+        const required = seqs.get(key);
+        if (required === undefined) return invalidInput('Missing prerequisite in import order.');
+        edge.run(groupId, seq, required);
+      }
       seqs.set(item.subject, seq);
     }
     return changed(resultRef([groupId, items.length]));

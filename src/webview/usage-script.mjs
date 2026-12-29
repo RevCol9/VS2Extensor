@@ -74,7 +74,7 @@ export const USAGE_CLIENT_SCRIPT = `
       top.append(meta);
       card.append(top);
       const spark = element('div', 'metric-spark');
-      spark.append(buildSparklineSvg(config.series, config.color, config.fixedMax));
+      if (config.series) spark.append(buildSparklineSvg(config.series, config.color, config.fixedMax));
       card.append(spark);
       return card;
     }
@@ -243,14 +243,15 @@ export const USAGE_CLIENT_SCRIPT = `
       const reqSeries = points.map(p => p.requests);
       const tokSeries = points.map(p => p.tokens);
       const cacheSeries = points.map(p => {
-        const denom = (p.inputTokens || 0) + (p.cacheReadTokens || 0);
-        return denom > 0 ? (p.cacheReadTokens || 0) / denom : 0;
+        const eligible = p.inputTokens + p.cacheReadTokens;
+        return eligible > 0 ? p.cacheReadTokens / eligible : null;
       });
+      const cacheSamples = cacheSeries.filter(rate => rate !== null);
       const errSeries = points.map(p => p.requests > 0 ? (p.errors || 0) / p.requests : 0);
 
       const reqSpk = sparkStats(reqSeries, v => compactNumber(Math.round(v)));
       const tokSpk = sparkStats(tokSeries, v => compactNumber(Math.round(v)));
-      const cacheSpk = sparkStats(cacheSeries, v => formatPercent(v));
+      const cacheSpk = cacheSamples.length ? sparkStats(cacheSamples, formatPercent) : { avg: '未知', peak: '未知' };
       const errSpk = sparkStats(errSeries, v => formatPercent(v));
 
       const grid = element('div', 'metric-grid');
@@ -275,10 +276,10 @@ export const USAGE_CLIENT_SCRIPT = `
         }),
         metricCard({
           label: '缓存复用',
-          value: formatPercent(rangeData.cacheHitRate),
-          detail: '命中 ' + compactNumber(rangeData.cacheReadTokens),
+          value: rangeData.cacheHitRate == null ? '未知' : formatPercent(rangeData.cacheHitRate),
+          detail: rangeData.cacheHitRate == null ? '暂无输入 Token' : '命中 ' + compactNumber(rangeData.cacheReadTokens),
           color: 'var(--vscode-charts-purple, var(--vscode-charts-blue))',
-          series: cacheSeries,
+          series: cacheSamples.length ? cacheSeries : null,
           fixedMax: 1,
           avgText: cacheSpk.avg,
           peakText: cacheSpk.peak

@@ -4,6 +4,7 @@ import { buildSync } from 'esbuild';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import { setImmediate } from 'node:timers/promises';
+import { summarizeDashboard } from '../src/summary';
 import { USAGE_CLIENT_SCRIPT } from '../src/webview/usage-script.mjs';
 
 const { outputFiles } = buildSync({
@@ -103,9 +104,11 @@ function sidebar() {
   const nodes = new Map();
   class Node {
     id = '';
+    tagName = '';
     textContent = '';
     value = '';
     disabled = false;
+    style = {};
     classList = { add() {}, remove() {} };
     listeners = new Map();
     /** @type {Node[]} */
@@ -113,6 +116,8 @@ function sidebar() {
     get firstChild() { return this.childNodes[0]; }
     /** @returns {string} */
     get text() { return [this.textContent, ...this.childNodes.map(child => child.text)].join(' '); }
+    /** @returns {string[]} */
+    get tags() { return [this.tagName, ...this.childNodes.flatMap(child => child.tags)]; }
     setAttribute() {}
     focus() {}
     /** @param {Node[]} children */
@@ -120,7 +125,8 @@ function sidebar() {
       this.childNodes.push(...children);
       for (const child of children) if (child.id) nodes.set(child.id, child);
     }
-    replaceChildren() { this.childNodes.length = 0; }
+    /** @param {Node[]} children */
+    replaceChildren(...children) { this.childNodes.length = 0; this.append(...children); }
     /** @param {string} event @param {Function} handler */
     addEventListener(event, handler) { this.listeners.set(event, handler); }
     click() {
@@ -133,8 +139,57 @@ function sidebar() {
     if (!nodes.has(id)) nodes.set(id, new Node());
     return nodes.get(id);
   }
-  return { getElementById, createElement: () => new Node(), querySelector: () => null, querySelectorAll: () => [] };
+  return {
+    getElementById, createElement: () => new Node(),
+    createElementNS: (/** @type {string} */ _ns, /** @type {string} */ tagName) => Object.assign(new Node(), { tagName }),
+    querySelector: () => null, querySelectorAll: () => []
+  };
 }
+
+/** @param {string} html @param {Record<string, Function>} callbacks */
+function connectSidebar(html, callbacks) {
+  const document = sidebar();
+  const script = html.match(/<script\b[^>]*>([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(script);
+  runInNewContext(script, {
+    document, crypto, setTimeout, clearTimeout,
+    window: { addEventListener(/** @type {string} */ type, /** @type {Function} */ fn) {
+      if (type === 'message') callbacks.receive = fn;
+    } },
+    acquireVsCodeApi: () => ({ postMessage: callbacks.message, getState() {}, setState() {} })
+  });
+  return document.getElementById;
+}
+
+test('M10-03 cache card shows unknown without inputs and excludes those days from averages', t => {
+  const { callbacks, view } = host(t);
+  const get = connectSidebar(view.webview.html, callbacks);
+  const now = new Date(2026, 11, 12, 12).getTime();
+  const day = 24 * 60 * 60 * 1000;
+  const output = { id: 'output', timestampMs: now - day, outputTokens: 10 };
+  const miss = { id: 'miss', timestampMs: now, inputTokens: 100 };
+  const hit = { id: 'hit', timestampMs: now - 2 * day, inputTokens: 100, cacheReadTokens: 300, outputTokens: 50 };
+  /** @param {(typeof output | typeof miss | typeof hit)[]} requests */
+  function render(requests) {
+    const data = summarizeDashboard({ requests }, { now });
+    callbacks.receive({ data: { type: 'snapshot', ok: true, scope: 'all', providers: [], data } });
+    const card = get('content').firstChild.childNodes.find(node => node.text.includes('缓存复用'));
+    assert.ok(card);
+    return { text: card.text.replace(/\s+/g, ' '), tags: card.tags };
+  }
+  for (const requests of [[], [output]]) {
+    const empty = render(requests);
+    assert.match(empty.text, /缓存复用 未知 .*均值 未知 峰值 未知/);
+    assert.ok(!empty.tags.includes('svg'));
+  }
+  assert.match(render([miss]).text, /缓存复用 0\.0% .*均值 0\.0% 峰值 0\.0%/);
+  assert.match(render([hit]).text, /缓存复用 75\.0%/);
+  assert.match(get('content').text, /Token 总量\s+450/);
+  const mixed = render([hit, output, miss]);
+  assert.match(mixed.text, /缓存复用 60\.0% .*均值 37\.5% 峰值 75\.0%/);
+  assert.equal(mixed.tags.filter(tag => tag === 'circle').length, 2);
+  assert.ok(!mixed.tags.includes('path'));
+});
 
 for (const entry of ['extensor.refresh', 'webview']) {
   test('R03 ' + entry + ' refreshes receipts during an automatic scan and preserves unsaved input', async t => {
@@ -153,17 +208,7 @@ for (const entry of ['extensor.refresh', 'webview']) {
           } } };
       }
     });
-    const document = sidebar();
-    const get = document.getElementById;
-    const script = view.webview.html.match(/<script\b[^>]*>([\s\S]*?)<\/script>/)?.[1];
-    assert.ok(script);
-    runInNewContext(script, {
-      document, crypto, setTimeout, clearTimeout,
-      window: { addEventListener(/** @type {string} */ type, /** @type {Function} */ fn) {
-        if (type === 'message') callbacks.receive = fn;
-      } },
-      acquireVsCodeApi: () => ({ postMessage: callbacks.message, getState() {}, setState() {} })
-    });
+    const get = connectSidebar(view.webview.html, callbacks);
     await setImmediate();
     assert.match(get('collab-stats-slot').text, /0 \/ 1 已确认接收/);
     assert.match(get('collab-main').text, /1 项待确认/);

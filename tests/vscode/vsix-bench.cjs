@@ -124,9 +124,9 @@ async function waitText(wait, frame, expected, label, timeout = 20000) {
 async function selectRoot(frame, label) {
   const ok = await frame.evaluate(target => {
     const sel = document.querySelector('#context-bar select[aria-label="选择项目工作区"]');
-    if (!(sel instanceof HTMLSelectElement)) return false;
+    if (!(sel instanceof HTMLSelectElement) || sel.disabled) return false;
     const opt = Array.from(sel.options).find(o => o.textContent?.trim() === target);
-    if (!opt) return false;
+    if (!opt || opt.selected) return false;
     sel.value = opt.value;
     sel.dispatchEvent(new Event('change'));
     return true;
@@ -422,13 +422,13 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
       if (i === 14) memMid = await h.hostCall('metrics');
     }
 
-    // 10 rapid root switches between Sample S and Sample L
+    // Wait for each project to render. Programmatic changes also fire on disabled selects.
     for (let i = 0; i < 10; i++) {
-      await selectRoot(frame, i % 2 === 0 ? 'root-l' : 'root-s');
-      await delay(50);
+      const large = i % 2 === 0;
+      const target = large ? 'root-l' : 'root-s';
+      await selectRoot(frame, target);
+      await waitText(h.wait, frame, large ? '100 个成员' : '10 个成员', 'P07 switch ' + (i + 1) + ' to ' + target);
     }
-    await selectRoot(frame, 'root-s');
-    await waitText(h.wait, frame, '10 个成员', 'settled on root-s after 10 switches');
     const memEnd = await h.hostCall('metrics');
 
     assert.ok(memEnd.liveWorkers <= 2, 'Live workers leaked: ' + JSON.stringify(memEnd));

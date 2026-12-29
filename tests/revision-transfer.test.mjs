@@ -5,7 +5,7 @@ import { CollaborationStore } from '../src/collaboration/storage/store';
 import {
   isImportMemoryInput, isMemoryTransfer, isMemoryTransferQuery, maxTransferBytes
 } from '../src/collaboration/storage/store-transfer';
-import { projectId, seed } from './fixtures/collaboration-scale.mjs';
+import { projectId, seed, traceStatements } from './fixtures/collaboration-scale.mjs';
 
 /** @typedef {import('../src/collaboration/storage/store-transfer').MemoryTransfer} MemoryTransfer */
 /** @typedef {MemoryTransfer['items'][number]} Item */
@@ -167,6 +167,26 @@ test('M09-06 conflicts, duplicates, cycles, missing edges and stale previews blo
   assert.equal(revision(), current);
   assert.equal(ok(store.hasCommand(scope.requestId)).data, false);
   assert.equal(ok(store.listRevisions('main')).data.length, 2);
+});
+
+test('M09-06 batches exact historical conflicts in dependency order for both preview and commit', t => {
+  const { db, store, publish, revision } = setup(t);
+  publish('a');
+  publish('z');
+  publish('z', { baseSeq: 2 });
+  ok(store.withdrawRevision({ requestId: 'withdraw', groupId: 'main', seq: 3 }));
+  publish('foreign', { groupId: 'other' });
+  const document = doc(item('a', ['z']), item('Z'), item('foreign'), item('z'),
+    ...Array.from({ length: 96 }, (_, i) => item('key.' + i)));
+  const input = { groupId: 'main', expectedStateRevision: revision(), document };
+  const { calls, plans } = traceStatements(db);
+  const reads = () => calls.filter(sql => /\brevisions\b/i.test(sql)).length;
+  assert.deepEqual(ok(store.previewMemoryTransfer(input)).data.conflicts, ['z', 'a']);
+  const previewReads = reads();
+  const result = store.importMemory({ ...input, requestId: 'conflict' });
+  assert.ok(!result.ok && result.code === 'REVISION_CONFLICT');
+  assert.deepEqual([previewReads, reads() - previewReads], [1, 1]);
+  assert.match(plans().flat().join('\n'), /revisions_by_subject .*group_id=\? AND subject=\?/);
 });
 
 test('M09-06 rejects sensitive content without reflecting it', t => {

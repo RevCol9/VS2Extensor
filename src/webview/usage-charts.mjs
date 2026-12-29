@@ -64,7 +64,7 @@ export const USAGE_CHARTS_SCRIPT = `
         'aria-hidden': 'true'
       });
 
-      const clean = values.map(v => Math.max(0, Number(v) || 0));
+      const clean = values.filter(v => v !== null).map(v => Math.max(0, Number(v) || 0));
       const peak = Math.max(0, ...clean);
       const maxVal = fixedMax !== undefined ? Math.max(fixedMax, peak) : (peak > 0 ? peak * 1.12 : 1);
       const mean = clean.length ? clean.reduce((a, b) => a + b, 0) / clean.length : 0;
@@ -86,8 +86,11 @@ export const USAGE_CHARTS_SCRIPT = `
         'stroke-dasharray': '2.5 2.5', 'vector-effect': 'non-scaling-stroke'
       }));
 
-      if (clean.length > 0 && peak > 0) {
-        const coords = mapSeriesToCoords(clean, width, topPad, bottomY, maxVal);
+      function drawSegment(coords) {
+        if (coords.length === 1) {
+          svg.append(svgEl('circle', { cx: coords[0].x, cy: coords[0].y, r: 2, fill: colorVar }));
+          return;
+        }
         const linePath = buildSmoothLinePath(coords, topPad, bottomY);
         const areaPath = linePath +
           ' L ' + coords[coords.length - 1].x.toFixed(1) + ' ' + height +
@@ -98,6 +101,19 @@ export const USAGE_CHARTS_SCRIPT = `
           'stroke-width': '1.6', 'stroke-linecap': 'round',
           'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke'
         }));
+      }
+
+      if (clean.length < values.length) {
+        // Keep empty buckets on the time axis without drawing a line through them.
+        const coords = mapSeriesToCoords(values, width, topPad, bottomY, maxVal);
+        let start = 0;
+        for (let i = 0; i <= values.length; i++) {
+          if (i < values.length && values[i] !== null) continue;
+          if (i > start) drawSegment(coords.slice(start, i));
+          start = i + 1;
+        }
+      } else if (peak > 0) {
+        drawSegment(mapSeriesToCoords(clean, width, topPad, bottomY, maxVal));
       } else {
         svg.append(svgEl('line', {
           x1: 0, y1: bottomY, x2: width, y2: bottomY,
