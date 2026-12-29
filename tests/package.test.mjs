@@ -43,6 +43,16 @@ test('v0.6 module controls have safe defaults and every manifest label is transl
   }
 });
 
+test('only trusted workspaces can override local usage data directories', async () => {
+  const manifest = JSON.parse(await readFile('package.json', 'utf8'));
+  const trust = manifest.capabilities.untrustedWorkspaces;
+  assert.equal(trust.supported, 'limited');
+  for (const key of ['extensor.antigravityDataDir', 'extensor.codexDataDir', 'extensor.claudeDataDir']) {
+    assert.equal(manifest.contributes.configuration.properties[key].scope, 'machine-overridable', key);
+    assert.ok(trust.restrictedConfigurations?.includes(key), `Restricted Mode must ignore workspace overrides of ${key}`);
+  }
+});
+
 test('S01 local VSIX inputs match the release list', () => checkFiles(process.cwd()));
 
 test('S01 VSIX excludes local data even inside published directories', async t => {

@@ -45,7 +45,12 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "%trust%"
+      "description": "%trust%",
+      "restrictedConfigurations": [
+        "extensor.antigravityDataDir",
+        "extensor.codexDataDir",
+        "extensor.claudeDataDir"
+      ]
     }
   },
   "activationEvents": [
