@@ -60,6 +60,8 @@ export const WEBVIEW_STYLES = `
     }
     .select-input { flex: 1 1 108px; min-width: 0; }
     .textarea-input { min-height: 76px; resize: vertical; line-height: 1.45; }
+    .history-message { width: 100%; min-width: 0; height: 9em; font: inherit; overflow-wrap: anywhere; }
+    .history-comparison { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr)); }
     .select-input:focus-visible, .text-input:focus-visible, .textarea-input:focus-visible {
       outline: 1px solid var(--vscode-focusBorder);
       outline-offset: 0;

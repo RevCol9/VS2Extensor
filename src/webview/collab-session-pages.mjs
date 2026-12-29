@@ -419,6 +419,7 @@ export const collabSessionPagesScript = localizedScript(t => `
         revision: res.stateRevision,
         inboxRevision: res.stateRevision,
         detail, inbox, contextState, bindingSuffix, claudeAvailable, pullAvailable, compactAvailable,
+        historyLinked: res.data.historyLinked,
         bindingChange: undefined,
         pullStatus: bindingSuffix ? 'unknown' : undefined,
         pullVersion: undefined
@@ -484,6 +485,7 @@ export const collabSessionPagesScript = localizedScript(t => `
       }
 
       collabMain.append(renderSessionBinding(page));
+      if (page.historyLinked) collabMain.append(renderHistoryLink(page));
       renderSessionProfile(page, session, membership);
     }
 

@@ -24,8 +24,17 @@ export const collabHandoffPagesScript = localizedScript(t => `
     }
 
     function renderPublishPage(page, focusHeading) {
+      if (page.history) {
+        if (page.comparison && (page.saving || page.comparison.version >= state.stateRevision)) {
+          return renderHistoryReview(page, focusHeading);
+        }
+        page.comparison = undefined;
+      }
       const replacing = page.baseSeq !== undefined;
-      collabMain.append(pageHeader(replacing ? ${t('替代修订 v', 'Replace revision v')} + page.baseSeq : ${t('发布共享更新', 'Publish shared update')}, focusHeading));
+      const heading = page.history ? ${t('私有摘录草稿', 'Private excerpt draft')}
+        : replacing ? ${t('替代修订 v', 'Replace revision v')} + page.baseSeq : ${t('发布共享更新', 'Publish shared update')};
+      collabMain.append(pageHeader(heading, focusHeading));
+      if (page.history) collabMain.append(element('div', 'banner', ${t('仅保存在此页面。删除敏感信息，核对业务键和前置后再比较。', 'Kept only on this page. Redact sensitive details and check the business key and prerequisites before comparing.')}));
 
       if (page.stale) {
         collabMain.append(element('div', 'banner warn', ${t('原修订已变化或不可用，仅保留手工修改供复制。请返回重新核对。', 'The original revision changed or is unavailable. Your edits remain available to copy. Return and review it again.')}));
@@ -46,7 +55,7 @@ export const collabHandoffPagesScript = localizedScript(t => `
           activeChoices.push(rev);
         }
       }
-      if (activeChoices.length > 0 && !page.lockedBaseSeq) {
+      if (activeChoices.length > 0 && !page.lockedBaseSeq && !page.history) {
         const quickBox = element('div', 'card');
         const quickBody = element('div', 'card-body');
         const quickField = element('label', 'field');
@@ -120,7 +129,13 @@ export const collabHandoffPagesScript = localizedScript(t => `
         if (page.draft.sourceMemberId === m.membershipId) opt.selected = true;
         sourceSel.append(opt);
       }
-      if (page.draft.sourceMemberId && sourceSel.value !== page.draft.sourceMemberId) {
+      if (page.history) {
+        const author = element('option', undefined, page.history.name + ' #' + shortId(page.history.sessionId));
+        author.value = page.history.membershipId;
+        sourceSel.replaceChildren(author);
+        sourceSel.value = author.value;
+        sourceSel.disabled = true;
+      } else if (page.draft.sourceMemberId && sourceSel.value !== page.draft.sourceMemberId) {
         const missing = element('option', undefined, ${t('原来源未加载，请继续加载或重新选择', 'Load more members or choose a different source')});
         missing.value = '';
         missing.disabled = missing.selected = true;
@@ -268,6 +283,17 @@ export const collabHandoffPagesScript = localizedScript(t => `
       const submit = element('button', 'primary-button full', replacing ? ${t('确认发布替代版本', 'Publish replacement')} : ${t('发布到协作组', 'Publish to group')});
       submit.id = 'btn-submit-publish';
       submit.type = 'submit';
+      if (page.history) {
+        form.id = 'history-draft';
+        if (page.expired) {
+          submit.disabled = true;
+          form.append(element('div', 'banner warn', ${t('来源已变化或选择已过期。请返回目录，刷新后重新选择会话。', 'Source changed or selection expired. Refresh the list and select the session again.')}));
+        }
+        subjectInput.id = 'history-draft-subject';
+        titleInput.id = 'history-draft-title';
+        bodyInput.id = 'history-draft-body';
+        submit.textContent = ${t('与现行约定比较', 'Compare with current agreement')};
+      }
       const review = replacing && page.unavailableLinks === true && element('input');
       if (review) {
         review.type = 'checkbox';
@@ -305,7 +331,7 @@ export const collabHandoffPagesScript = localizedScript(t => `
         }
         submit.disabled = true;
         if (review) review.disabled = true;
-        const res = await sendCollab('collab.publish', {
+        const proposed = {
           groupId: page.groupId,
           ...(sourceSel.value ? { sourceMemberId: sourceSel.value } : {}),
           subject: subjectInput.value,
@@ -315,7 +341,12 @@ export const collabHandoffPagesScript = localizedScript(t => `
           title: titleInput.value,
           body: bodyInput.value,
           risk: riskSel.value
-        }, { requestId: publishReqId, expectedStateRevision: replacing ? page.version : state.stateRevision });
+        };
+        if (page.history) return compareHistoryDraft(page, {
+          ...proposed, subject: proposed.subject.normalize('NFC').trim(), title: proposed.title.normalize('NFC').trim()
+        }, submit);
+        const res = await sendCollab('collab.publish', proposed, { requestId: publishReqId,
+          expectedStateRevision: replacing ? page.version : state.stateRevision });
         if (state.stack.at(-1)?.page !== page) return;
         if (review) review.disabled = false;
         submit.disabled = review && !review.checked;

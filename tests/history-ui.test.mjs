@@ -1,0 +1,256 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { open } from './fixtures/sidebar.mjs';
+
+const context = { status: 'ready', selectedRootId: 'root', roots: [], projectLabel: 'Library' };
+const item = {
+  agent: 'codex', ref: 'ephemeral-id', title: '<Demo>', identityLabel: 'thread-old',
+  updatedAt: 1767225600000, rootId: 'root', projectLabel: 'C:/source/Library'
+};
+
+/** @param {'zh-CN' | 'en'} [language] @param {object} [data] */
+async function history(language = 'en', data = { context, groups: [], independentSessions: [] }) {
+  const ui = open({ language, usageEnabled: false });
+  /** @param {string} id */
+  function node(id) {
+    const el = ui.get(id);
+    assert.ok(el, 'missing ' + id);
+    return el;
+  }
+  /** @param {string} id @param {string} [event] */
+  function fire(id, event = 'click') {
+    const el = node(id);
+    const run = el.handlers.get(event);
+    assert.ok(run, id + ' has no ' + event + ' handler');
+    void run({ target: el, preventDefault() {} });
+  }
+  /** @param {string} id @param {string} value @param {string} [event] */
+  function fill(id, value, event = 'input') {
+    node(id).value = value;
+    fire(id, event);
+  }
+  /** @param {string} type @param {object} data @param {number} [rev] @param {string} [code] */
+  async function reply(type, data, rev = 12, code) {
+    const request = ui.messages.at(-1);
+    assert.equal(request?.type, 'collab.' + type);
+    ui.receive({ type: 'collab.response', protocol: 1, viewId: 'view', requestId: request?.requestId,
+      ok: !code, stateRevision: rev, data, error: code && { code, message: code } });
+    await setImmediate();
+  }
+  ui.receive({ type: 'collab.init', protocol: 1, viewId: 'view', context });
+  await reply('snapshot', data);
+  fire('btn-open-history');
+  assert.equal(ui.messages.at(-1)?.type, 'collab.snapshot');
+  return { ...ui, node, fire, fill, reply, content: () => node('collab-main').text };
+}
+
+test('History is opt-in without groups or usage, renders text only, pages and drops revoked previews', async () => {
+  const ui = await history();
+  assert.match(ui.content(), /Session history/);
+  ui.fire('history-agent-codex');
+  assert.deepEqual(ui.messages.at(-1)?.payload, { agent: 'codex' });
+  await ui.reply('listHistory', { items: [item,
+    { ...item, ref: 'conflict', title: 'Conflict', unavailableReason: 'conflict' },
+    { ...item, ref: 'other', title: 'Elsewhere', unavailableReason: 'other-project', rootId: undefined }
+  ], nextCursor: 'next' });
+  assert.match(ui.content(), /Library/);
+  assert.match(ui.content(), /<Demo>/);
+  assert.match(ui.content(), /Needs verification/);
+  assert.equal(ui.messages.filter(m => m.type === 'collab.previewHistory').length, 0);
+  ui.fire('history-item-0');
+  assert.deepEqual(ui.messages.at(-1)?.payload, { ref: item.ref });
+  await ui.reply('previewHistory', { messages: [{ role: 'user', text: '<img src=x onerror=bad()>' }], nextCursor: 'messages' });
+  assert.match(ui.content(), /<img src=x onerror=bad\(\)>/);
+  ui.fire('btn-next-history-messages');
+  assert.doesNotMatch(ui.content(), /<img/);
+  assert.deepEqual(ui.messages.at(-1)?.payload, { ref: item.ref, cursor: 'messages' });
+  const stale = ui.messages.at(-1);
+  ui.fire('btn-page-back');
+  assert.equal(ui.document.activeElement.id, 'history-item-0');
+  ui.receive({ protocol: 1, type: 'collab.response', viewId: 'view', requestId: stale?.requestId, ok: true,
+    stateRevision: 12, data: { messages: [{ role: 'assistant', text: 'late text' }] } });
+  await setImmediate();
+  assert.doesNotMatch(ui.content(), /late text/);
+  ui.fire('btn-next-history');
+  assert.deepEqual(ui.messages.at(-1)?.payload, { agent: 'codex', cursor: 'next' });
+  await ui.reply('listHistory', { items: [], notice: 'incomplete' });
+  ui.fire('btn-page-back');
+  assert.equal(ui.messages.at(-1)?.type, 'collab.closeHistory');
+  assert.doesNotMatch(JSON.stringify(ui.saved), /<img|late text|thread-old|ephemeral-id/);
+});
+
+const group = { id: 'group', name: 'API' };
+const linked = {
+  name: 'Engineer', role: 'Implement API', sessionId: 'session', membershipId: 'member',
+  mode: 'confirm', topics: ['api'], groupId: group.id, groupName: group.name, historyLinked: true
+};
+const counts = { approval: 0, ready: 0, total: 0, received: 0, blocked: 0, paused: 0 };
+const snapshot = {
+  context, groups: [group], independentSessions: [], activeGroup: {
+    group, recentRevisions: [], activeRevisionCount: 0, memberCount: 1, counts, subscribersByTopic: { api: 1 },
+    members: [{ ...linked, agent: 'Codex', counts }]
+  }
+};
+
+test('Creating a group with an old chat sends one scoped mutation, never a receipt or the original chat', async () => {
+  const ui = await history('zh-CN');
+  ui.fire('history-agent-claude-code');
+  await ui.reply('listHistory', { items: [{ ...item, agent: 'claude-code' }] });
+  ui.fire('history-item-0');
+  await ui.reply('previewHistory', { messages: [{ role: 'assistant', text: 'private message' }] });
+  assert.equal(ui.get('history-excerpt-0'), undefined);
+  ui.fire('history-add');
+  ui.fill('history-new-group', group.name);
+  ui.fill('history-name', linked.name);
+  ui.fill('history-role', linked.role);
+  ui.fire('history-join-form', 'submit');
+  ui.fire('history-join-form', 'submit');
+  assert.equal(ui.messages.filter(m => m.type === 'collab.joinHistory').length, 1);
+  assert.deepEqual(ui.messages.at(-1)?.payload, {
+    ref: item.ref, newGroupName: group.name, name: linked.name, role: linked.role, mode: 'confirm', topics: ['model', 'api']
+  });
+  assert.equal(ui.messages.at(-1)?.expectedStateRevision, 12);
+  await ui.reply('joinHistory', { groupId: group.id, sessionId: 'session', membershipId: 'member' }, 13);
+  await ui.reply('snapshot', snapshot, 13);
+  assert.match(ui.content(), /查看待接收约定/);
+  assert.doesNotMatch(JSON.stringify(ui.messages), /private message|collab\.publish|collab\.recordReceipt/);
+  ui.fire('history-later');
+  assert.equal(ui.node('member-row-member').text.includes(linked.name), true);
+});
+
+test('Existing profiles require explicit move approval and preserve their stored role and receiving mode', async () => {
+  const ui = await history();
+  ui.fire('history-agent-codex');
+  await ui.reply('listHistory', { items: [{ ...item, linked }] });
+  ui.fire('history-item-0');
+  await ui.reply('previewHistory', { messages: [] });
+  ui.fire('history-add');
+  ui.fill('history-new-group', 'Another group');
+  ui.fire('history-join-form', 'submit');
+  assert.equal(ui.messages.at(-1)?.type, 'collab.previewHistory');
+  ui.node('history-confirm-move').checked = true;
+  ui.fire('history-confirm-move', 'change');
+  ui.fill('history-new-group', 'Changed group');
+  assert.equal(ui.node('history-confirm-move').checked, false);
+  ui.fill('history-new-group', 'Another group');
+  ui.node('history-confirm-move').checked = true;
+  ui.fire('history-confirm-move', 'change');
+  ui.fire('history-join-form', 'submit');
+  assert.deepEqual(ui.messages.at(-1)?.payload, {
+    ref: item.ref, reuseSessionId: linked.sessionId, switchFrom: linked.membershipId, newGroupName: 'Another group', topics: ['api']
+  });
+  await ui.reply('joinHistory', {}, 13, 'CONFLICT');
+  assert.equal(ui.get('history-confirm-move')?.checked, false);
+  assert.equal(ui.node('history-join').disabled, true);
+});
+
+async function excerpt() {
+  const ui = await history('en', snapshot);
+  ui.fire('history-agent-codex');
+  await ui.reply('listHistory', { items: [{ ...item, linked }] });
+  ui.fire('history-item-0');
+  await ui.reply('previewHistory', { messages: [{ role: 'assistant', text: 'Private. Share this. Not this.' }] });
+  ui.fire('history-excerpt-0');
+  assert.equal(ui.get('history-draft'), undefined);
+  const message = ui.node('history-message-0');
+  message.selectionStart = 9;
+  message.selectionEnd = 20;
+  ui.fire('history-excerpt-0');
+  assert.equal(ui.node('history-draft-body').value, 'Share this.');
+  ui.fill('history-draft-title', 'Timeouts');
+  ui.fill('history-draft-subject', 'api.timeout');
+  ui.fire('history-draft', 'submit');
+  assert.deepEqual(ui.messages.at(-1)?.payload, { ref: item.ref, sessionId: linked.sessionId,
+    membershipId: linked.membershipId, groupId: group.id, subject: 'api.timeout' });
+  assert.equal(ui.messages.some(m => m.type === 'collab.publish'), false);
+  return ui;
+}
+
+const head = { seq: 3, subject: 'api.timeout', title: 'Timeouts', body: 'Old rule', topic: 'api', risk: 'normal' };
+
+test('Private excerpts compare with the current key before publishing and recheck concurrent replacements', async () => {
+  const ui = await excerpt();
+  await ui.reply('getHistoryBase', { head });
+  assert.match(ui.content(), /Old rule/);
+  assert.match(ui.content(), /Share this\./);
+  ui.fire('history-publish');
+  ui.fire('history-publish');
+  assert.equal(ui.messages.filter(m => m.type === 'collab.publish').length, 1);
+  assert.deepEqual(ui.messages.at(-1)?.payload, {
+    groupId: group.id, historyRef: item.ref, sourceMemberId: linked.membershipId, subject: head.subject, title: head.title,
+    body: 'Share this.', topic: head.topic, risk: head.risk, baseSeq: 3, requiresSeqs: []
+  });
+  await ui.reply('publish', {}, 13, 'REVISION_CONFLICT');
+  assert.doesNotMatch(ui.content(), /Old rule/);
+  assert.equal(ui.node('history-draft-body').value, 'Share this.');
+  ui.fire('history-draft', 'submit');
+  await ui.reply('getHistoryBase', { head: { ...head, seq: 5, body: 'Updated rule' } }, 13);
+  assert.match(ui.content(), /Updated rule/);
+  assert.match(ui.content(), /Share this\./);
+  ui.fire('history-publish');
+  assert.equal(ui.messages.at(-1)?.expectedStateRevision, 13);
+  assert.equal(Reflect.get(ui.messages.at(-1)?.payload ?? {}, 'baseSeq'), 5);
+  await ui.reply('publish', { seq: 6 }, 14);
+  await ui.reply('snapshot', snapshot, 14);
+  assert.doesNotMatch(JSON.stringify(ui.messages), /Private\.|Not this\./);
+  assert.doesNotMatch(JSON.stringify(ui.saved), /Share this\./);
+});
+
+test('Identical text can be skipped. Losing trust drops the whole draft and all private messages', async () => {
+  const ui = await excerpt();
+  await ui.reply('getHistoryBase', { head: { ...head, body: 'Share this.' } });
+  assert.equal(ui.get('history-publish'), undefined);
+  assert.ok(ui.get('history-skip'));
+  ui.receive({ protocol: 1, type: 'collab.init', viewId: 'untrusted', context: { status: 'untrusted', roots: [] } });
+  assert.doesNotMatch(ui.content(), /Share this\.|Private\.|Not this\.|Timeouts/);
+  assert.equal(ui.messages.filter(m => m.type === 'collab.publish').length, 0);
+});
+
+test('A newer directory refreshes project membership first, and an old preview cannot restore stale access', async () => {
+  const ui = await history('en', snapshot);
+  ui.fire('history-agent-codex');
+  await ui.reply('listHistory', { items: [{ ...item, linked }] }, 13);
+  await ui.reply('snapshot', snapshot, 13);
+  ui.fire('history-item-0');
+  const preview = ui.messages.at(-1);
+  ui.receive({ protocol: 1, type: 'collab.refresh', viewId: 'view' });
+  await ui.reply('snapshot', snapshot, 14);
+  ui.receive({ protocol: 1, type: 'collab.response', viewId: 'view', requestId: preview?.requestId,
+    ok: true, stateRevision: 14, data: { messages: [{ role: 'user', text: 'Stale link' }] } });
+  await setImmediate();
+  assert.doesNotMatch(ui.content(), /Stale link/);
+  assert.ok(!ui.get('history-excerpt-0'));
+  assert.ok(!ui.get('history-add'));
+  ui.fire('btn-page-back');
+  ui.fire('history-refresh');
+  assert.deepEqual(ui.messages.at(-1)?.payload, { agent: 'codex', refresh: true });
+  await ui.reply('listHistory', { items: [item] }, 14);
+  assert.ok(ui.get('history-item-0'));
+});
+
+test('Expired and relinked sources cannot approve an excerpt using a previous selection', async () => {
+  const ui = await excerpt();
+  await ui.reply('getHistoryBase', {}, 0, 'INVALID_STATE');
+  assert.equal(ui.node('btn-submit-publish').disabled, true);
+  assert.match(ui.content(), /Refresh the list/);
+  ui.fire('history-draft', 'submit');
+  assert.equal(ui.messages.at(-1)?.type, 'collab.getHistoryBase');
+  ui.fire('btn-page-back');
+  ui.fire('btn-discard-draft');
+  assert.ok(ui.get('history-refresh'));
+  assert.doesNotMatch(ui.content(), /Share this|Private note/);
+  assert.equal(ui.messages.filter(m => m.type === 'collab.publish').length, 0);
+});
+
+test('Publication must still reference the conversation after a successful comparison', async () => {
+  const ui = await excerpt();
+  await ui.reply('getHistoryBase', {});
+  ui.fire('history-publish');
+  assert.equal(Reflect.get(ui.messages.at(-1)?.payload ?? {}, 'historyRef'), item.ref);
+  await ui.reply('publish', {}, 0, 'INVALID_STATE');
+  assert.ok(!ui.get('history-publish'));
+  assert.equal(ui.node('btn-submit-publish').disabled, true);
+  assert.match(ui.content(), /Refresh the list/);
+  assert.equal(ui.node('history-draft-body').value, 'Share this.');
+});

@@ -26,6 +26,7 @@ export const collabCoreScript = localizedScript((t, english) => `
     let revisionSerial = 0;
     let updateMemoryRows;
     let visibleTransfer;
+    let browsingHistory = false;
     let announcementTimer;
 
     const state = {
@@ -288,6 +289,7 @@ export const collabCoreScript = localizedScript((t, english) => `
       const current = state.stack.at(-1)?.page;
       if (current?.stale && !current.draft && versionedRevisionPage(current)) state.stack.pop();
       if (current?.kind === 'pending') current.pending = undefined;
+      if (current?.kind === 'historyPreview') current.data = current.loading = undefined;
       if (current?.kind === 'syncChecklist') current.receiver = undefined;
       state.stack.push({ page, scrollY: window.scrollY, triggerId: triggerEl?.id || '' });
       renderWorkspace(true);
@@ -304,7 +306,8 @@ export const collabCoreScript = localizedScript((t, english) => `
         setNotice('warn', ${t('正在保存恢复记录', 'Saving restore record')}, ${t('请等待保存完成后再返回会话详情。', 'Wait for the save to finish before returning to session details.')});
         return;
       }
-      const popped = state.stack.pop();
+      let popped = state.stack.pop();
+      if (current?.expired && state.stack.at(-1)?.page.kind === 'historyPreview') popped = state.stack.pop();
       state.draftDirty = false;
       state.pendingSwitch = null;
       const parent = state.stack.at(-1)?.page;
@@ -344,12 +347,16 @@ export const collabCoreScript = localizedScript((t, english) => `
 
     function hasDraft() {
       const page = state.stack.at(-1)?.page;
-      return state.draftDirty || Boolean(page?.blockerDraft || (page?.kind === 'revisionLabels' && page.saving));
+      return state.draftDirty || Boolean(page?.blockerDraft || (['historyJoin', 'revisionLabels'].includes(page?.kind) && page.saving));
     }
 
     function requestNavigation(action) {
       if (!hasDraft()) return action();
       const page = state.stack.at(-1)?.page;
+      if ((page?.kind === 'historyJoin' || page?.history) && page.saving) {
+        setNotice('warn', ${t('正在保存', 'Saving')}, ${t('请等待保存完成。', 'Wait for the save to finish.')});
+        return;
+      }
       if (page?.kind === 'revisionLabels' && page.saving) {
         setNotice('warn', ${t('正在保存分类与标签', 'Saving category and tags')}, ${t('请等待保存完成后再离开。', 'Wait for the save to finish before leaving.')});
         return;
@@ -446,7 +453,11 @@ export const collabCoreScript = localizedScript((t, english) => `
     }
 
     // Dispose the owner of the outgoing DOM even when navigation already replaced the stack.
-    function clearCollabMain() {
+    function clearCollabMain(reset = false) {
+      if (browsingHistory && (reset || !state.stack.some(({ page }) => page.kind === 'history'))) {
+        browsingHistory = false;
+        void sendCollab('collab.closeHistory', {});
+      }
       if (visibleTransfer && typeof dismissMemoryTransfer === 'function') void dismissMemoryTransfer(visibleTransfer);
       visibleTransfer = undefined;
       updateMemoryRows = undefined;
@@ -454,7 +465,7 @@ export const collabCoreScript = localizedScript((t, english) => `
     }
 
     function resetCollaboration(context) {
-      clearCollabMain();
+      clearCollabMain(true);
       // Detach continuations owned by the previous scope, including open-detail actions.
       pendingRequests.clear();
       state.openingSession = undefined;
@@ -659,6 +670,7 @@ export const collabCoreScript = localizedScript((t, english) => `
         page.pending = undefined;
         return renderWorkspace();
       }
+      if (page?.kind === 'historyJoin' && (changedVersion || options?.appendGroups)) return renderWorkspace();
       if (page?.kind === 'syncChecklist' && (!options?.skipRevisions ||
           (page.receiver?.revision !== undefined && page.receiver.revision !== res.stateRevision))) {
         return refreshChecklist(page);
@@ -1014,6 +1026,13 @@ export const collabCoreScript = localizedScript((t, english) => `
     }
 
     function renderSubPage(page, focusHeading) {
+      if (page.kind === 'history') {
+        browsingHistory = true;
+        return renderHistory(page, focusHeading);
+      }
+      if (page.kind === 'historyPreview') return renderHistoryPreview(page, focusHeading);
+      if (page.kind === 'historyJoin') return renderHistoryJoin(page, focusHeading);
+      if (page.kind === 'historyJoined') return renderHistoryJoined(page, focusHeading);
       if (page.kind === 'createGroup') return renderCreateGroupPage(focusHeading);
       if (page.kind === 'manageGroup') return renderManageGroupPage(page, focusHeading);
       if (page.kind === 'createSession') return renderCreateSessionPage(page, focusHeading);

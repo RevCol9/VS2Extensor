@@ -5,6 +5,8 @@ export const collabHomeScript = localizedScript((t, english) => `
     ${collabLabelsScript(english)}
 
     function renderSessionsHome() {
+      collabMain.append(revisionButton('btn-open-history', ${t('历史会话', 'Session history')},
+        button => pushPage({ kind: 'history' }, button), 'secondary-button full'));
       if (!state.activeGroup) {
         const card = element('section', 'section');
         const empty = element('div', 'empty');
