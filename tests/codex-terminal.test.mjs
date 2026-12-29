@@ -35,6 +35,7 @@ function fixture(t, terminals = new EventEmitter()) {
     extensions: { getExtension: () => ({ extensionPath: 'extension', extensionUri: { scheme: 'file' },
       packageJSON: { version: '26.1218.51550' } }) },
     window: {
+      /** @type {(title: string, options: {modal: boolean, detail: string}, action: string) => string} */
       showWarningMessage: () => '打开 Codex 终端',
       createTerminal(/** @type {{env: {EXTENSOR_TICKET: string}}} */ options) {
         ticket = options.env.EXTENSOR_TICKET;
@@ -157,6 +158,30 @@ test('R05 #13 Codex checks the exact binding after confirmation and before creat
     assert.equal(h.server.listening, false);
     assert.deepEqual(h.commands, []);
   }
+});
+
+test('native Codex dialogs disclose costs and model access in English and honour cancellation', async t => {
+  const h = fixture(t);
+  Object.assign(h.vscode.workspace, { getConfiguration: () => ({ get: () => 'en' }) });
+  const prompts = /** @type {{title:string, action:string, detail:string}[]} */ ([]);
+  h.vscode.window.showWarningMessage = (title, { detail, modal }, action) => {
+    assert.equal(modal, true);
+    prompts.push({ title, detail, action });
+    return 'Cancel';
+  };
+  const target = { root: '项目', thread: binding.nativeSessionId, signal: h.abort.signal,
+    current: async () => true, started: () => assert.fail() };
+  assert.equal(await h.api.compactCodex(binding, target), false);
+  assert.equal(await h.open('owner'), false);
+  assert.deepEqual(prompts.map(p => p.action), ['Compact in Codex', 'Open Codex terminal']);
+  assert.match(prompts[0].title, /compact/i);
+  assert.match(prompts[0].detail, /项目/);
+  assert.match(prompts[0].detail, /charges/);
+  assert.match(prompts[1].title, /approved updates/);
+  assert.match(prompts[1].detail, /get_context.*model/);
+  assert.ok(prompts.every(prompt => prompt.detail.includes(binding.nativeSessionId)));
+  assert.equal(h.launchOptions, '');
+  assert.deepEqual(h.commands, []);
 });
 
 test('M08-05 unsupported version, wrong home and cancelled native modal never launch a CLI', async t => {

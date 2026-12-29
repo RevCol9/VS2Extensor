@@ -37,26 +37,34 @@ async function setup(t) {
   const abort = new AbortController();
   const state = {
     claude: false, available: true, selected: '',
+    language: 'zh-CN', pickerTitle: '', hint: '', fileTitle: '', action: '',
     pick: id.slice(-12), manual: '', detail: '', confirmed: true, cancelled: false,
     picks: 0, scans: 0, checks: 0, items: /** @type {{ label: string, description?: string, detail?: string }[]} */ ([]),
     beforeConfirm: async () => {},
     discovery: pipe.discoverCodexSessions
   };
   const vscode = {
-    workspace: { isTrusted: true }, env: { remoteName: '' }, Uri: { file: String },
+    workspace: { isTrusted: true, getConfiguration: () => ({ get: () => state.language }) },
+    env: { remoteName: '', language: 'en-US' }, Uri: { file: String },
     CancellationTokenSource: class { token = {}; cancel() { state.cancelled = true; } dispose() {} },
     window: {
-      async showQuickPick(/** @type {Promise<typeof state.items>} */ items) {
+      async showQuickPick(/** @type {Promise<typeof state.items>} */ items,
+        /** @type {{title: string, placeHolder: string}} */ options) {
+        state.pickerTitle = options.title;
+        state.hint = options.placeHolder;
         state.picks++;
         state.items = await items;
         return state.items.find(item => item.label.includes(state.pick));
       },
-      async showOpenDialog(/** @type {{defaultUri:string}} */ options) {
+      async showOpenDialog(/** @type {{defaultUri:string,title:string}} */ options) {
+        state.fileTitle = options.title;
         assert.equal(options.defaultUri, join(home, state.claude ? 'projects' : 'sessions'));
         return state.manual ? [{ scheme: 'file', fsPath: state.manual }] : undefined;
       },
       async showWarningMessage(/** @type {string} */ title, /** @type {{detail:string}} */ options,
         /** @type {string} */ action) {
+        assert.ok(title.includes(action));
+        state.action = action;
         state.detail = options.detail;
         await state.beforeConfirm();
         return state.confirmed ? action : undefined;
@@ -88,6 +96,39 @@ async function setup(t) {
   return { state, target, abort, file, vscode, session, open: () =>
     approve(state.claude ? { ...target, adapterId: 'claude-code' } : target, abort.signal) };
 }
+
+test('native pairing dialogs follow the selected language and preserve identifiers and names', async t => {
+  const { state, target, open, vscode } = await setup(t);
+  target.name = '原线程 Backend';
+  state.language = 'auto';
+  state.confirmed = false;
+  assert.equal(await open(), undefined);
+  assert.match(state.pickerTitle, /Codex root session/);
+  assert.match(state.hint, /online/);
+  assert.match(state.items.find(item => item.label.includes('VS Code'))?.description ?? '', /Currently paired/);
+  assert.equal(state.action, 'Replace pairing');
+  for (const value of [target.name, target.root, id, previous]) assert.ok(state.detail.includes(value));
+  assert.match(state.detail, /does not start Codex/);
+  assert.equal(state.checks, 0);
+  state.pick = 'Choose a session file';
+  assert.equal(await open(), undefined);
+  assert.match(state.fileTitle, /Codex root session file/);
+  vscode.env.language = 'zh-CN';
+  state.language = 'en';
+  state.claude = true;
+  state.manual = join(target.root, id + '.jsonl');
+  assert.equal(await open(), undefined);
+  assert.match(state.fileTitle, /Claude Code root session file/);
+  assert.match(state.detail, /does not start Claude Code/);
+  assert.equal(state.selected, '');
+  target.revoke = true;
+  state.confirmed = true;
+  assert.equal(await open(), 'revoke');
+  assert.equal(state.action, 'Unpair');
+  state.language = 'auto';
+  assert.equal(await open(), 'revoke');
+  assert.equal(state.action, '解除绑定');
+});
 
 test('M08-06 Claude reads only the confirmed file and permits unpairing without the executable', async t => {
   const { state, target, open } = await setup(t);

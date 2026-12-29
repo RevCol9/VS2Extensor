@@ -7,7 +7,7 @@ import { isAbsolute, join } from 'node:path';
 import { canonical } from '../adapters/codex-file';
 import { claudeInstallation } from '../adapters/claude-file';
 import type { OpenPull } from './pull-connections';
-import { openPullTerminal } from './pull-terminal';
+import { dialogLanguage, openPullTerminal } from './pull-terminal';
 
 // Official @anthropic-ai/claude-code-win32-x64 2.1.358. Re-run the identity and
 // delivery probes before accepting another build. Never search the workspace PATH.
@@ -58,14 +58,22 @@ export function claudeLauncher(relay: string): OpenPull {
     if (!file || binding.environmentId !== 'local:win32' || binding.adapterId !== 'claude-code' ||
         binding.nativeAgentId !== null || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(binding.nativeSessionId) ||
         signal.aborted) return false;
-    const action = '打开 Claude Code 终端';
-    const choice = await vscode.window.showWarningMessage('允许此 Claude Code 根会话按需读取已批准的更新？', {
-      modal: true, detail: [
+    const en = dialogLanguage() === 'en';
+    const action = en ? 'Open Claude Code terminal' : '打开 Claude Code 终端';
+    const title = en ? 'Allow this Claude Code root session to read approved updates on demand?'
+      : '允许此 Claude Code 根会话按需读取已批准的更新？';
+    const choice = await vscode.window.showWarningMessage(title, {
+      modal: true, detail: (en ? [
+        'Workspace ' + active.rootFsPath, 'Session ' + binding.nativeSessionId, 'Executable ' + file,
+        'Close other windows using this session first. Claude Code uses its own account, network and history. It may send the content it reads to the model.',
+        'This launch loads only built-in services and Extensor MCP and checks the source of tool calls. Settings stay unchanged. Subagents cannot pull updates or acknowledge them directly.',
+        'Continue only if you trust the local tool and this project. Select “Stop pull” or close the terminal to disconnect.'
+      ] : [
         '工作区 ' + active.rootFsPath, '会话 ' + binding.nativeSessionId, '程序 ' + file,
         '请先关闭其他使用该会话的窗口。Claude Code 会使用自己的登录状态、网络和历史记录，读取的内容可能发往模型。',
         '本次启动只加载内置服务和 Extensor MCP，并临时核对工具调用来源。不会修改配置。子代理不能直接拉取或回执。',
         '仅在信任本机工具与项目时继续。停止拉取或关闭终端即可断开。'
-      ].join('\n')
+      ]).join('\n')
     }, action);
     if (choice !== action || signal.aborted) return false;
     const [verified, installation] = await Promise.all([verifiedClaude(file, signal), claudeInstallation(home)]);

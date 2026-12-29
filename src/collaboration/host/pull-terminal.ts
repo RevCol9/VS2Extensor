@@ -1,7 +1,13 @@
 import * as vscode from 'vscode';
+import { displayLanguage } from '../../shared/language';
 import { openPullChannel } from '../adapters/context-mcp';
 import type { NativeSource } from '../storage/store-bindings';
 import type { ActiveProjectBinding } from './handlers';
+
+export function dialogLanguage() {
+  const settings = vscode.workspace?.getConfiguration?.('extensor', null);
+  return displayLanguage(settings?.get?.('language', 'zh-CN'), vscode.env?.language);
+}
 
 export function openPullTerminal(active: ActiveProjectBinding, binding: NativeSource & { id: string },
   signal: AbortSignal, current: () => Promise<boolean>, onClose: () => void, owner: string | undefined,
