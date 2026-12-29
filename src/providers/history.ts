@@ -12,17 +12,67 @@ export interface ProviderHistory {
 
 export type UsageHistory = Map<string, ProviderHistory>;
 
+const ERROR = 1;
+const ABORTED = 2;
+
+// Store repeated labels once per source. Keep numbers as doubles, including large
+// token counts and millisecond timestamps. Only a fallback needs row objects.
+function packRecords(rows: readonly SummaryRecord[]) {
+  const labels = new Map<string, number>();
+  function labelId(value: string): number {
+    const known = labels.get(value);
+    if (known !== undefined) return known;
+    const id = labels.size;
+    labels.set(value, id);
+    return id;
+  }
+
+  const count = rows.length;
+  const timestamp = new Float64Array(count);
+  const input = new Float64Array(count);
+  const cacheRead = new Float64Array(count);
+  const output = new Float64Array(count);
+  const agent = new Uint32Array(count);
+  const model = new Uint32Array(count);
+  const project = new Uint32Array(count);
+  const flags = new Uint8Array(count);
+  for (let i = 0; i < count; i++) {
+    const row = rows[i];
+    timestamp[i] = row.timestampMs;
+    input[i] = row.inputTokens;
+    cacheRead[i] = row.cacheReadTokens;
+    output[i] = row.outputTokens;
+    agent[i] = labelId(row.agent);
+    model[i] = labelId(row.model);
+    const name = row.projectName || row.projectPath;
+    // Zero means no project, even if the first label is a valid project.
+    if (name !== undefined) project[i] = labelId(name) + 1;
+    flags[i] = (row.status === 'error' ? ERROR : 0) | (row.aborted ? ABORTED : 0);
+  }
+  return { labels: [...labels.keys()], timestamp, input, cacheRead, output, agent, model, project, flags };
+}
+
+function restoreRecords(data: SharedArrayBuffer): SummaryRecord[] {
+  const columns: ReturnType<typeof packRecords> = deserialize(new Uint8Array(data));
+  const { labels, timestamp, input, cacheRead, output, agent, model, project, flags } = columns;
+  const rows = new Array<SummaryRecord>(timestamp.length);
+  for (let i = 0; i < rows.length; i++) {
+    rows[i] = {
+      timestampMs: timestamp[i], agent: labels[agent[i]], model: labels[model[i]],
+      projectName: project[i] ? labels[project[i] - 1] : undefined,
+      inputTokens: input[i], cacheReadTokens: cacheRead[i], outputTokens: output[i],
+      status: flags[i] & ERROR ? 'error' : 'ok',
+      ...(flags[i] & ABORTED ? { aborted: true } : {})
+    };
+  }
+  return rows;
+}
+
 // Each scan runs in a fresh worker. Share immutable bytes with the next worker
 // so the extension host never has to clone or parse a history of request objects.
 // Keep only scoped aggregation fields, without session IDs, branches or errors.
 function saveUsage(scope: UsageScopeResult, lastSuccessAtMs: number): ProviderHistory {
-  const bytes = serialize(scope.records.map((row): SummaryRecord => ({
-    timestampMs: row.timestampMs, agent: row.agent, model: row.model,
-    projectName: row.projectName || row.projectPath,
-    inputTokens: row.inputTokens, cacheReadTokens: row.cacheReadTokens,
-    outputTokens: row.outputTokens, status: row.status,
-    ...(row.aborted ? { aborted: true } : {})
-  })));
+  const bytes = serialize(packRecords(scope.records));
   const data = new SharedArrayBuffer(bytes.length);
   new Uint8Array(data).set(bytes);
   return {
@@ -37,7 +87,7 @@ export function effectiveUsage(
 ) {
   const previous = !complete && key ? history?.get(key) : undefined;
   if (previous) {
-    const records: SummaryRecord[] = deserialize(new Uint8Array(previous.data));
+    const records = restoreRecords(previous.data);
     return { ...previous, records, stale: true as const };
   }
   const current = readScope();

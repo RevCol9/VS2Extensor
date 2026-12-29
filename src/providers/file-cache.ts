@@ -8,6 +8,7 @@ import type { ProviderDescriptor, ProviderPayload } from './types';
 import { asRecord, type UsageRecord } from '../model/usage';
 
 const CACHE_VERSION = 3;
+const FILE_BATCH_SIZE = 4;
 
 export interface SessionProviderOptions {
   dataDirectory: string;
@@ -26,21 +27,39 @@ export async function readSessionEvents(
   const lines = createInterface({ input, crlfDelay: Infinity });
   let integrity: Integrity = 'complete';
   let lineNumber = 0;
-  for await (const line of lines) {
+  // The parser is synchronous. Wait once per file instead of queuing a promise per line.
+  function parseLine(line: string): void {
     lineNumber++;
-    if (!line.trim()) continue;
+    if (!line.trim()) return;
     let event;
     try {
       event = asRecord(JSON.parse(line));
     } catch {
       // A malformed final line may still be in flight. Never retain the raw text.
       integrity = 'unfinished';
-      continue;
+      return;
     }
     if (integrity === 'unfinished') integrity = 'damaged';
     if (event) visit(event, lineNumber);
   }
-  return integrity;
+  try {
+    return await new Promise<Integrity>((resolve, reject) => {
+      function onLine(line: string) {
+        try {
+          parseLine(line);
+        } catch (error) {
+          lines.off('line', onLine);
+          reject(error);
+        }
+      }
+      lines.on('line', onLine);
+      lines.once('error', reject);
+      lines.once('close', () => resolve(integrity));
+    });
+  } finally {
+    lines.close();
+    input.destroy();
+  }
 }
 
 // The parser knows which IDs came from the log. Keep that evidence in
@@ -210,20 +229,20 @@ export async function scanSessionFiles(
   const cacheSafe = safeCacheDirectory(dataDirectory);
   // A forced scan only needs the old cache if a file turns out to be incomplete.
   let cached = cacheSafe && !force ? await loadFileCache(cachePath, parserVersion) : undefined;
+  let pendingCache: Promise<LoadedFileCache> | undefined;
   const next = new Map<string, CachedFileRecords>();
   const { records, add } = sessionUsage();
   let dirty = !cached?.found;
   let failed = 0;
   let incomplete = 0;
 
-  async function readSession(path: string): Promise<CachedFileRecords | undefined> {
+  async function readSession(path: string) {
     const before = await lstat(path);
     if (!before.isFile()) return;
     const { mtimeMs, size } = before;
     const file = cached?.entries.get(path);
     if (!force && file && file.mtimeMs === mtimeMs && file.size === size) {
-      next.set(path, file);
-      return file;
+      return { file, complete: true };
     }
 
     const parsed = await parse(path);
@@ -233,37 +252,61 @@ export async function scanSessionFiles(
       after.ctimeMs !== before.ctimeMs || after.ino !== before.ino;
     if (!changed && parsed.integrity === 'complete') {
       dirty = true;
-      next.set(path, entry);
-      return entry;
+      return { file: entry, complete: true };
     }
 
     incomplete++;
     if (cacheSafe && !cached && safeCacheDirectory(dataDirectory)) {
-      cached = await loadFileCache(cachePath, parserVersion);
+      // Several files in one batch may need the same trusted fallback.
+      pendingCache ??= loadFileCache(cachePath, parserVersion);
+      cached = await pendingCache;
     }
     const previous = cached?.entries.get(path);
-    if (changed) return previous;
-    if (!previous) return entry;
+    if (changed) return { file: previous, complete: false };
+    if (!previous) return { file: entry, complete: false };
     // Show appends past a bad line only if every previously billed record survived intact.
     const continued = parsed.integrity === 'damaged' && parsed.records.length > previous.records.length &&
       previous.records.every((row, i) => isDeepStrictEqual(row, parsed.records[i]));
-    return continued ? entry : previous;
+    return { file: continued ? entry : previous, complete: false };
   }
 
-  async function visit(directory: string): Promise<void> {
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
-      const path = join(directory, entry.name);
+  // Overlap file I/O, but merge in traversal order: equal revisions keep the first request.
+  async function readBatch(paths: string[]) {
+    const results = await Promise.allSettled(paths.map(readSession));
+    for (const [index, result] of results.entries()) {
+      if (result.status === 'rejected') {
+        failed++;
+        continue;
+      }
+      const read = result.value;
+      if (!read?.file) continue;
       try {
-        if (entry.isDirectory()) {
-          await visit(path);
-        } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-          const file = await readSession(path);
-          if (file) for (const record of file.records) add(record, file.mtimeMs);
-        }
+        if (read.complete) next.set(paths[index], read.file);
+        for (const record of read.file.records) add(record, read.file.mtimeMs);
       } catch {
         failed++;
       }
     }
+  }
+
+  async function visit(directory: string): Promise<void> {
+    const batch: string[] = [];
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        // Finish this batch before descending so nested folders share the limit.
+        if (batch.length) await readBatch(batch.splice(0));
+        try {
+          await visit(path);
+        } catch {
+          failed++;
+        }
+      } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+        batch.push(path);
+        if (batch.length === FILE_BATCH_SIZE) await readBatch(batch.splice(0));
+      }
+    }
+    if (batch.length) await readBatch(batch);
   }
 
   try {

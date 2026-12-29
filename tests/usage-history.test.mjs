@@ -168,6 +168,35 @@ test('Codex turn_aborted survives trusted history fallback without retaining ses
   assert.doesNotMatch(JSON.stringify(stale.parts[0].records), /private/);
 });
 
+test('compact worker history preserves labels, ordering and full precision across a worker boundary', () => {
+  const source = { providerId: 'codex', label: 'Codex', startedAtMs: 1, durationMs: 1 };
+  const scope = { mode: /** @type {const} */ ('all'), workspaceFolders: [] };
+  const keys = new Map([['codex', 'key']]);
+  const history = new Map();
+  /** @type {import('../src/model/usage').UsageRecord[]} */
+  const records = Array.from({ length: 10_000 }, (_, i) => ({
+    id: 'private-id-' + i, sessionId: 'private-session', gitBranch: 'private-branch',
+    agent: 'codex', model: i % 2 ? '多语言模型' : '__proto__',
+    projectName: i % 3 ? 'codex' : undefined,
+    projectPath: i % 2 ? '/example/path' : undefined,
+    timestampMs: 1_800_000_000_000 + i, inputTokens: 2 ** 33 + i,
+    cacheReadTokens: i + 0.25, outputTokens: i,
+    status: i % 2 ? 'ok' : 'error',
+    ...(i % 4 === 0 ? { aborted: true } : {})
+  }));
+  providerUsage({ ...source, ok: true, records }, history, keys, 2, scope);
+  const { data } = history.get('key');
+  assert.ok(data instanceof SharedArrayBuffer);
+  assert.ok(data.byteLength < 50 * records.length);
+  assert.ok(!Buffer.from(data).includes('private-'));
+  const offline = providerUsage({ ...source, ok: false, error: 'offline' }, structuredClone(history), keys, 3, scope);
+  assert.deepEqual(offline.parts[0].records, records.map(row => ({
+    agent: row.agent, model: row.model, projectName: row.projectName || row.projectPath,
+    timestampMs: row.timestampMs, inputTokens: row.inputTokens, cacheReadTokens: row.cacheReadTokens,
+    outputTokens: row.outputTokens, status: row.status, ...(row.aborted ? { aborted: true } : {})
+  })));
+});
+
 test('S02 warning results never replace a complete source or freeze relative time ranges', async t => {
   const now = new Date(2026, 4, 2, 12).getTime();
   t.mock.timers.enable({ apis: ['Date'], now });

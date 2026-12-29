@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readUsageSnapshot } from '../src/provider';
 import { ClaudeCodeProvider } from '../src/providers/claude-code';
 import { CodexProvider } from '../src/providers/codex';
-import { scanSessionFiles } from '../src/providers/file-cache';
+import { readSessionEvents, scanSessionFiles } from '../src/providers/file-cache';
 import { filterUsageRecordsByScope } from '../src/workspace/scope';
 
 /** @type {import('../src/providers/types').ProviderContext} */
@@ -14,6 +14,96 @@ const context = {
   workspaceFolders: [], timeRange: { preset: 'all', startMs: 0, endMs: Number.MAX_SAFE_INTEGER },
   force: false, env: {}
 };
+
+test('streamed JSONL preserves physical line numbers, split UTF-8, CRLF and an unterminated last row', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'extensor-lines-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'events.jsonl');
+  const long = 'x'.repeat(65535 - '{"text":"'.length) + '中文';
+  await writeFile(file, [JSON.stringify({ text: long }), '', '{bad', '{"text":"end"}'].join('\r\n'));
+  /** @type {unknown[]} */
+  const rows = [];
+  const result = await readSessionEvents(file, (event, n) => rows.push([n, event.text]));
+  assert.equal(result, 'damaged');
+  assert.deepEqual(rows, [[1, long], [4, 'end']]);
+});
+
+test('JSONL read and visitor errors reject the scan and stop delivery within a chunk', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'extensor-lines-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'events.jsonl');
+  await assert.rejects(readSessionEvents(file, () => assert.fail()), { code: 'ENOENT' });
+  await writeFile(file, '{}\n{}\n{}');
+  let calls = 0;
+  await assert.rejects(readSessionEvents(file, () => {
+    calls++;
+    throw new Error('visitor failed');
+  }), /visitor failed/);
+  assert.equal(calls, 1);
+});
+
+test('session reads keep traversal order across batches, subfolders and individual failures', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-batch-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, 'sessions');
+  const sub = join(dir, 'b');
+  await mkdir(sub, { recursive: true });
+  const names = ['a', 'b/nested', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];
+  await Promise.all(names.map(name => writeFile(join(dir, name + '.jsonl'), '{}')));
+  const order = (await readdir(dir, { withFileTypes: true })).map(entry =>
+    entry.isDirectory() ? join(sub, 'nested.jsonl') : join(dir, entry.name));
+  const failed = join(dir, 'e.jsonl');
+  let active = 0;
+  let peak = 0;
+  const result = await scanSessionFiles({ dataDirectory: root }, 'sessions', 'cache.json',
+    { id: 'codex', label: 'Codex' }, false, async path => {
+      active++;
+      peak = Math.max(peak, active);
+      try {
+        if (path === failed) throw new Error('unreadable');
+        await new Promise(resolve => setTimeout(resolve, path === join(dir, 'c.jsonl') ? 30 : 5));
+        return { integrity: 'complete', records: [{
+          id: path, sessionId: 's', model: 'test', agent: 'codex', timestampMs: 1,
+          inputTokens: 1, cacheReadTokens: 0, outputTokens: 0, status: 'ok'
+        }] };
+      } finally {
+        active--;
+      }
+    }, 1);
+  if (!result.ok) assert.fail(result.error);
+  assert.match(result.warning ?? '', /^1 Codex/);
+  assert.deepEqual(result.records.map(row => row.id), order.filter(path => path !== failed));
+  assert.ok(peak <= 4);
+  assert.equal(active, 0);
+});
+
+test('forced scans reuse trusted rows for multiple incomplete files alongside fresh siblings', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-partial-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, 'sessions');
+  await mkdir(dir);
+  const paths = ['a', 'b', 'c'].map(id => join(dir, id + '.jsonl'));
+  /** @param {number} tokens */
+  const usage = tokens => JSON.stringify({
+    type: 'token_usage_record', payload: { usage: { output_tokens: tokens } }
+  });
+  await Promise.all(paths.map((path, index) => writeFile(path, usage(index + 1))));
+  const provider = new CodexProvider({ dataDirectory: root });
+  const good = await provider.scan(context);
+  assert.ok(good.ok && !good.warning);
+  const cache = join(root, 'plugin_data', 'extensor', 'codex-usage-cache.json');
+  const saved = await readFile(cache, 'utf8');
+  await Promise.all([
+    writeFile(paths[0], usage(8) + '\n{'),
+    writeFile(paths[1], '{'),
+    writeFile(paths[2], usage(9))
+  ]);
+  const partial = await provider.scan({ ...context, force: true });
+  if (!partial.ok) assert.fail(partial.error);
+  assert.equal(partial.sources?.[0]?.status, 'cached');
+  assert.deepEqual(partial.records.map(row => row.outputTokens).sort(), [1, 2, 9]);
+  assert.equal(await readFile(cache, 'utf8'), saved);
+});
 
 for (const Provider of [CodexProvider, ClaudeCodeProvider]) {
   const codex = Provider === CodexProvider;
