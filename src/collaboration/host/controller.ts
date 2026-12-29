@@ -591,12 +591,15 @@ export class CollaborationHostController {
     // workspace or fall back from a broken explicit configuration.
     let dataRoot = workspace.dataRoot;
     if (dataRoot === undefined) {
+      let candidate: string | undefined;
       try {
-        dataRoot = this.defaultDataRoot ??= await this.deps.resolveDefaultDataRoot?.();
+        candidate = this.defaultDataRoot ?? await this.deps.resolveDefaultDataRoot?.();
       } catch {
         // Report the same path-free error as a failed storage open.
       }
       if (!current()) return changed();
+      // A newer lookup may have pinned the default while this request was awaiting storage.
+      dataRoot = this.defaultDataRoot ??= candidate;
       if (!dataRoot) {
         const error: CollabError = { code: 'STORAGE_IO', message: '无法初始化本地协作目录，请检查存储权限。' };
         return { ok: false, context: { status: 'unavailable', roots: options, selectedRootId: rootId,

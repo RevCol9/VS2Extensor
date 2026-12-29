@@ -74,8 +74,9 @@ function createFaultWorkerEntry(base, rules) {
 /**
  * @param {import('node:test').TestContext} t
  * @param {{ environmentId?: string, trusted?: boolean, multiRoot?: boolean, virtualOnly?: boolean,
- *   clipboardFails?: boolean, onCopy?: () => Promise<void>, workerClient?: CollaborationWorkerClient } &
- *   Pick<HostDependencies, 'approvePairing' | 'openPull' | 'claudeAvailable' | 'openClaudePull' | 'compactCodex' | 'compactAvailable' | 'onPullStatus' | 'resolveRealPath'>} [options]
+ *   clipboardFails?: boolean, onCopy?: () => Promise<void>, workerClient?: CollaborationWorkerClient,
+ *   getDataRoot?: HostDependencies['getDataRoot'] } &
+ *   Pick<HostDependencies, 'approvePairing' | 'openPull' | 'claudeAvailable' | 'openClaudePull' | 'compactCodex' | 'compactAvailable' | 'onPullStatus' | 'resolveRealPath' | 'resolveDefaultDataRoot'>} [options]
  */
 async function setupHost(t, options = {}) {
   const base = await mkdtemp(join(tmpdir(), 'extensor-m04-'));
@@ -121,7 +122,8 @@ async function setupHost(t, options = {}) {
       environmentId: options.environmentId ?? 'local:test',
       roots
     }),
-    getDataRoot: () => dataRoot,
+    getDataRoot: options.getDataRoot ?? (() => dataRoot),
+    resolveDefaultDataRoot: options.resolveDefaultDataRoot,
     writeClipboard: async text => {
       if (clipboardFails) throw new Error('clipboard locked');
       clipboardWrites.push(text);
@@ -185,6 +187,45 @@ async function setupHost(t, options = {}) {
     send
   };
 }
+
+test('v0.6 a late default directory lookup cannot redirect the current view after switching storage', async t => {
+  /** @type {string | undefined} */
+  let configured;
+  let currentRoot = '';
+  let calls = 0;
+  /** @type {() => void} */
+  let started = () => {};
+  /** @type {(root: string) => void} */
+  let release = () => {};
+  const pending = new Promise(resolve => { started = () => resolve(true); });
+  const delayed = new Promise(/** @param {(root: string) => void} resolve */ resolve => { release = resolve; });
+  const env = await setupHost(t, {
+    getDataRoot: () => configured,
+    resolveDefaultDataRoot: async () => {
+      if (++calls > 1) return currentRoot;
+      started();
+      return delayed;
+    }
+  });
+  currentRoot = env.dataRoot;
+  env.controller.bindView('original');
+  const late = env.send('original', 'collab.snapshot');
+  await pending;
+  configured = env.rootA;
+  env.controller.invalidateEnvironment();
+  configured = undefined;
+  env.controller.invalidateEnvironment();
+  const view = env.controller.viewId;
+  assert.ok(view && view !== 'original');
+  assert.ok((await env.send(view, 'collab.createGroup', { name: 'Current' })).ok);
+  release(env.rootB);
+  const obsolete = await late;
+  assert.ok(!obsolete.ok && obsolete.error.code === 'INVALID_VIEW');
+  const snapshot = await env.send(view, 'collab.snapshot');
+  assert.ok(snapshot.ok && snapshot.data && 'groups' in snapshot.data);
+  assert.deepEqual(snapshot.data.groups.map(group => group.name), ['Current']);
+  assert.deepEqual(await readdir(env.rootB), []);
+});
 
 test('F01 group mutations require a snapshot revision', () => {
   for (const type of ['collab.renameGroup', 'collab.deleteGroup']) {
