@@ -46,6 +46,18 @@ export function seed(db, { members, revisions, active }, id = projectId) {
   return hash.digest('hex');
 }
 
+// Keep the original S/L samples intact. Every other active revision in this variant
+// depends on the oldest active one, so the number of prerequisites scales with the sample.
+/** @param {Database} db @param {Sample} sample */
+export function addSharedPrerequisite(db, sample) {
+  const first = sample.revisions - sample.active + 1;
+  db.prepare(`
+    INSERT INTO revision_dependencies (group_id, seq, required_seq)
+    SELECT group_id, seq, ? FROM revisions WHERE group_id = 'main' AND status = 'active' AND seq > ?
+  `).run(first, first);
+  return first;
+}
+
 /** @param {Sample} sample @param {number} batch */
 export function receiptBatch({ revisions, active }, batch) {
   const offset = batch * 100;

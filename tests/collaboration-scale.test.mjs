@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { CollaborationStore } from '../src/collaboration/storage/store';
-import { projectId, recipient, receiptBatch, samples, seed, traceStatements }
+import { addSharedPrerequisite, projectId, recipient, receiptBatch, samples, seed, traceStatements }
   from './fixtures/collaboration-scale.mjs';
 
 /** @template T @param {import('../src/collaboration/storage/types').StorageResult<T>} result */
@@ -18,6 +18,39 @@ function setup(t, sample) {
   seed(db, sample);
   return { db, store: new CollaborationStore(db, projectId, ':memory:') };
 }
+
+test('group overview resolves shared prerequisites before expanding 50k deliveries', t => {
+  const sample = samples[1];
+  const { db, store } = setup(t, sample);
+  const first = addSharedPrerequisite(db, sample);
+  const { calls, plans } = traceStatements(db);
+  const overview = success(store.getOverviewPage({ groupId: 'main' })).data.activeGroup;
+  assert.deepEqual(overview?.counts, { total: 50_000, received: 0, paused: 0, approval: 25_000, ready: 25_000 });
+  assert.deepEqual(overview?.recentRevisions.map(r => r.requiresSeqs), Array(5).fill([first]));
+  assert.ok(calls.length <= 10);
+  assert.doesNotMatch(calls.join(' '), /\b(body|rules|work_note)\b|SELECT\s+\*/i);
+  assert.doesNotMatch(plans().flat().join('\n'), /SCAN req LEFT-JOIN/);
+
+  // One recipient can see the new prerequisite topic. Receipts and paused members
+  // must still take precedence over a blocker for everyone else.
+  db.prepare("UPDATE revisions SET topic = 'model' WHERE group_id = 'main' AND seq = ?").run(first);
+  db.exec(`
+    INSERT INTO subscriptions VALUES ('main','m0','model');
+    UPDATE sessions SET mode = 'paused' WHERE id = 's1';
+    INSERT INTO receipts VALUES ('main','m2',10000,1,'manual');
+  `);
+  const refreshed = success(store.projectGroupOverview('main', undefined, 100)).data;
+  assert.deepEqual(refreshed.counts, {
+    total: 49_901, received: 1, paused: 499, approval: 250, ready: 250, blocked: 48_901
+  });
+  for (const id of ['m0', 'm1', 'm2', 'm3']) {
+    const member = refreshed.members.find(m => m.membershipId === id);
+    assert.deepEqual(member?.counts, success(store.projectInbox('main', id)).data.counts);
+  }
+  success(store.getDeliverableRevisions('main', 'm0', [first, sample.revisions]));
+  const denied = store.getDeliverableRevisions('main', 'm2', [sample.revisions]);
+  assert.ok(!denied.ok && denied.code === 'NOT_AUTHORIZED');
+});
 
 test('R07 deleting 10k revisions and 50k claims uses both foreign key indexes and keeps sessions', t => {
   const { db, store } = setup(t, samples[1]);

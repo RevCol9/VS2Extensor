@@ -113,16 +113,19 @@ const prerequisiteTopics = `(
   ${activePrerequisites}
 )`;
 
-// Resolve each active chain once per query, before joining the group's recipients.
-// A member must subscribe to every topic, including self-authored prerequisites.
+const hasPrerequisites = `EXISTS (
+  SELECT 1 FROM revision_dependencies d WHERE d.group_id = r.group_id AND d.seq = r.seq
+)`;
+
+// Pending pages walk the revisions index in cursor order and need only the nonempty chains.
 export const activeRequirements = `WITH requirements AS MATERIALIZED (
   SELECT r.seq, ${prerequisiteTopics} AS topics
   FROM revisions r
-  WHERE r.group_id = $groupId AND r.status = 'active'
-    AND EXISTS (SELECT 1 FROM revision_dependencies d WHERE d.group_id = r.group_id AND d.seq = r.seq)
+  WHERE r.group_id = $groupId AND r.status = 'active' AND ${hasPrerequisites}
 )`;
 
-function blockReason(topics: 'req.topics' | '$topics') {
+// A member must subscribe to every topic, including self-authored prerequisites.
+function blockReason(topics: 'req.topics' | 'r.topics' | '$topics') {
   return `CASE
     WHEN ${topics} IN ('overflow', 'unavailable') THEN ${topics}
     WHEN ${topics} IS NOT NULL AND EXISTS (
@@ -402,31 +405,40 @@ function deliveryEvidence(value: unknown) {
   return {};
 }
 
-const audience = `
+function audienceFor(source: 'revisions' | 'requirements') {
+  return `
   FROM memberships m
   JOIN sessions s ON s.id = m.session_id
-  JOIN revisions r ON r.group_id = m.group_id
+  JOIN ${source} r ON r.group_id = m.group_id
   JOIN subscriptions t ON t.group_id = m.group_id AND t.member_id = m.id AND t.topic = r.topic
   LEFT JOIN receipts rc ON rc.group_id = m.group_id AND rc.member_id = m.id AND rc.seq = r.seq`;
+}
+
+const audience = audienceFor('revisions');
 
 const visible = `
   WHERE m.group_id = $groupId AND m.left_ms IS NULL
     AND r.status = 'active' AND r.author_member IS NOT m.id`;
 
 function memberStats(ctx: StoreContext, groupId: string, membershipId?: string) {
-  // Disjoint filters check subscriptions at most once per unreceived, unpaused pair.
+  // Keep each chain's topics on the active revision. A separate LEFT JOIN can
+  // otherwise scan every chain for each (member, revision) pair in the aggregate.
+  const blocked = blockReason('r.topics');
   return ctx.database.prepare(`
-    ${activeRequirements}
+    WITH requirements AS MATERIALIZED (
+      SELECT r.group_id, r.seq, r.topic, r.status, r.critical, r.author_member,
+        CASE WHEN ${hasPrerequisites} THEN ${prerequisiteTopics} END AS topics
+      FROM revisions r WHERE r.group_id = $groupId AND r.status = 'active'
+    )
     SELECT m.id AS member_id, COUNT(*) AS total, COUNT(rc.received_ms) AS received,
       COUNT(*) FILTER (WHERE rc.received_ms IS NULL AND s.mode = 'paused') AS paused,
       COUNT(*) FILTER (WHERE rc.received_ms IS NULL AND s.mode <> 'paused'
-        AND (r.critical = 1 OR s.mode = 'confirm') AND ${prerequisiteBlock} IS NULL) AS approval,
+        AND (r.critical = 1 OR s.mode = 'confirm') AND ${blocked} IS NULL) AS approval,
       COUNT(*) FILTER (WHERE rc.received_ms IS NULL AND s.mode = 'auto'
-        AND r.critical = 0 AND ${prerequisiteBlock} IS NULL) AS ready,
+        AND r.critical = 0 AND ${blocked} IS NULL) AS ready,
       MAX(r.seq) FILTER (WHERE rc.received_ms IS NOT NULL) AS max_received,
       MIN(r.seq) FILTER (WHERE rc.received_ms IS NULL) AS min_unreceived
-    ${audience}
-    LEFT JOIN requirements req ON req.seq = r.seq
+    ${audienceFor('requirements')}
     ${visible} ${membershipId ? 'AND m.id = $membershipId' : ''}
     GROUP BY m.id
   `).all({ groupId, ...(membershipId && { membershipId }) });
