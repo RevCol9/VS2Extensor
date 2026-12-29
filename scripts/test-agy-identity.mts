@@ -1,4 +1,4 @@
-// Opt-in native experiment, never loaded by the extension or CI. See adapters/README.md.
+// Opt-in native experiment, never loaded by the extension or CI.
 import { spawn, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';

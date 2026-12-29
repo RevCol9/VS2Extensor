@@ -20,17 +20,7 @@
 
 ## 快速开始
 
-使用 **VS Code 1.101 或更高版本**。在扩展视图中搜索 `@id:revcol.extensor`，或通过 **… → 从 VSIX 安装** 选择本地安装包。
-
-从源码安装需要 **Node.js 22.13+**、npm 和可用的 `code` 命令。
-
-```bash
-git clone https://github.com/RevCol9/VS2Extensor.git
-cd VS2Extensor
-npm ci
-npm run package
-code --install-extension extensor-0.1.0.vsix
-```
+使用 **VS Code 1.101 或更高版本**。打开扩展视图，选择 **… → 从 VSIX 安装**，然后选中 `extensor-0.1.0.vsix`。
 
 打开受信任的本地项目，点击活动栏的 **Extensor**，或执行命令 `Extensor: 打开协作与用量面板`。多根工作区先选择一个项目。手工交接无需模型密钥，也无需安装 Antigravity。
 
@@ -62,7 +52,7 @@ code --install-extension extensor-0.1.0.vsix
 | Claude Code | 可[选择根会话文件](guides/zh-CN.md#claude-code-按需拉取)，实验性支持授权拉取 |
 | Antigravity 桌面端、agy CLI | [分别建档，手工交接](guides/zh-CN.md#antigravity-与-agy-cli)。两边的订阅和回执互相独立 |
 
-主动拉取限[已验证的 Windows x64 本地环境](src/collaboration/adapters/README.md#能力矩阵)。你选定修订并批准后，从 Extensor 启动的终端可在 **15 分钟内**读取这些内容。绑定本身不授予读取权。已有聊天窗口仍用手工交接。
+主动拉取限[受信任的 Windows x64 本机工作区](guides/zh-CN.md#codex-按需拉取)。你选定修订并批准后，从 Extensor 启动的终端可在 **15 分钟内**读取这些内容。绑定本身不授予读取权。已有聊天窗口仍用手工交接。
 
 ## 日常工作
 
@@ -77,10 +67,8 @@ code --install-extension extensor-0.1.0.vsix
 
 Extensor 不代理模型流量，也不会向打开的聊天窗口注入内容。复制或授权前请检查预览。目标工具可能将内容发送给模型，撤权只能阻止后续读取。敏感问题请按[安全政策](SECURITY.md)私下报告。
 
-## 参与开发
+## 帮助与反馈
 
-欢迎提交 [Pull Request](https://github.com/RevCol9/VS2Extensor/pulls)，一起改进 Extensor。
-
-[贡献指南](CONTRIBUTING.md) · [提交问题](https://github.com/RevCol9/VS2Extensor/issues) · [持续集成](https://github.com/RevCol9/VS2Extensor/actions/workflows/ci.yml) · [变更记录](CHANGELOG.md)
+[使用指南](guides/zh-CN.md) · [提交问题](https://github.com/RevCol9/VS2Extensor/issues) · [变更记录](CHANGELOG.md)
 
 [MIT 许可证](LICENSE) · Antigravity 解析模块改编自 [agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)，详见 [第三方声明](THIRD_PARTY_NOTICES.md)。

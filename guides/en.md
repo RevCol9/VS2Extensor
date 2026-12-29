@@ -48,7 +48,7 @@ In Shared memory (`共享记忆`), search the current group for `model.box xyxy`
 - Open a revision and select **Compare versions** to compare its title, body and direct prerequisites with the revision it replaced (its direct base). Republishing under the same key after withdrawal creates a revision with no base. A cleared base is marked unavailable.
 - Use **Prerequisites and dependents** to walk dependencies in either direction. **Impact analysis** traces active downstream decisions from the selected revision and its direct base, if any. Each count covers current subscribers other than the author, with up to five names shown. Review dependencies and receipts manually.
 
-The local worker builds an in-memory FTS5 index on demand. Short terms, large indexes and runtimes without FTS5 use literal matching. Narrow the topic or status filter if this requires scanning more than 50,000 revisions. Search does not authorize an agent to read results.
+Search runs locally. If a search would scan more than 50,000 revisions, narrow the topic or select active revisions only. Searching does not grant an agent access to the results.
 
 ## Move decisions between projects
 
@@ -68,7 +68,7 @@ Expand **Context budget** in a manual handoff, restore or cross-tool handoff pre
 
 For manual handoffs, token and byte counts are informational and do not block copying. Manual restores and cross-tool handoffs explain omissions and block copying when required content exceeds the budget.
 
-Before a long session compacts, save its role, rules and working notes. Add outstanding questions as blockers. They remain open across compactions until you close them.
+Before a long session compacts, save its role, rules and working notes. You can track up to 12 open blockers per session. Each successful compaction that Extensor confirms advances the session by one generation. After three generations without an update, a blocker drops off the list. Keep long-term issues in your working notes.
 
 In the profile, choose **Manual restore preview**. Review selected decisions, omissions, and open questions. Use **Copy restore content**, paste the text into the original conversation, and verify it before choosing **Confirm restored for this generation**. The preview uses saved information and cannot reconstruct missing chat history.
 
@@ -78,13 +78,15 @@ For more than 100 known revisions, first select the task scope from pages of 30 
 
 ## Switch tools
 
-Select **Continue in another tool**. Give a new target its own role. Independent, paused and cross-group targets do not inherit the source group's shared decisions. Private notes stay out by default. Private rules, approvals and receipts do not transfer.
+Select **Continue in another tool**. Give a new target its own role. Independent, paused and cross-group targets do not inherit the source group’s shared decisions. Private rules, approvals and receipts do not transfer.
+
+**Review the selection even when switching groups.** The source session’s **Role description** and **Open blockers** are selected by default. Clear anything you want to keep private before copying. Private working notes are off by default.
 
 For an existing member of the same group, both profiles must still subscribe to the topic. The source must have published or received the revision. Review any decision the target does not yet know and choose **Confirm selection and refresh preview**. Regenerate the preview if the project changes.
 
 ## Approved pulls
 
-Manual handoffs work in existing chats. Pulls require a **verified local Windows x64 terminal started from Extensor**. Pairing identifies a thread. A separate approval grants temporary access to selected shared revisions. Check the [tested builds and entry points](../src/collaboration/adapters/README.md#能力矩阵) before enabling this path.
+Manual handoffs work in existing chats. Experimental pulls require a **trusted local workspace on Windows x64** and a terminal started by Extensor. Pairing identifies a thread. A separate approval grants temporary access to selected shared revisions.
 
 ### Codex
 
@@ -92,9 +94,11 @@ Manual handoffs work in existing chats. Pulls require a **verified local Windows
 2. Generate a handoff preview. Check critical changes individually and approve the precise revisions this thread may read. Stop other clients using the same thread.
 3. Choose **Start Codex pull**. Confirm the workspace and thread. In the new terminal, ask the root session to call `get_context`. Follow the receipt procedure below.
 
+Keep the sidebar visible until Codex connects. Hiding it during startup cancels the connection attempt. If the terminal still hasn’t connected after 30 seconds, close it, check any trust or permission prompts and try again.
+
 ### Claude Code
 
-1. Use the [verified Claude Code 2.1.358 build](../src/collaboration/adapters/README.md#claude-code-按需拉取) with Git Bash. The default executable is `~/.local/bin/claude.exe`. For another location, set an absolute path in the VS Code **user** setting `extensor.claudeExecutable`.
+1. Use the official Windows x64 build of Claude Code `2.1.358` with Git Bash. The default executable is `~/.local/bin/claude.exe`. For another location, set an absolute path in the VS Code **user** setting `extensor.claudeExecutable`.
 2. Click **Select file and pair**. Select `projects/<project>/<session-uuid>.jsonl` under `CLAUDE_CONFIG_DIR` or `~/.claude`. Verify the project and root session. Preview and approve the revisions.
 3. Close other clients using that session. Choose **Start Claude Code pull**, verify the executable and project, then ask the root session to call `get_context`. Temporary MCP and hook options apply to this launch. Subagents cannot read or acknowledge directly. The root session can still relay content it received.
 
@@ -107,7 +111,7 @@ Manual handoffs work in existing chats. Pulls require a **verified local Windows
 
 ### Antigravity and agy CLI
 
-Choose separate profiles for Antigravity desktop and agy CLI. Both support local usage, manual handoff, and manual restore. Extensor does not inject content into their windows, edit account settings, or infer delivery from log activity. See [adapter verification](../src/collaboration/adapters/README.md#antigravity-与-agy-cli-验收) for the experimental capability checks.
+Choose separate profiles for Antigravity desktop and agy CLI. Both support local usage, manual handoff, and manual restore. Extensor does not inject content into their windows, edit account settings, or infer delivery from log activity.
 
 ## Usage
 
@@ -150,13 +154,17 @@ Explicit usage paths take precedence over environment variables, then the defaul
 | Tool | Setting | Environment | Default usage location |
 | --- | --- | --- | --- |
 | Antigravity | `extensor.antigravityDataDir` | `ANTIGRAVITY_APP_DATA_DIR` | `~/.gemini/antigravity` |
-| agy CLI | `extensor.includeCli` | `ANTIGRAVITY_CLI_DATA_DIR` | `~/.gemini/antigravity-cli` |
+| agy CLI | No separate path setting. Use the environment variable. | `ANTIGRAVITY_CLI_DATA_DIR` | `~/.gemini/antigravity-cli` |
 | Codex | `extensor.codexDataDir` | `CODEX_HOME` | `~/.codex/sessions` |
 | Claude Code | `extensor.claudeDataDir` | `CLAUDE_CONFIG_DIR` | `~/.claude/projects` |
 
 Pairing uses the tool's environment or default root independently of usage settings. For agy CLI, point the variable to a directory containing `conversations`. Without an override, Extensor looks beside a desktop path ending in `antigravity`. An empty CLI variable disables automatic discovery.
 
-`extensor.includeAntigravity` (desktop), `extensor.includeCli`, `extensor.includeCodex` and `extensor.includeClaude` are independent and default to enabled. Turning off all sources stops scanning. `extensor.usageScope` defaults to `current` and also accepts `all`. `extensor.refreshIntervalMinutes` defaults to 5 and accepts 1–60. Manual refresh in the sidebar reloads progress and forces a scan for enabled modules. File events are coalesced for two seconds after a scan.
+`extensor.includeAntigravity` (desktop), `extensor.includeCli`, `extensor.includeCodex` and `extensor.includeClaude` are independent and default to enabled. Turning off all sources stops scanning.
+
+**Choose the scope in Statistics.** `extensor.usageScope` sets the initial scope to `current` (the default) or `all`. Your selection in **Statistics** takes precedence and is saved for that workspace. With no workspace folder open, only **All projects** is available. Changing scope starts a new scan. Changing the date range or detail grouping reuses the current results.
+
+`extensor.refreshIntervalMinutes` defaults to 5 and accepts 1–60. Manual refresh in the sidebar reloads progress and forces a scan for enabled modules. Extensor groups file changes and waits two seconds after a scan before processing changes that accumulated during it.
 
 When you switch to another sidebar, a scan already in progress can finish. Timed refreshes pause and file watchers only flag changes. When you return, Extensor immediately shows the last result from today in this VS Code session. If a log changed or a refresh is due, the figures update in the background. A new day, workspace, usage scope or set of active sources requires a fresh scan.
 
@@ -173,4 +181,4 @@ The collaboration database lives at `plugin_data/extensor/collaboration/v1/<proj
 - For a missing group, check workspace trust, selected root and data directory. For a missing recipient, check group membership, topic subscription, and paused status. The author does not receive their own update.
 - For diagnostics, open **Output → Extensor**. Keep private paths, session files, credentials and databases out of public issues. Use the [security policy](../SECURITY.md) for sensitive reports.
 
-The Command Palette exposes `extensor.openDashboard`, `extensor.refresh`, and `extensor.configureDataDirectory`. See [Contributing](../CONTRIBUTING.md) for development commands and isolated integration tests.
+The Command Palette exposes `extensor.openDashboard`, `extensor.refresh`, and `extensor.configureDataDirectory`.

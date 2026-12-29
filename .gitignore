@@ -8,7 +8,17 @@ Thumbs.db
 *.log
 .vscode-test/
 docs/
-HANDOFF.md
+
+# Public documentation
+*.md
+!/README.md
+!/README.en.md
+!/CHANGELOG.md
+!/SECURITY.md
+!/THIRD_PARTY_NOTICES.md
+!/guides/zh-CN.md
+!/guides/en.md
+
 .env
 .env.*
 *.sqlite

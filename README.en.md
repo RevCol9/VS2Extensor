@@ -20,17 +20,7 @@ The [revision timeline](media/readme/timeline.png) for this sample project shows
 
 ## Quick start
 
-Use **VS Code 1.101 or later**. Search for `@id:revcol.extensor` in the Extensions view, or choose **… → Install from VSIX** to install a local package.
-
-Building from source requires **Node.js 22.13+**, npm, and the `code` command on your path.
-
-```bash
-git clone https://github.com/RevCol9/VS2Extensor.git
-cd VS2Extensor
-npm ci
-npm run package
-code --install-extension extensor-0.1.0.vsix
-```
+Use **VS Code 1.101 or later**. In the Extensions view, choose **… → Install from VSIX** and select `extensor-0.1.0.vsix`.
 
 Open a trusted local folder and click **Extensor** in the Activity Bar. Pick a project first in a multi-root workspace. Manual handoffs work without a model API key or an Antigravity installation.
 
@@ -62,9 +52,9 @@ All four sources support manual handoffs, manual restore after compaction, and l
 | Claude Code | [Select a root session file](guides/en.md#claude-code) for experimental approved pulls. |
 | Antigravity desktop and agy CLI | [Use separate profiles and manual handoffs](guides/en.md#antigravity-and-agy-cli). Subscriptions and receipts stay separate. |
 
-Pulls require a [verified local Windows x64 setup](src/collaboration/adapters/README.md#能力矩阵). After you approve a set of revisions, a terminal launched by Extensor has **15 minutes** to request them. Pairing alone grants no access. Use a manual handoff for an existing chat window.
+Pulls require a [trusted local Windows x64 workspace](guides/en.md#approved-pulls). After you approve a set of revisions, a terminal launched by Extensor has **15 minutes** to request them. Pairing alone grants no access. Use a manual handoff for an existing chat window.
 
-## During development
+## Everyday use
 
 - **When an API changes**, [search decisions, compare versions and trace dependencies](guides/en.md#find-and-verify-decisions) to find active decisions that depend on the new revision or the one it replaced, along with sessions to follow up with.
 - **After compaction**, [preview a restore](guides/en.md#restore-after-compaction) with saved responsibilities, current decisions, and open questions. Unrecorded chat history cannot be recovered.
@@ -77,10 +67,8 @@ Extensor stores one local SQLite database per project. It writes caches only und
 
 Extensor does not proxy model traffic or inject text into open chat windows. Check the preview before copying or granting access. The receiving tool may send shared text to its model. Revocation stops future reads and cannot recall delivered text. Report sensitive issues privately via the [security policy](SECURITY.md).
 
-## Contributing
+## Help and feedback
 
-[Pull requests](https://github.com/RevCol9/VS2Extensor/pulls) are welcome.
-
-[Contributing guide](CONTRIBUTING.md) · [Issues](https://github.com/RevCol9/VS2Extensor/issues) · [CI](https://github.com/RevCol9/VS2Extensor/actions/workflows/ci.yml) · [Changelog](CHANGELOG.md)
+[User guide](guides/en.md) · [Report an issue](https://github.com/RevCol9/VS2Extensor/issues) · [Changelog](CHANGELOG.md)
 
 [MIT license](LICENSE) · The Antigravity parser adapts code from [agy-powertools](https://github.com/WhiteBr1ck/agy-powertools). See [third-party notices](THIRD_PARTY_NOTICES.md).
