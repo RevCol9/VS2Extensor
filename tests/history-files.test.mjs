@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFile, link, mkdir, mkdtemp, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { discoverHistory, readHistory, verifyHistory } from '../src/collaboration/adapters/history';
+import { discoverHistory, readHistory, selectHistoryProject, verifyHistory } from '../src/collaboration/adapters/history';
 import { pairClaudeFile } from '../src/collaboration/adapters/claude-file';
 import { currentUser, verifyRollout } from '../src/collaboration/adapters/codex-file';
 import { sameFileDevice } from '../src/collaboration/adapters/file-device';
@@ -241,6 +241,48 @@ test('Claude forks keep their own identity and replayed turns, while child roots
       entry.source.nativeSessionId === fork ? ['question', 'answer', 'branch'] : ['question', 'answer']);
   }
 });
+
+for (const tool of /** @type {const} */ (['codex', 'claude-code'])) {
+  test(tool + ' cross-project selection isolates the source snapshot and page cursor', async t => {
+    const { base, home, scope } = await fixture(t);
+    const root = join(base, 'outside');
+    await mkdir(root);
+    const source = { ...scope, root, workspaceFolders: [{ path: root }] };
+    const id = randomUUID();
+    const { file, header } = await codex(home, root, id);
+    const path = tool === 'codex' ? file : join(home, 'projects', 'outside', id + '.jsonl');
+    await mkdir(dirname(path), { recursive: true });
+    const turns = Array.from({ length: 18 }, (_, i) => tool === 'codex' ? event('user_message', 'turn ' + i)
+      : { type: 'user', sessionId: id, cwd: root, isSidechain: false, message: { role: 'user', content: 'turn ' + i } });
+    await writeFile(path, tool === 'codex' ? jsonl(header, ...turns) : jsonl(...turns));
+    await ownWindowsFixture(base, [path]);
+    const [locked] = (await discoverHistory(tool, scope, signal)).entries;
+    assert.equal(locked.issue, 'other-project');
+    assert.equal(selectHistoryProject(locked, scope), undefined);
+    assert.equal(selectHistoryProject({ ...locked }, source), undefined);
+    assert.equal(selectHistoryProject(locked, { ...source, home: scope.root }), undefined);
+    locked.source.nativeSessionId = randomUUID();
+    assert.equal(selectHistoryProject(locked, source), undefined);
+    locked.source.nativeSessionId = id;
+    const selected = selectHistoryProject(locked, source);
+    assert.ok(selected && !selected.issue);
+    assert.equal(locked.issue, 'other-project');
+    assert.notEqual(selected.source, locked.source);
+    assert.deepEqual(selected.source, locked.source);
+    assert.equal(await readHistory(locked, source, 0, signal), undefined);
+    assert.equal(await readHistory(selected, scope, 0, signal), undefined);
+    const page = await readHistory(selected, source, 0, signal);
+    assert.ok(page?.next);
+    assert.equal(await verifyHistory(selected, source, signal), true);
+    const other = selectHistoryProject(locked, source);
+    assert.ok(other);
+    assert.equal(await readHistory(other, source, page.next, signal), undefined);
+    assert.equal((await readHistory(selected, source, page.next, signal))?.messages[0].text, 'turn 16');
+    await appendFile(path, jsonl(turns[0]));
+    assert.equal(await verifyHistory(selected, source, signal), false);
+    assert.equal(await readHistory(other, source, 0, signal), undefined);
+  });
+}
 
 test('deepest verified workspace wins, duplicate roots and missing paths stay locked', async t => {
   const { home, root, scope } = await fixture(t);

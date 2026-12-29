@@ -33,6 +33,32 @@ export interface HistoryDirectory {
   loadThrough?: (end: number, signal: AbortSignal) => Promise<void>;
 }
 
+export type DeferHistoryProject = (entry: HistoryEntry, home: string, cwd: string,
+  attach: (selection: HistoryEntry) => void) => void;
+const otherProjects = new WeakMap<HistoryEntry, (scope: HistoryScope) => HistoryEntry | undefined>();
+
+// The host confirms one directory entry. Keep the original locked, including
+// when the directory survives a view rotation, and give each selection its own cursor.
+const deferProject: DeferHistoryProject = (entry, home, cwd, attach) => {
+  entry.issue = 'other-project';
+  const { project, title, modifiedMs } = entry;
+  const source = { ...entry.source };
+  otherProjects.set(entry, scope => {
+    if (scope.root !== project || entry.project !== project || group(cwd, scope) !== project ||
+        !scope.home || !local(scope.home) || canonical(scope.home) !== home ||
+        entry.source.nativeSessionId !== source.nativeSessionId || entry.source.nativeAgentId !== null ||
+        entry.source.adapterId !== source.adapterId || entry.source.installationId !== source.installationId ||
+        entry.source.environmentId !== source.environmentId) return;
+    const selected = { source: { ...source }, project, title, modifiedMs };
+    attach(selected);
+    return selected;
+  });
+};
+
+export function selectHistoryProject(entry: HistoryEntry, scope: HistoryScope): HistoryEntry | undefined {
+  if (entry.issue === 'other-project') return otherProjects.get(entry)?.(scope);
+}
+
 interface Candidate {
   file: string;
   id: string;
@@ -144,7 +170,7 @@ async function claudeFiles(home: string, files: Candidate[], signal: AbortSignal
 
 export async function discoverHistory(tool: HistoryTool, scope: HistoryScope, signal: AbortSignal,
   initialCount = 1024): Promise<HistoryDirectory> {
-  if (tool === 'antigravity-app' || tool === 'agy') return discoverAntigravity(tool, scope, signal, initialCount);
+  if (tool === 'antigravity-app' || tool === 'agy') return discoverAntigravity(tool, scope, signal, initialCount, deferProject);
   const codex = tool === 'codex';
   const entries: HistoryEntry[] = [];
   try {
@@ -170,8 +196,12 @@ export async function discoverHistory(tool: HistoryTool, scope: HistoryScope, si
         if (item.conflict) entry.issue = 'conflict';
         else if (header?.issue) entry.issue = header.issue;
         else if (!project || !header?.cwd) entry.issue = 'unverified';
-        else if (root !== project) entry.issue = 'other-project';
-        else evidence.set(entry, { ...item, home, codex, cwd: canonical(header.cwd) });
+        else {
+          const cwd = canonical(header.cwd);
+          if (root !== project) deferProject(entry, home, cwd,
+            selected => evidence.set(selected, { ...item, home, codex, cwd }));
+          else evidence.set(entry, { ...item, home, codex, cwd });
+        }
         return entry;
       } catch { return; }
     }

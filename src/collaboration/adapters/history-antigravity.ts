@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { lstat, opendir, realpath } from 'node:fs/promises';
+import { lstat, opendir, realpath, type FileHandle } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { isConversationId } from './antigravity-event';
 import { canonical, currentUser, rolloutScope } from './codex-file';
-import type { HistoryDirectory, HistoryEntry, HistoryPage, HistoryScope, HistoryTool } from './history';
+import type { DeferHistoryProject, HistoryDirectory, HistoryEntry, HistoryPage, HistoryScope, HistoryTool } from './history';
 import { addMessage, checkedFile, displayTitle, group, local, owned, rows, stamp } from './history-jsonl';
 import { historyWorkspaces, localWorkspace } from './history-workspace';
 import { ownedPaths } from './history-owners';
@@ -22,6 +22,7 @@ interface Evidence extends Candidate {
   home: string;
   project: string;
   cwd: string;
+  deferredHeader?: boolean;
   next?: number;
   rewritten?: ReadonlySet<number>;
 }
@@ -155,8 +156,19 @@ function matches(row: Record<string, unknown>, id: string) {
       .every(value => value === undefined || value === id);
 }
 
+async function headerIssue(handle: FileHandle, size: number, id: string, signal: AbortSignal) {
+  for await (const { row } of rows(handle, Math.min(size, 128 * 1024), 0, signal, true)) {
+    if (row.step_index !== 0 || typeof row.type !== 'string' || typeof row.source !== 'string') {
+      return 'unsupported' as const;
+    }
+    if (!explicit(row) || !matches(row, id)) return 'unverified' as const;
+    return;
+  }
+  return 'unsupported' as const;
+}
+
 export async function discoverAntigravity(
-  tool: HistoryTool, scope: HistoryScope, signal: AbortSignal, initialCount = 512
+  tool: HistoryTool, scope: HistoryScope, signal: AbortSignal, initialCount: number, deferProject: DeferHistoryProject
 ): Promise<HistoryDirectory> {
   const entries: HistoryEntry[] = [];
   try {
@@ -182,18 +194,11 @@ export async function discoverAntigravity(
       };
       if (paths && paths.size > 1) entry.issue = 'conflict';
       else if (!cwd || !project) entry.issue = 'unverified';
-      else if (project !== root) entry.issue = 'other-project';
+      else if (project !== root) deferProject(entry, home, cwd, selected =>
+        evidence.set(selected, { ...item, tool, home, project, cwd, deferredHeader: true }));
       else {
-        const issue = await checkedFile(item, cancel, async (handle, size) => {
-          for await (const { row } of rows(handle, Math.min(size, 128 * 1024), 0, cancel, true)) {
-            if (row.step_index !== 0 || typeof row.type !== 'string' || typeof row.source !== 'string') {
-              return 'unsupported' as const;
-            }
-            if (!explicit(row) || !matches(row, item.id)) return 'unverified' as const;
-            return;
-          }
-          return 'unsupported' as const;
-        }).catch(() => 'unsupported' as const);
+        const issue = await checkedFile(item, cancel, (handle, size) => headerIssue(handle, size, item.id, cancel))
+          .catch(() => 'unsupported' as const);
         if (issue) entry.issue = issue;
         else evidence.set(entry, { ...item, tool, home, project, cwd });
       }
@@ -242,6 +247,7 @@ export async function readAntigravity(
     const desktopLog = item.tool === 'antigravity-app' && item.file === join(dirname(item.file), 'transcript.jsonl');
     const page = await checkedFile(item, signal, async (handle, size) => {
       if (size > 128 * 1024 * 1024) throw Error();
+      if (item.deferredHeader && offset === 0 && await headerIssue(handle, size, item.id, signal)) throw Error();
       const collect = async (validate: boolean, omit?: ReadonlySet<number>): Promise<HistoryPage> => {
         const page: HistoryPage = { messages: [], incomplete: !!omit?.size };
         let expected = 0;

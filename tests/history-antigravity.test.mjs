@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { discoverHistory, readHistory, verifyHistory } from '../src/collaboration/adapters/history';
+import { discoverHistory, readHistory, selectHistoryProject, verifyHistory } from '../src/collaboration/adapters/history';
 import { ownWindowsFixture } from './fixtures/windows-owner.mjs';
 
 const signal = new AbortController().signal;
@@ -53,6 +53,39 @@ test('Antigravity and agy use separate identities and only show explicit user an
   assert.notDeepEqual(entry.source, cli.entries[0].source);
   await appendFile(file, jsonl([{ ...rows[0], step_index: 3 }]));
   assert.equal(await verifyHistory(entry, scope, signal), false);
+});
+
+test('Google cross-project selection checks the transcript header only after selecting a source', async t => {
+  const { dir, scope, file, history, prompt, user } = await fixture(t);
+  const root = join(dir, 'other');
+  await mkdir(root);
+  const target = { ...scope, root, workspaceFolders: [{ path: root }] };
+  for (const tool of /** @type {const} */ (['antigravity-app', 'agy'])) {
+    const [locked] = (await discoverHistory(tool, target, signal)).entries;
+    assert.equal(locked.issue, 'other-project');
+    assert.equal(selectHistoryProject(locked, target), undefined);
+    assert.equal(selectHistoryProject({ ...locked }, scope), undefined);
+    const selected = selectHistoryProject(locked, scope);
+    assert.ok(selected && !selected.issue);
+    assert.equal(await readHistory(locked, scope, 0, signal), undefined);
+    assert.equal(await readHistory(selected, target, 0, signal), undefined);
+    assert.equal((await readHistory(selected, scope, 0, signal))?.messages[1]?.text, 'use next');
+    assert.equal(await verifyHistory(selected, scope, signal), true);
+    await appendFile(history, jsonl([{ ...prompt, workspace: root }]));
+    assert.equal(await verifyHistory(selected, scope, signal), false);
+    const [conflict] = (await discoverHistory(tool, target, signal)).entries;
+    assert.equal(selectHistoryProject(conflict, scope), undefined);
+    await writeFile(history, jsonl([prompt]));
+  }
+  for (const rows of [[], [{ ...user, content: 'a'.repeat(129 * 1024) }], [{ ...user, parentConversationId: randomUUID() }]]) {
+    await writeFile(file, jsonl(rows));
+    const [locked] = (await discoverHistory('antigravity-app', target, signal)).entries;
+    assert.equal(locked.issue, 'other-project');
+    const selected = selectHistoryProject(locked, scope);
+    assert.ok(selected);
+    assert.equal(await readHistory(selected, scope, 0, signal), undefined);
+    assert.equal(await verifyHistory(selected, scope, signal), false);
+  }
 });
 
 test('ambiguous projects, nested agents and foreign transcript references never yield a preview', async t => {
