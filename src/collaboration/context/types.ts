@@ -95,7 +95,7 @@ export interface ContextPlanInput {
   allowedNewSeqs?: readonly number[];
   /** Direct prerequisite map (dependent seq -> required prerequisite seqs). Merged with revision.requiresSeqs. */
   directPrerequisites?: Readonly<Record<number, readonly number[]>>;
-  /** Bounded keep-until-closed open blockers for this session. */
+  /** Open blockers retained for this session until closed or expired. */
   openBlockers?: readonly OpenBlockerItem[];
   /** Optional supplementary context blocks subject to fixed-order trimming. */
   optionalBlocks?: readonly OptionalContextItem[];

@@ -148,7 +148,7 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
     )]
     : [];
 
-  // 3. Task + bounded keep-until-closed open blockers (essential)
+  // 3. Task + active open blockers (essential)
   const activeBlockers = (input.openBlockers ?? []).filter(b => b.status === 'open');
   const taskLines: string[] = ['## ' + labels.tasks];
   if (input.includeWorkNote && input.target.workNote && input.target.workNote.trim()) {

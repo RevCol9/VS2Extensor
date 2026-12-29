@@ -300,7 +300,7 @@ export function recordCompactionEvent(
 }
 
 /**
- * M05-06.1: Persists the session's bounded keep-until-closed open blockers without altering epoch.
+ * Persists the session's open blockers without advancing the epoch.
  */
 export function saveSessionBlockers(
   ctx: StoreContext,

@@ -8,7 +8,7 @@ export const MAX_OPEN_BLOCKERS = 12;
 export const DEFAULT_BLOCKER_MAX_AGE_EPOCHS = 3;
 
 /**
- * M05-06.1: Maintains the bounded keep-until-closed open blocker list across compactions.
+ * Maintains the bounded open blocker list across compactions.
  * Drops explicitly closed items and ages out items untouched for >= maxAgeEpochs compactions.
  */
 export function ageOpenBlockers(

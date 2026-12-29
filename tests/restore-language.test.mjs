@@ -79,6 +79,7 @@ test('English handoff keeps private fields out, verifies the translated budget a
   const preview = first.data;
   assert.equal(preview.targetName, 'Source (continuation)');
   assert.match(preview.text, /Source.*数据核对/);
+  assert.match(preview.text, /Open blockers.*3 generations without an update/);
   assert.doesNotMatch(preview.text.replaceAll('数据核对', ''), /\p{Script=Han}|Private rule|Private draft/u);
   assert.equal(preview.omissions[0].reason, 'PRIVATE_NOT_SELECTED');
   assert.match(preview.omissions[0].message, /private work note/i);

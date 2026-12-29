@@ -28,10 +28,11 @@ export const collabContextPagesScript = localizedScript(t => `
         body.append(element('div', 'field-hint', ${t('未记录本次压缩前保存。最近本地保存时间 ', 'No save recorded before this compaction. Last local save at ')} + saved + ${t('。恢复前请核对任务进度。', '. Check your progress before restoring.')}));
       }
 
-      const blockerTitle = element('div', 'field-label', ${t('未关闭阻塞清单（keep-until-closed · ', 'Open blockers (retained until closed · ')} + openBlockers.length + ${t('/12）', '/12)')});
+      const blockerTitle = element('div', 'field-label', ${t('未关闭阻塞清单（', 'Open blockers (')} + openBlockers.length + ${t('/12）', '/12)')});
       body.append(blockerTitle);
+      body.append(element('div', 'field-hint', ${t('连续 3 代未更新的阻塞项会自动移出清单。长期事项请另存到工作笔记。', 'Blockers drop off the list after 3 generations without an update. Save long-term items in your work notes.')}));
       if (openBlockers.length === 0) {
-        body.append(element('div', 'field-hint', ${t('暂无未关闭阻塞。重要待确认问题可登记在此，跨代压缩保留直至关闭。', 'No open blockers. Add issues to keep them across compactions until you close them.')}));
+        body.append(element('div', 'field-hint', ${t('暂无未关闭阻塞。', 'No open blockers.')}));
       } else {
         const bList = element('div', 'row-list');
         for (const item of openBlockers) {
@@ -74,7 +75,7 @@ export const collabContextPagesScript = localizedScript(t => `
       blockerInput.value = page.blockerDraft || '';
       blockerInput.addEventListener('input', () => { page.blockerDraft = blockerInput.value; });
       blockerInput.maxLength = 200;
-      blockerInput.placeholder = ${t('记录待确认阻塞（跨代保留）...', 'Add a blocker to keep across generations…')};
+      blockerInput.placeholder = ${t('记录待确认的阻塞项…', 'Add a blocker…')};
       blockerInput.setAttribute('aria-label', ${t('新增未关闭阻塞', 'New open blocker')});
       const addBlockerBtn = element('button', 'secondary-button', ${t('添加', 'Add')});
       addBlockerBtn.id = 'btn-add-blocker';

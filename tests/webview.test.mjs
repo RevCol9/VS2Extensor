@@ -1601,6 +1601,25 @@ function restoredSession(revision = 9, workNote = 'old') {
   };
 }
 
+test('blocker expiry stays visible in both languages with or without open items', async () => {
+  for (const language of /** @type {const} */ (['zh-CN', 'en'])) {
+    for (const populated of [false, true]) {
+      const ui = scopeUi({}, { language });
+      const detail = restoredSession();
+      if (populated) Object.assign(detail.data.contextState, {
+        openBlockers: [{ id: 'item', text: 'Check the units', status: 'open', createdEpoch: 1, lastTouchedEpoch: 1 }]
+      });
+      const pending = ui.openSessionDetail('s1');
+      ui.takeRequest().resolve(detail);
+      await pending;
+      const text = visibleText(ui.collabMain);
+      if (populated) assert.match(text, /Check the units/);
+      assert.match(text, language === 'en' ? /3 generations without an update/ : /连续 3 代未更新.*移出清单/);
+      assert.doesNotMatch(text, /keep-until-closed|until (?:you )?close|直至关闭/i);
+    }
+  }
+});
+
 function pullDetail(pullStatus = 'bound', pullVersion = 0, revision = 7) {
   const result = restoredSession(revision);
   const { detail, inbox } = inboxResponse('s1').data;
