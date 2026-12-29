@@ -124,6 +124,16 @@ Keep the sidebar visible until Codex connects. Hiding it during startup cancels 
 2. Click **Select file and pair**. Select `projects/<project>/<session-uuid>.jsonl` under `CLAUDE_CONFIG_DIR` or `~/.claude`. Verify the project and root session. Preview and approve the revisions.
 3. Close other clients using that session. Choose **Start Claude Code pull**, verify the executable and project, then ask the root session to call `get_context`. Temporary MCP and hook options apply to this launch. Subagents cannot read or acknowledge directly. The root session can still relay content it received.
 
+### Private proposals from Claude Code
+
+**Off by default. The Marketplace release 0.1.0 does not include this option.** Pairing or starting a regular pull does not enable proposals or background reading of conversations.
+
+1. Use a paired, active Claude Code profile in a group. Subscribe to the relevant topics. Choose **Start with proposals** and confirm the project, group, session and topics. Access lasts up to 15 minutes in this terminal only. Reading shared revisions still requires separate approval.
+2. Ask the root session to call `propose_update` for a confirmed change to an existing agreement, such as switching `model.box` from `xywh` to `xyxy`. Include a short reference to the decision. Omit chat excerpts and credentials.
+3. Open **View private proposals** and refresh. Expand an item and check its base revision, prerequisites and original conversation. The tool reply does not confirm storage. The claims may be wrong. Publication remains manual. Dismissing an item clears its text and leaves the shared agreement intact.
+
+New changes require a matching active agreement, subscriptions to all required topics and fewer than 20 visible proposals. Stopping the pull, closing the terminal, pausing or changing topics ends proposal access. Saved proposals stay in the local project database until dismissed or cleared by unpairing, replacing the pairing or leaving the group. Older backups may retain the text.
+
 ### Receipts and interruptions
 
 - An approval permits reads for **15 minutes**. Revoke individual grants in **Receipt history**. The tool uses its own credentials and may send approved material to its model. Revocation cannot retract a delivery.
@@ -194,7 +204,7 @@ When you switch to another sidebar, a scan already in progress can finish. Timed
 
 The collaboration database lives at `plugin_data/extensor/collaboration/v1/<projectId>/state.sqlite` below the selected data root. Usage caches stay under each source's `plugin_data/extensor/`.
 
-**After the upgrade to v12**, versions of Extensor that support only database formats up to v11 cannot open the upgraded database directly. Keep the verified pre-upgrade backup in the adjacent `backups/` directory.
+**After the upgrade to v13**, older versions supporting only v12 or earlier, including Marketplace 0.1.0, cannot open that database directly. Keep the verified pre-upgrade backup in the adjacent `backups/` directory.
 
 - To give collaboration its own location, set `extensor.collaborationDataDir` to an existing local directory using an absolute path, such as `D:\ExtensorData`. Switching leaves each database in place. Restore the previous setting and project to reopen the original database. An invalid directory stops the operation.
 - If the independent directory is empty, `extensor.antigravityDataDir` or `ANTIGRAVITY_APP_DATA_DIR` still selects the collaboration root when configured. To change only the usage location, set the collaboration root to the old data directory first.

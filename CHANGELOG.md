@@ -1,5 +1,10 @@
 # Extensor 变更记录
 
+## 未发布
+
+- 在受信任的 Windows x64 本机项目中，已绑定的 Claude Code 根会话可在单独授权后[提交私有候选](guides/zh-CN.md#让-claude-code-提交私有候选)。支持核对基版、查看依据和拒绝清除。默认关闭，共享约定仍需手工发布。
+- 协作数据库升级为 v13。旧版本无法直接打开升级后的库，请保留升级前备份。
+
 ## 0.1.0
 
 Extensor 在 VS Code 侧栏中提供项目协作和本机用量统计。支持 Codex、Claude Code、Antigravity 桌面端和 agy CLI。界面、交接和恢复预览可选简体中文或英文。

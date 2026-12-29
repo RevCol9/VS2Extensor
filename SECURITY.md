@@ -6,4 +6,6 @@ Session history is available only in trusted local projects. Selecting a tool le
 
 Review the preview before copying text or granting a tool access. Approved pulls in Codex and Claude Code can place selected shared revisions in the target conversation and send them to its model. Binding a session does not grant access. Revoking permission stops future reads and cannot recall delivered content.
 
+Private proposals require separate approval for a specific Claude Code root session. The proposal tool can submit unverified text for local review for up to 15 minutes. It cannot read the review queue or publish revisions. Keep secrets out of proposals. Local database backups may retain dismissed text.
+
 If you discover a security issue, open a private GitHub security advisory for the repository. Do not include real credentials or private conversation content in a public issue.
