@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { runInNewContext } from 'node:vm';
 import { buildSync } from 'esbuild';
@@ -31,7 +31,10 @@ async function wait(_label, probe) {
 }
 
 test('M11 pre-install fixtures expose only the two visible messages from each selected tool', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'extensor-prior-'));
+  // Windows TEMP can be a short path while the native workspace picker returns the full path.
+  const staging = resolve('.vscode-test');
+  await mkdir(staging, { recursive: true });
+  const root = await mkdtemp(join(await realpath(staging), 'extensor-prior-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const cwd = join(root, 'workspace');
   await mkdir(cwd);

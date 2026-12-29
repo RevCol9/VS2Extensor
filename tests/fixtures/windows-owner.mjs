@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process';
-import { lstat, readdir } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, readdir, realpath } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve, sep, toNamespacedPath } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -25,7 +24,7 @@ const script = `
 /** @param {string} base Fresh mkdtemp directory. @param {string[]} [paths] Files and their parent directories. */
 export async function ownWindowsFixture(base, paths) {
   if (process.platform !== 'win32') return;
-  if (![resolve('.vscode-test'), tmpdir()].some(root => !relative(root, dirname(base))) ||
+  if (relative(await realpath('.vscode-test'), dirname(base)) !== '' ||
       !/-[a-zA-Z0-9]{6}$/.test(basename(base)) || !(await lstat(base)).isDirectory()) {
     throw Error('Expected a temporary test directory');
   }
