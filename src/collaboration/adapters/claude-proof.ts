@@ -1,10 +1,16 @@
 import { createHash } from 'node:crypto';
+import { isProposalInput, type ProposalInput } from '../domain/proposal';
 import { isOpaqueId, isSequence, isTimestamp, limits } from '../storage/validation';
 
 const lifetime = 90_000;
 const capacity = 4096;
 const prefix = 'mcp__extensor__';
 const toolIdKey = 'claudecode/toolUseId';
+type ProvenCall = { _meta: { [toolIdKey]: string; progressToken: number } } & (
+  { name: 'get_context' | 'acknowledge'; arguments: unknown } |
+  { name: 'propose_update'; arguments: ProposalInput }
+);
+
 // Claude Code 2.1.358 root PreToolUse. Even null agent_id or agent_type is ambiguous.
 const hookFields = ['hook_event_name', 'session_id', 'cwd', 'tool_use_id', 'tool_name', 'tool_input', 'mcp_server'];
 const optionalFields = ['transcript_path', 'permission_mode', 'prompt_id', 'effort', 'model', 'context_window'];
@@ -51,6 +57,10 @@ function digest(session: string, root: string, id: string, name: unknown, input:
     const values = Array.from({ length: seqs.length }, (_, i) => own(seqs, String(i)));
     if (!values.every(isSequence) || new Set(values).size !== values.length) return;
     args = [input.planId, values];
+  } else if (name === 'propose_update') {
+    if (!isProposalInput(input)) return;
+    // The Hook and the MCP call can serialize the same flat fields in different orders.
+    args = Object.entries(input).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   } else return;
   return createHash('sha256')
     .update(JSON.stringify(['extensor-claude-v1', session, root, id, name, args])).digest('hex');
@@ -96,7 +106,7 @@ export function createClaudeProofs(thread: string, root: string, now: () => numb
       pending = { id, at };
       if (!previous || at - previous.at >= lifetime) pending.digest = proof.digest;
     },
-    consume(params: unknown): boolean {
+    consume(params: unknown): params is ProvenCall {
       const proof = pending;
       pending = undefined;
       const meta = own(params, '_meta');

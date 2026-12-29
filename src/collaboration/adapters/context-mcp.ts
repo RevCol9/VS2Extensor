@@ -1,9 +1,10 @@
 import { createClaudeProofs } from './claude-proof';
+import { proposalLifetimeMs, proposalSchema, type ProposalInput } from '../domain/proposal';
 import type { PullAction } from '../storage/store-pull';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
 import type { MutationArgs, OperationData, WorkerQueryResult } from '../storage/worker-protocol';
-import { isOpaqueId, normalizeSequences } from '../storage/validation';
+import { isOpaqueId, isTimestamp, normalizeSequences } from '../storage/validation';
 
 export const toolList = { tools: [{
   name: 'get_context',
@@ -19,6 +20,15 @@ export const toolList = { tools: [{
     seqs: { type: 'array', minItems: 1, maxItems: 100, uniqueItems: true, items: { type: 'integer', minimum: 1 } }
   }, required: ['planId', 'seqs'], additionalProperties: false }
 }] };
+
+const proposalTools = { tools: [...toolList.tools, {
+  name: 'propose_update',
+  description: 'Submit a private change to an existing agreement for human review only after explicit confirmation. ' +
+    'Omit secrets, chat excerpts, plans and rejected ideas. Never publishes.',
+  inputSchema: proposalSchema
+}] };
+const proposalReply = { content: [{ type: 'text',
+  text: 'Private review only. Storage is not guaranteed. The change is not published.' }] };
 
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): value is RecordValue {
@@ -75,11 +85,35 @@ interface PullOptions {
   bindingId: string;
   threadId: string;
   claudeRoot?: string;
+  proposalGrant?: {
+    membershipId: string;
+    expectedStateRevision: number;
+    expiresAtMs: number;
+    submit(eventId: string, proposal: ProposalInput): Promise<boolean>;
+  };
   owner?: string;
   signal: AbortSignal;
   current(): Promise<boolean>;
   onClose?(): void;
   launch(env: { EXTENSOR_PIPE: string; EXTENSOR_TICKET: string }, close: () => void): Promise<number | undefined>;
+}
+
+// Expiration is final even if the system clock moves backwards. No timer or polling.
+function proposalWindow(grant: PullOptions['proposalGrant']) {
+  if (!grant || !isOpaqueId(grant.membershipId) || !isTimestamp(grant.expectedStateRevision) ||
+      !isTimestamp(grant.expiresAtMs) || typeof grant.submit !== 'function') return () => undefined;
+  const { membershipId, expectedStateRevision, expiresAtMs } = grant;
+  const scope = { membershipId, expectedStateRevision, expiresAtMs };
+  let last = Date.now();
+  const remaining = expiresAtMs - last;
+  const deadline = performance.now() + remaining;
+  let valid = remaining > 0 && remaining <= proposalLifetimeMs;
+  return () => {
+    const now = Date.now();
+    valid = valid && now >= last && now < expiresAtMs && performance.now() < deadline;
+    last = now;
+    return valid ? scope : undefined;
+  };
 }
 
 // One authenticated MCP peer per explicit launch. Claude also sends a bounded
@@ -90,6 +124,8 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
   const pipe = '\\\\.\\pipe\\extensor-' + randomUUID();
   const ticket = randomUUID();
   const proofs = options.claudeRoot === undefined ? undefined : createClaudeProofs(options.threadId, options.claudeRoot);
+  const grant = proofs && options.proposalGrant;
+  const currentGrant = proposalWindow(grant);
   const hookTicket = proofs && randomUUID();
   const hookPeers = new Set<Socket>();
   const owner = options.owner ?? randomUUID();
@@ -124,7 +160,10 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
   async function connect() {
     // Queue a matching disconnect even if the terminal closes before the Worker replies.
     connecting = true;
-    const result = await mutate(proofs ? { action: 'connect', adapterId: 'claude-code' } : { action: 'connect' });
+    const proposalGrant = currentGrant();
+    const result = await mutate(proofs
+      ? { action: 'connect', adapterId: 'claude-code', ...(proposalGrant && { proposalGrant }) }
+      : { action: 'connect' });
     return result.ok && result.data === true;
   }
 
@@ -194,6 +233,20 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
 
   let initialized = false;
   let busy = false;
+  async function propose(id: unknown, eventId: string, proposal: ProposalInput) {
+    if (busy || !grant || !currentGrant() || !usable()) return reply(id, empty);
+    busy = true;
+    try {
+      if (!await options.current() || !usable() || !currentGrant()) return reply(id, empty);
+      // Never disclose whether the subject exists, the base revision, or the storage outcome.
+      try { await grant.submit(eventId, proposal); } catch { /* Same reply on storage failure. */ }
+      if (!usable() || !await options.current() || !usable() || !currentGrant()) return reply(id, empty);
+      reply(id, proposalReply);
+    } finally {
+      busy = false;
+    }
+  }
+
   function reply(id: unknown, result: unknown, code?: number,
     report?: (outcome: 'handedOff' | 'failed' | 'unknown') => void) {
     if (!usable() || !peer || peer.writableLength > 64 * 1024) {
@@ -234,9 +287,14 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     }
     if (!initialized) return reply(id, null, -32600);
     if (method === 'ping') return reply(id, {});
-    if (method === 'tools/list') return reply(id, toolList);
+    if (method === 'tools/list') return reply(id, currentGrant() ? proposalTools : toolList);
     if (method !== 'tools/call') return reply(id, null, -32601);
-    if (proofs && !proofs.consume(params)) return reply(id, empty);
+    if (proofs) {
+      if (!proofs.consume(params)) return reply(id, empty);
+      if (params.name === 'propose_update') {
+        return propose(id, params._meta['claudecode/toolUseId'], params.arguments);
+      }
+    }
     if (!record(params) || (params.name !== 'get_context' && params.name !== 'acknowledge') ||
         (!proofs && !matchesCodexThread(params._meta, options.threadId)) ||
         Object.keys(params).some(key => !['name', '_meta', 'arguments'].includes(key))) return reply(id, empty);
