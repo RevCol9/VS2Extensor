@@ -1,4 +1,5 @@
 import type { AccessPermissions, ReceiveMode, RevisionStatus, Risk } from '../domain/types';
+import type { DisplayLanguage } from '../../shared/language';
 
 export type ContextPurpose = 'restore' | 'target-context' | 'handoff';
 
@@ -84,6 +85,8 @@ export interface ContextBudgetConstraints {
 
 export interface ContextPlanInput {
   purpose: ContextPurpose;
+  /** Select the fixed wording before measuring and hashing the package. */
+  language?: DisplayLanguage;
   target: ContextTargetIdentity;
   revisions: readonly ContextRevisionCandidate[];
   /** Explicit revision seqs needed for the current task (optional; defaults to all A ∩ K for restore). */

@@ -1984,13 +1984,14 @@ test('M08-02 a detail reply from before reconnect cannot invalidate the new chan
   await status('connected');
 });
 
-test('M06-04 preview approval and single-item revocation are distinct from manual delivery', async t => {
+/** @param {import('node:test').TestContext} t @param {'zh-CN' | 'en'} [language] */
+async function setupApprovalPreview(t, language) {
   const env = await setupHost(t, { approvePairing: async () => ({
     environmentId: 'local:test', adapterId: 'codex', installationId: 'test',
     nativeSessionId: 'private-thread-12345678', nativeAgentId: null
   }) });
   const view = 'apply';
-  env.controller.bindView(view);
+  env.controller.bindView(view, language);
   /** @param {string} type @param {Record<string, unknown>} payload @param {number} [revision] */
   async function run(type, payload, revision) {
     const result = await env.send(view, 'collab.' + type, payload, revision);
@@ -2004,6 +2005,27 @@ test('M06-04 preview approval and single-item revocation are distinct from manua
   const publication = { groupId, topic: 'api', title: 'Title', body: 'code', risk: 'critical' };
   await run('publish', { ...publication, subject: 'first' });
   const preview = () => run('preview', { ...target, seqs: [1] });
+  return { env, view, run, sessionId, target, publication, preview };
+}
+
+test('v0.6 English preview approval verifies the displayed handoff in the SQLite worker', async t => {
+  const { env, view, run, sessionId, preview } = await setupApprovalPreview(t, 'en');
+  const version = (await env.send(view, 'collab.getSession', { sessionId })).stateRevision;
+  await run('pairSession', { sessionId }, version);
+  const english = await preview();
+  assert.match(english.text, /Target session: A/);
+  assert.match(english.text, /Critical change/);
+  assert.deepEqual(english.approval.criticalSeqs, [1]);
+  const approved = await run('approveContext', { previewId: english.previewId, criticalSeqs: [1] });
+  const { inbox } = await run('getSession', { sessionId });
+  assert.ok(approved.approvalExpiresAtMs > Date.now());
+  assert.equal(inbox.items[0].approvalExpiresAtMs, approved.approvalExpiresAtMs);
+  assert.equal(inbox.counts.received, 0);
+  assert.deepEqual(env.clipboardWrites, []);
+});
+
+test('M06-04 preview approval and single-item revocation are distinct from manual delivery', async t => {
+  const { env, view, run, sessionId, target, publication, preview } = await setupApprovalPreview(t);
   const unbound = await preview();
   assert.equal(unbound.approval, undefined);
   const version = (await env.send(view, 'collab.getSession', { sessionId })).stateRevision;

@@ -1,4 +1,5 @@
 import { buildContextPlan, type ContextPlanInput } from '../context';
+import type { DisplayLanguage } from '../../shared/language';
 import type { AccessPermissions } from '../domain/types';
 import type { RestoreBundle, RestoreScope } from '../storage/types';
 import { limits, normalizeLabel } from '../storage/validation';
@@ -81,11 +82,13 @@ function buildRestorePlanInput(
     budgetTokens?: number;
     maxUtf8Bytes?: number;
     taskRequiredSeqs?: readonly number[];
-  }
+  },
+  language: DisplayLanguage
 ): ContextPlanInput {
   const { session, membership } = bundle.detail;
   return {
     purpose: 'restore',
+    language,
     ...(bundle.contextState.missingCheckpoint ? { fallbackSavedAtMs: bundle.contextState.lastSavedAtMs ?? null } : {}),
     target: {
       projectId,
@@ -140,7 +143,8 @@ function buildHandoffPlanInput(
   sourceBundle: RestoreBundle,
   stateRevision: number,
   options: Pick<StoredHandoffPreview, 'targetName' | 'targetAgent' | 'targetRole' | 'includeRole' |
-    'includeBlockers' | 'includeAgreements' | 'includeWorkNote' | 'budgetTokens' | 'confirmedSeqs' | 'taskRequiredSeqs'>
+    'includeBlockers' | 'includeAgreements' | 'includeWorkNote' | 'budgetTokens' | 'confirmedSeqs' | 'taskRequiredSeqs'>,
+  language: DisplayLanguage
 ): ContextPlanInput {
   const { session: sourceSession, membership: sourceMembership } = sourceBundle.detail;
   const target = sourceBundle.handoffTarget;
@@ -165,9 +169,13 @@ function buildHandoffPlanInput(
   const agent = target?.agent ?? options.targetAgent;
   const role = target?.role ?? options.targetRole;
   const sourceRole = options.includeRole ? sourceSession.role.trim() : '';
+  const roleNote = language === 'en'
+    ? `Responsibility from the source session (${sourceSession.name}): ${sourceRole}`
+    : `源会话（${sourceSession.name}）移交职责说明：${sourceRole}`;
 
   return {
     purpose: 'handoff',
+    language,
     target: {
       projectId,
       ...(membership ? { groupId: membership.groupId, groupName: membership.groupName,
@@ -177,7 +185,7 @@ function buildHandoffPlanInput(
       role,
       agent,
       // Handoffs carry only the selected source role, never either session's private rules.
-      rules: sourceRole ? `源会话（${sourceSession.name}）移交职责说明：${sourceRole}` : '',
+      rules: sourceRole ? roleNote : '',
       workNote: sourceSession.workNote,
       mode: target?.mode ?? 'confirm',
       trusted: true,
@@ -211,7 +219,8 @@ export class RestorePreviewStore {
   constructor(
     private readonly now: () => number,
     private readonly newId: () => string,
-    private readonly writeClipboard: (text: string) => Promise<void>
+    private readonly writeClipboard: (text: string) => Promise<void>,
+    private readonly language: DisplayLanguage = 'zh-CN'
   ) {}
 
   clear(): void {
@@ -230,7 +239,8 @@ export class RestorePreviewStore {
 
     if (request.expectedStateRevision !== undefined && request.expectedStateRevision !== bundleRes.stateRevision) {
       return failureResponse(request.requestId, request.viewId, bundleRes.stateRevision, {
-        code: 'PREVIEW_STALE', message: '协作状态已变化，请重新核对修订范围。'
+        code: 'PREVIEW_STALE', message: this.language === 'en'
+          ? 'Collaboration state changed. Review the selected revisions again.' : '协作状态已变化，请重新核对修订范围。'
       });
     }
     const bundle = bundleRes.data;
@@ -241,7 +251,7 @@ export class RestorePreviewStore {
       ...(request.payload.budgetTokens !== undefined ? { budgetTokens: request.payload.budgetTokens } : {}),
       ...(request.payload.maxUtf8Bytes !== undefined ? { maxUtf8Bytes: request.payload.maxUtf8Bytes } : {}),
       ...(request.payload.taskRequiredSeqs ? { taskRequiredSeqs: request.payload.taskRequiredSeqs } : {}),
-    });
+    }, this.language);
     const plan = buildContextPlan(planInput);
     const previewId = `rprv-${this.newId()}`;
     const expiresAtMs = this.now() + PREVIEW_TTL_MS;
@@ -312,7 +322,9 @@ export class RestorePreviewStore {
       if (preview) this.restoreEntries.delete(preview.previewId);
       return failureResponse(request.requestId, request.viewId, 0, {
         code: 'PREVIEW_STALE',
-        message: '恢复预览已过期或不可复制，请重新生成恢复预览。'
+        message: this.language === 'en'
+          ? 'This restore preview has expired or cannot be copied. Generate a new preview.'
+          : '恢复预览已过期或不可复制，请重新生成恢复预览。'
       });
     }
 
@@ -321,7 +333,8 @@ export class RestorePreviewStore {
     if (!committed.ok) return mapFailure(request, committed);
     if (committed.data) {
       return failureResponse(request.requestId, request.viewId, committed.stateRevision, {
-        code: 'IDEMPOTENCY_MISMATCH', message: '此请求标识已用于其他写入，未修改剪贴板。'
+        code: 'IDEMPOTENCY_MISMATCH', message: this.language === 'en'
+          ? 'Another write used this request ID. The clipboard is unchanged.' : '此请求标识已用于其他写入，未修改剪贴板。'
       });
     }
     const verify = await ctx.connection.query('getRestoreBundle', {
@@ -332,7 +345,7 @@ export class RestorePreviewStore {
       this.restoreEntries.delete(preview.previewId);
       return failureResponse(request.requestId, request.viewId, 0, {
         code: 'PREVIEW_STALE',
-        message: '会话状态已变更，请重新生成恢复预览。'
+        message: this.language === 'en' ? 'Session state changed. Generate a new restore preview.' : '会话状态已变更，请重新生成恢复预览。'
       });
     }
 
@@ -340,7 +353,7 @@ export class RestorePreviewStore {
       ...(preview.budgetTokens !== undefined ? { budgetTokens: preview.budgetTokens } : {}),
       ...(preview.maxUtf8Bytes !== undefined ? { maxUtf8Bytes: preview.maxUtf8Bytes } : {}),
       ...(preview.taskRequiredSeqs ? { taskRequiredSeqs: preview.taskRequiredSeqs } : {}),
-    }));
+    }, this.language));
 
     const latest = await ctx.connection.query('getStateRevision');
     if (!latest.ok) return mapFailure(request, latest);
@@ -354,7 +367,9 @@ export class RestorePreviewStore {
       this.restoreEntries.delete(preview.previewId);
       return failureResponse(request.requestId, request.viewId, latest.stateRevision, {
         code: 'PREVIEW_STALE',
-        message: '预览生成后会话代次、权限或约定已变化，已拒绝旧计划，请重新预览。'
+        message: this.language === 'en'
+          ? 'The session epoch, permissions or agreements changed. Generate a new preview before copying.'
+          : '预览生成后会话代次、权限或约定已变化，已拒绝旧计划，请重新预览。'
       });
     }
 
@@ -363,7 +378,7 @@ export class RestorePreviewStore {
     } catch {
       return failureResponse(request.requestId, request.viewId, verify.stateRevision, {
         code: 'COPY_FAILED',
-        message: '无法写入系统剪贴板。'
+        message: this.language === 'en' ? 'Could not write to the clipboard.' : '无法写入系统剪贴板。'
       });
     }
 
@@ -400,8 +415,11 @@ export class RestorePreviewStore {
     request: Extract<CollabRequest, { type: 'collab.handoffPreview' | 'collab.reviewHandoff' }>,
     ctx: PreviewContext
   ): Promise<CollabResponseMessage> {
+    const english = this.language === 'en';
     const stale = (revision: number) => failureResponse(request.requestId, request.viewId, revision, {
-      code: 'PREVIEW_STALE', message: '接续预览或所选修订已失效，请重新生成预览。'
+      code: 'PREVIEW_STALE', message: english
+        ? 'The preview or selected revisions are outdated. Generate a new handoff preview.'
+        : '接续预览或所选修订已失效，请重新生成预览。'
     });
     let prior: StoredHandoffPreview | undefined;
     let p: HandoffPayload;
@@ -420,7 +438,8 @@ export class RestorePreviewStore {
     }
     if (p.targetMode === 'existing' && (!p.targetSessionId || p.targetSessionId === p.sourceSessionId)) {
       return failureResponse(request.requestId, request.viewId, 0, {
-        code: 'INVALID_INPUT', message: '请选择一个不同于当前源会话的目标会话。'
+        code: 'INVALID_INPUT', message: english
+          ? 'Choose a target session different from the source.' : '请选择一个不同于当前源会话的目标会话。'
       });
     }
     const sourceRes = await ctx.connection.query('getRestoreBundle', {
@@ -443,11 +462,13 @@ export class RestorePreviewStore {
       return successResponse(request.requestId, request.viewId, sourceRes.stateRevision,
         { scopePage: sourceRes.data.scopePage });
     }
-    const targetName = target?.name ?? (p.targetName?.trim() || detail.session.name + ' (接续)');
+    const suggested = detail.session.name + (english ? ' (continuation)' : ' (接续)');
+    const targetName = target?.name ?? (p.targetName?.trim() ||
+      (suggested.length <= limits.session ? suggested : detail.session.name));
     const targetRole = target?.role ?? normalizeLabel(p.targetRole ?? '', limits.role);
     if (!targetRole) {
       return failureResponse(request.requestId, request.viewId, sourceRes.stateRevision, {
-        code: 'INVALID_INPUT', message: '请填写新目标会话的职责。'
+        code: 'INVALID_INPUT', message: english ? 'Enter a role for the new target session.' : '请填写新目标会话的职责。'
       });
     }
     const targetAgent = target?.agent ?? p.targetAgent;
@@ -460,7 +481,7 @@ export class RestorePreviewStore {
       includeWorkNote: p.includeWorkNote === true,
       budgetTokens: p.budgetTokens
     };
-    const input = buildHandoffPlanInput(ctx.projectId, sourceRes.data, sourceRes.stateRevision, options);
+    const input = buildHandoffPlanInput(ctx.projectId, sourceRes.data, sourceRes.stateRevision, options, this.language);
     const candidates = input.revisions.filter(rev => rev.status === 'active' && !rev.isAuthor && !rev.wasReceived);
     const candidateSeqs = new Set(candidates.map(rev => rev.seq));
     if (!confirmedSeqs.every(seq => candidateSeqs.has(seq))) return stale(sourceRes.stateRevision);
@@ -474,16 +495,20 @@ export class RestorePreviewStore {
     if (options.includeAgreements && target) {
       if (target.mode === 'paused') {
         omissions.push({ kind: 'revision', ref: 'agreements', reason: 'PAUSED',
-          message: '目标会话已暂停接收，未移交共享约定。' });
+          message: english ? 'The target paused incoming updates. Shared agreements were omitted.'
+            : '目标会话已暂停接收，未移交共享约定。' });
       } else if (!input.target.groupMatches || input.revisions.length < sourceRes.data.revisions.length ||
           input.revisions.some(rev => rev.status !== 'active' && rev.approval === 'pending')) {
         omissions.push({ kind: 'revision', ref: 'agreements', reason: 'NOT_VISIBLE',
-          message: '部分约定不在双方共同可见的范围内，请核对协作组、主题订阅和修订状态。' });
+          message: english
+            ? 'Some agreements are outside the shared scope. Check group membership, topic subscriptions and revision status.'
+            : '部分约定不在双方共同可见的范围内，请核对协作组、主题订阅和修订状态。' });
       }
       for (const rev of candidates) {
         if (rev.approval === 'pending') omissions.push({
           kind: 'revision', ref: `v${rev.seq}`, seq: rev.seq, reason: 'APPROVAL_REQUIRED',
-          message: `v${rev.seq} 未在本次接续中确认，未纳入正文。`
+          message: english ? `v${rev.seq} was omitted because it was not confirmed for this handoff.`
+            : `v${rev.seq} 未在本次接续中确认，未纳入正文。`
         });
       }
     }
@@ -554,13 +579,14 @@ export class RestorePreviewStore {
     request: Extract<CollabRequest, { type: 'collab.executeHandoff' }>,
     ctx: PreviewContext
   ): Promise<CollabResponseMessage> {
+    const english = this.language === 'en';
     const preview = this.handoffEntries.get(request.payload.previewId);
     if (!preview || preview.viewId !== request.viewId || preview.projectId !== ctx.projectId ||
       this.now() >= preview.expiresAtMs || !preview.text) {
       if (preview) this.handoffEntries.delete(preview.previewId);
       return failureResponse(request.requestId, request.viewId, 0, {
         code: 'PREVIEW_STALE',
-        message: '接续预览已过期，请重新生成后再确认接续。'
+        message: english ? 'Generate a new handoff preview before confirming.' : '接续预览已过期，请重新生成后再确认接续。'
       });
     }
 
@@ -574,7 +600,7 @@ export class RestorePreviewStore {
       this.handoffEntries.delete(preview.previewId);
       return failureResponse(request.requestId, request.viewId, 0, {
         code: 'PREVIEW_STALE',
-        message: '源会话已变化，请重新生成接续预览。'
+        message: english ? 'The source session changed. Generate a new handoff preview.' : '源会话已变化，请重新生成接续预览。'
       });
     }
 
@@ -583,7 +609,7 @@ export class RestorePreviewStore {
     const retryCreation = preview.targetMode === 'new' && preview.creationRequestId === request.requestId &&
       sourceVerify.stateRevision === preview.stateRevision + 1;
     const rebuilt = buildContextPlan(buildHandoffPlanInput(
-      ctx.projectId, sourceVerify.data, preview.stateRevision, preview
+      ctx.projectId, sourceVerify.data, preview.stateRevision, preview, this.language
     ));
 
     // New targets have an expected-version check inside createSession. For existing
@@ -604,7 +630,8 @@ export class RestorePreviewStore {
       this.handoffEntries.delete(preview.previewId);
       return failureResponse(request.requestId, request.viewId, finalStateRevision, {
         code: 'PREVIEW_STALE',
-        message: '接续目标或协作状态已变化，旧预览已失效，请重新生成预览。'
+        message: english ? 'The target or collaboration state changed. Generate a new preview.'
+          : '接续目标或协作状态已变化，旧预览已失效，请重新生成预览。'
       });
     }
 
@@ -629,7 +656,9 @@ export class RestorePreviewStore {
           (retryCreation && !created.replayed) || created.stateRevision !== preview.stateRevision + 1) {
         this.handoffEntries.delete(preview.previewId);
         return failureResponse(request.requestId, request.viewId, created.stateRevision, {
-          code: 'PREVIEW_STALE', message: '目标会话创建后协作状态已变化，请重新预览。'
+          code: 'PREVIEW_STALE', message: english
+            ? 'Collaboration state changed after the target session was created. Preview again.'
+            : '目标会话创建后协作状态已变化，请重新预览。'
         });
       }
       finalTargetSessionId = firstRef(created.data) || newSessionId;
@@ -642,7 +671,10 @@ export class RestorePreviewStore {
     } catch {
       return failureResponse(request.requestId, request.viewId, finalStateRevision, {
         code: 'COPY_FAILED',
-        message: createdNewSession ? '目标会话已创建，复制失败。请在此预览中重试复制。' : '无法写入系统剪贴板。'
+        message: createdNewSession
+          ? (english ? 'The target session was created, but copying failed. Retry copying from this preview.'
+            : '目标会话已创建，复制失败。请在此预览中重试复制。')
+          : (english ? 'Could not write to the clipboard.' : '无法写入系统剪贴板。')
       });
     }
 
@@ -652,8 +684,11 @@ export class RestorePreviewStore {
     if (!stillValid || !after?.ok || !ctx.connection.isActive() || after.stateRevision !== finalStateRevision) {
       return failureResponse(request.requestId, request.viewId, after?.ok ? after.stateRevision : 0, {
         code: 'PREVIEW_STALE', clipboardWritten: true,
-        message: (createdNewSession ? '目标会话已创建。' : '') +
-          '已写入剪贴板，但无法确认接续内容仍然有效。请勿粘贴，重新生成预览后再试。'
+        message: english
+          ? (createdNewSession ? 'The target session was created. ' : '') +
+            'The clipboard was updated, but the handoff could not be verified. Do not paste it. Generate a new preview.'
+          : (createdNewSession ? '目标会话已创建。' : '') +
+            '已写入剪贴板，但无法确认接续内容仍然有效。请勿粘贴，重新生成预览后再试。'
       });
     }
     return successResponse(request.requestId, request.viewId, finalStateRevision, {

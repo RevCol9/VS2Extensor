@@ -1,4 +1,5 @@
 import { estimateUtf8Tokens, requiredBreakdown } from '../context/breakdown';
+import type { DisplayLanguage } from '../../shared/language';
 import type { DeliverableBatch } from '../storage/types';
 import type { ProjectConnection } from '../storage/worker-client';
 import { failureResponse, isWorkerTransportFailure, mapFailure, parseRefArray, successResponse } from './errors';
@@ -7,7 +8,6 @@ import type { CollabRequest, CollabResponseMessage } from './types';
 
 const PREVIEW_TTL_MS = 5 * 60 * 1000;
 const MAX_PREVIEWS = 16;
-const PAUSED_MESSAGE = '目标会话已暂停接收，请恢复接收后重新加载清单。';
 
 interface StoredPreview {
   bindingId?: string;
@@ -28,15 +28,15 @@ export interface PreviewContext {
   readonly connection: ProjectConnection;
 }
 
-function handoffBreakdown(batch: DeliverableBatch, revision: number, bytes: number) {
+function handoffBreakdown(batch: DeliverableBatch, revision: number, bytes: number, language: DisplayLanguage) {
   // Use the same formatter for the fixed envelope and the prerequisite subset.
   // Untrusted bodies may themselves contain headings or apparent version markers.
-  const envelope = formatHandoffPayload({ ...batch, revisions: [], knownPrerequisiteSeqs: undefined }, revision).byteLength;
+  const envelope = formatHandoffPayload({ ...batch, revisions: [], knownPrerequisiteSeqs: undefined }, revision, language).byteLength;
   const required = new Set(batch.revisions.flatMap(item => item.requiresSeqs ?? []));
   for (const seq of batch.bridgedPrerequisiteSeqs ?? []) required.add(seq);
   const revisions = batch.revisions.filter(item => required.has(item.seq));
   const withPrerequisites = revisions.length || batch.knownPrerequisiteSeqs?.length
-    ? formatHandoffPayload({ ...batch, revisions }, revision).byteLength : envelope;
+    ? formatHandoffPayload({ ...batch, revisions }, revision, language).byteLength : envelope;
   return requiredBreakdown(bytes, [
     { kind: 'prerequisite', bytes: withPrerequisites - envelope },
     { kind: 'agreement', bytes: bytes - withPrerequisites }
@@ -49,8 +49,14 @@ export class PreviewStore {
   constructor(
     private readonly now: () => number,
     private readonly newId: () => string,
-    private readonly writeClipboard: (text: string) => Promise<void>
+    private readonly writeClipboard: (text: string) => Promise<void>,
+    private readonly language: DisplayLanguage = 'zh-CN'
   ) {}
+
+  private get pausedMessage() {
+    return this.language === 'en' ? 'The target paused delivery. Resume it and reload the checklist.'
+      : '目标会话已暂停接收，请恢复接收后重新加载清单。';
+  }
 
   clear(): void {
     this.entries.clear();
@@ -70,16 +76,17 @@ export class PreviewStore {
     const { binding, revisions, mode } = result.data;
     if (mode === 'paused') {
       return failureResponse(request.requestId, request.viewId, result.stateRevision, {
-        code: 'INVALID_STATE', message: PAUSED_MESSAGE
+        code: 'INVALID_STATE', message: this.pausedMessage
       });
     }
-    const formatted = formatHandoffPayload(result.data, result.stateRevision);
-    const breakdown = handoffBreakdown(result.data, result.stateRevision, formatted.byteLength);
+    const formatted = formatHandoffPayload(result.data, result.stateRevision, this.language);
+    const breakdown = handoffBreakdown(result.data, result.stateRevision, formatted.byteLength, this.language);
     const latest = await ctx.connection.query('getStateRevision');
     if (!latest.ok) return mapFailure(request, latest);
     if (!ctx.connection.isActive() || latest.stateRevision !== result.stateRevision) {
       return failureResponse(request.requestId, request.viewId, latest.stateRevision, {
-        code: 'PREVIEW_STALE', message: '接收状态已变化，请重新加载清单后生成预览。'
+        code: 'PREVIEW_STALE', message: this.language === 'en' ? 'Delivery status changed. Reload the checklist and preview again.'
+          : '接收状态已变化，请重新加载清单后生成预览。'
       });
     }
     const previewId = `prv-${this.newId()}`;
@@ -132,7 +139,8 @@ export class PreviewStore {
     if (!preview?.bindingId || preview.viewId !== request.viewId || preview.projectId !== ctx.projectId ||
         remaining <= 0 || !ctx.connection.isActive()) {
       return failureResponse(request.requestId, request.viewId, 0, {
-        code: 'PREVIEW_STALE', message: '请核对绑定并重新生成交接预览。'
+        code: 'PREVIEW_STALE', message: this.language === 'en' ? 'Check the binding and preview the handoff again.'
+          : '请核对绑定并重新生成交接预览。'
       });
     }
     // Consume once. The Worker rebuilds the batch and checks its digest inside BEGIN IMMEDIATE.
@@ -140,13 +148,14 @@ export class PreviewStore {
     const result = await ctx.connection.mutate('approveContext', {
       groupId: preview.groupId, membershipId: preview.membershipId, bindingId: preview.bindingId,
       seqs: preview.seqs, criticalSeqs: request.payload.criticalSeqs, digest: preview.digest,
+      ...(this.language === 'en' ? { language: this.language } : {}),
       expectedStateRevision: preview.stateRevision, deadlineMs: Date.now() + remaining
     }, request.requestId);
     if (!result.ok) return mapFailure(request, result);
     const [expires] = parseRefArray(result.data);
     if (result.replayed || typeof expires !== 'number') {
       return failureResponse(request.requestId, request.viewId, result.stateRevision, {
-        code: 'CONFLICT', message: '请重新打开接收记录核对许可。'
+        code: 'CONFLICT', message: this.language === 'en' ? 'Reopen delivery history to verify the grant.' : '请重新打开接收记录核对许可。'
       });
     }
     return successResponse(request.requestId, request.viewId, result.stateRevision, { approvalExpiresAtMs: expires });
@@ -176,11 +185,12 @@ export class PreviewStore {
       this.entries.delete(preview.previewId);
       return failureResponse(request.requestId, request.viewId, verify.ok ? verify.stateRevision : 0, {
         code: 'PREVIEW_STALE',
-        message: verify.ok ? PAUSED_MESSAGE : '接收资格已变化，请重新加载清单后生成预览。'
+        message: verify.ok ? this.pausedMessage : this.language === 'en'
+          ? 'Eligibility changed. Reload the checklist and preview again.' : '接收资格已变化，请重新加载清单后生成预览。'
       });
     }
 
-    const currentFormatted = formatHandoffPayload(verify.data, verify.stateRevision);
+    const currentFormatted = formatHandoffPayload(verify.data, verify.stateRevision, this.language);
     // The batch snapshot can become stale while it is in transit from the Worker.
     const latest = await ctx.connection.query('getStateRevision');
     if (!latest.ok) return mapFailure(request, latest);
@@ -190,7 +200,8 @@ export class PreviewStore {
       this.entries.delete(preview.previewId);
       return failureResponse(request.requestId, request.viewId, latest.stateRevision, {
         code: 'PREVIEW_STALE',
-        message: '交接预览已失效，请重新加载清单后生成预览。'
+        message: this.language === 'en' ? 'The handoff expired. Reload the checklist and preview again.'
+          : '交接预览已失效，请重新加载清单后生成预览。'
       });
     }
 
@@ -209,7 +220,8 @@ export class PreviewStore {
       this.entries.delete(preview.previewId);
       return failureResponse(request.requestId, request.viewId, after.ok ? after.stateRevision : 0, {
         code: 'PREVIEW_STALE', clipboardWritten: true,
-        message: '已写入剪贴板，但无法确认交接内容仍然有效。请勿粘贴，重新加载清单后再试。'
+        message: this.language === 'en' ? 'Copied, but the handoff could no longer be verified. Do not paste it. Reload the checklist and try again.'
+          : '已写入剪贴板，但无法确认交接内容仍然有效。请勿粘贴，重新加载清单后再试。'
       });
     }
     return successResponse(request.requestId, request.viewId, verify.stateRevision, {

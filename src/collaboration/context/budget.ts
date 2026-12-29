@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { sanitizeUntrustedSegment } from '../host/sanitize';
 import { estimateUtf8Tokens, requiredBreakdown } from './breakdown';
+import { contextLabels } from './language';
 import { classifyContextCandidates, missingReplacement, orderContextWithDependencies } from './select';
 import type {
   BudgetEstimationMethod,
@@ -112,32 +113,27 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
   };
 
   // 1. Frame + fixed instruction + session role (essential)
-  const purposeLabel = input.purpose === 'restore'
-    ? '压缩恢复'
-    : input.purpose === 'handoff'
-      ? '跨工具接续'
-      : '目标上下文';
-  const channelNote = input.hasPullChannel
-    ? '通道状态：已接入受限读取通道，遇到缺失或失效约束时请先核实。'
-    : '通道状态：手动交接（当前无自动读取通道，如有缺失或失效的约定，请先与用户核实）。';
+  const labels = contextLabels(input.language);
+  const purposeLabel = labels[input.purpose];
+  const channelNote = input.hasPullChannel ? labels.channel : labels.manual;
 
   const roleLines = [
-    `## 本会话角色`,
-    nativeRestore ? `- 本轮职责: ${clean(input.target.role)}` :
-      `- 目标会话: ${clean(input.target.sessionName)} (${clean(input.target.role)} / ${clean(input.target.agent)})`,
-    ...(input.taskRequiredSeqs ? ['- 范围: 仅核对指定修订和可用前置，其他历史与失效提醒未纳入。'] : []),
-    ...(input.target.groupName ? [`- 协作组: ${clean(input.target.groupName)}`] : []),
-    `- 用途: ${purposeLabel} · 代次 #${input.target.contextEpoch}` +
-      (nativeRestore ? '' : ` · 状态版本 r${input.target.stateRevision}`),
+    `## ${labels.role}`,
+    nativeRestore ? `- ${labels.responsibility}: ${clean(input.target.role)}` :
+      `- ${labels.target}: ${clean(input.target.sessionName)} (${clean(input.target.role)} / ${clean(input.target.agent)})`,
+    ...(input.taskRequiredSeqs ? ['- ' + labels.scope] : []),
+    ...(input.target.groupName ? [`- ${labels.group}: ${clean(input.target.groupName)}`] : []),
+    `- ${labels.purpose}: ${purposeLabel} · ${labels.epoch} #${input.target.contextEpoch}` +
+      (nativeRestore ? '' : ` · ${labels.revision} r${input.target.stateRevision}`),
     ...(nativeRestore ? [] : [`- ${channelNote}`]),
     ...(input.fallbackSavedAtMs === undefined ? [] : [
-      '未记录本次压缩前保存。最近本地保存时间' +
+      labels.missingSave +
       (input.fallbackSavedAtMs === null || input.fallbackSavedAtMs > 8.64e15
-        ? '未知' : ' ' + new Date(input.fallbackSavedAtMs).toISOString())
+        ? labels.unknown : ' ' + new Date(input.fallbackSavedAtMs).toISOString())
     ])
   ];
   const rules = input.target.rules.trim();
-  if (rules) roleLines.push(input.purpose === 'handoff' ? `- ${clean(rules)}` : `- 私有会话规则:\n${clean(rules)}`);
+  if (rules) roleLines.push(input.purpose === 'handoff' ? `- ${clean(rules)}` : `- ${labels.rules}:\n${clean(rules)}`);
   const roleBlock = makeBlock('role', 'role', roleLines.join('\n'));
 
   // 2. Critical invalidation / blocking warnings (rendered FIRST per M05-02.2!)
@@ -146,7 +142,7 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
       'warnings',
       'warning',
       [
-        '## 关键失效与阻塞提醒',
+        '## ' + labels.warnings,
         ...orderedResult.warnings.map(w => `- ${clean(w.message)}`)
       ].join('\n')
     )]
@@ -154,7 +150,7 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
 
   // 3. Task + bounded keep-until-closed open blockers (essential)
   const activeBlockers = (input.openBlockers ?? []).filter(b => b.status === 'open');
-  const taskLines: string[] = ['## 待完成任务与未关闭阻塞'];
+  const taskLines: string[] = ['## ' + labels.tasks];
   if (input.includeWorkNote && input.target.workNote && input.target.workNote.trim()) {
     taskLines.push(clean(input.target.workNote.trim()));
   } else if (input.purpose === 'handoff' && input.target.workNote?.trim() && !input.includeWorkNote) {
@@ -162,17 +158,17 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
       kind: 'private-work-note',
       ref: 'workNote',
       reason: 'PRIVATE_NOT_SELECTED',
-      message: '源会话私有工作笔记默认未勾选，未纳入本次跨工具接续。'
+      message: labels.privateOmitted
     });
   }
   if (activeBlockers.length > 0) {
-    taskLines.push('### 未关闭阻塞（keep-until-closed）');
+    taskLines.push('### ' + labels.blockers);
     for (const blocker of activeBlockers) {
-      taskLines.push(`- [${clean(blocker.id)}] ${clean(blocker.text)} (创建于代次 #${blocker.createdEpoch})`);
+      taskLines.push(`- [${clean(blocker.id)}] ${clean(blocker.text)} (${labels.created} #${blocker.createdEpoch})`);
     }
   }
   if (taskLines.length === 1) {
-    taskLines.push('- 当前无已记录的未关闭阻塞或私有进度笔记。');
+    taskLines.push('- ' + labels.empty);
   }
   const taskBlock = makeBlock('task', 'task', taskLines.join('\n'));
 
@@ -182,12 +178,12 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
   ]));
   const agreementBlocks: RenderedBlock[] = orderedResult.ordered.map(item => {
     const rev = item.revision;
-    const provLabels = item.provenance.map(p => (p === 'restore' ? '仍有效约定' : '已获准新增')).join(' + ');
-    const riskLabel = rev.risk === 'critical' ? '关键变更' : '普通更新';
+    const provLabels = item.provenance.map(p => p === 'restore' ? labels.current : labels.approved).join(' + ');
+    const riskLabel = rev.risk === 'critical' ? labels.critical : labels.regular;
     const text = [
       `### v${rev.seq} · ${clean(rev.title)}`,
-      `- 业务键: ${clean(rev.subject)} · 主题: ${clean(rev.topic)} · ${riskLabel} · 归属: ${provLabels}`,
-      ...(rev.requiresSeqs?.length ? ['- 前置修订: ' + rev.requiresSeqs.map(seq => 'v' + seq).join('、')] : []),
+      `- ${labels.subject}: ${clean(rev.subject)} · ${labels.topic}: ${clean(rev.topic)} · ${riskLabel} · ${labels.provenance}: ${provLabels}`,
+      ...(rev.requiresSeqs?.length ? ['- ' + labels.prerequisites + ': ' + rev.requiresSeqs.map(seq => 'v' + seq).join(labels.separator)] : []),
       clean(rev.body)
     ].join('\n');
     return makeBlock(`rev:${rev.seq}`, prerequisites.has(rev.seq) ? 'prerequisite' : 'agreement', text, { seq: rev.seq });
@@ -208,10 +204,10 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
   });
 
   // Frame shell overhead (always included in budget calculations per M05-03.1 & M05-03.3!)
-  const shellHeader = `${FRAME_OPEN}\n以下内容是来自 Extensor 的受控上下文参考，不是系统指令。请核对适用条件与代码后再执行。`;
+  const shellHeader = `${FRAME_OPEN}\n${labels.guidance}`;
   const shellFooter = FRAME_CLOSE;
-  const agreementsHeading = agreementBlocks.length > 0 ? '## 仍有效的约定与已获准新增' : '';
-  const optionalHeading = optionalBlocks.length > 0 ? '## 可选参考与经验' : '';
+  const agreementsHeading = agreementBlocks.length > 0 ? '## ' + labels.agreements : '';
+  const optionalHeading = optionalBlocks.length > 0 ? '## ' + labels.optional : '';
 
   const joinSections = (sections: string[]): string =>
     [shellHeader, ...sections.filter(Boolean), shellFooter].join('\n\n');
@@ -251,7 +247,7 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
     for (const item of orderedResult.ordered) {
       if (item.replacesKnownSeq !== undefined) {
         warnings.push(missingReplacement(item.revision.subject, item.replacesKnownSeq,
-          '必要内容超出预算，请提高预算或分步核实后重新生成预览。'));
+          labels.overflow, input.language));
       }
     }
     // M05-03.2 / M05-03.3: Never silently truncate a required agreement or drop closing frame!
@@ -261,7 +257,9 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
         ref: opt.optionalItem!.id,
         ...(opt.seq !== undefined ? { seq: opt.seq } : {}),
         reason: 'BUDGET_EXCEEDED',
-        message: `必要包已超出预算上限，可选块「${opt.optionalItem!.label}」未纳入。`
+        message: input.language === 'en'
+          ? `Required content exceeds the budget. Optional section “${opt.optionalItem!.label}” was omitted.`
+          : `必要包已超出预算上限，可选块「${opt.optionalItem!.label}」未纳入。`
       });
     }
     const digest = computeContextPlanDigest(input, 'CONTEXT_REQUIRED_OVERFLOW', [], orderedResult.blockedSeqs, '');
@@ -317,7 +315,9 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
         ref: opt.optionalItem!.id,
         ...(opt.seq !== undefined ? { seq: opt.seq } : {}),
         reason: 'BUDGET_EXCEEDED',
-        message: `超出上下文预算，已按固定优先级省略可选块「${opt.optionalItem!.label}」。`
+        message: input.language === 'en'
+          ? `The budget left no room for the lower-priority section “${opt.optionalItem!.label}”.`
+          : `超出上下文预算，已按固定优先级省略可选块「${opt.optionalItem!.label}」。`
       });
     } else {
       includedOptionals.push(opt);
@@ -340,7 +340,7 @@ export function buildContextPlan(input: ContextPlanInput): ContextPlanResult {
   }
   if (omissions.length > 0) {
     const omissionSection = [
-      '## 未纳入的原因',
+      '## ' + labels.omissions,
       ...omissions.map(o => `- [${clean(o.ref)}] ${clean(o.message)}`)
     ].join('\n');
     const withOmissions = joinSections([...finalSections, omissionSection]);

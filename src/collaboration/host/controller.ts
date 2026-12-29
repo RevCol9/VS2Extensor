@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { safeRecord, type DiagnosticsSink } from '../../shared/diagnostics';
+import type { DisplayLanguage } from '../../shared/language';
 import { resolveProjectIdentity } from '../domain/identity';
 import type { WorkspacePlatform } from '../../workspace/scope';
 import type { CollaborationWorkerClient } from '../storage/worker-client';
@@ -82,10 +83,17 @@ function unresolvedResponse(
   return failureResponse(request.requestId, request.viewId, 0, target.error);
 }
 
+function previewStores(deps: CollaborationHostDependencies, language: DisplayLanguage) {
+  const { now = Date.now, newId = randomUUID, writeClipboard } = deps;
+  const manual = new PreviewStore(now, newId, writeClipboard, language);
+  const restore = new RestorePreviewStore(now, newId, writeClipboard, language);
+  return { language, manual, restore, clear() { manual.clear(); restore.clear(); } };
+}
+
 export class CollaborationHostController {
   private readonly resolveRealPath: (path: string) => Promise<string>;
   private readonly clipboard: ClipboardRequests;
-  private readonly previews: PreviewStore;
+  private previews: ReturnType<typeof previewStores>;
   private readonly pairing = new Pairing();
   private readonly compactions = new Map<string, AbortController>();
   private readonly pullStarts = new Map<string, symbol>();
@@ -95,7 +103,6 @@ export class CollaborationHostController {
   });
   private pendingTransfer?: { requestId: string };
   private readonly transfers: MemoryTransfers;
-  private readonly restorePreviews: RestorePreviewStore;
   private activeViewId: string | undefined;
   private selectedRootId: string | undefined;
   private activeProject: ActiveProjectBinding | undefined;
@@ -111,8 +118,7 @@ export class CollaborationHostController {
     const now = deps.now ?? Date.now;
     const newId = deps.newId ?? randomUUID;
     this.clipboard = new ClipboardRequests(now);
-    this.previews = new PreviewStore(now, newId, deps.writeClipboard);
-    this.restorePreviews = new RestorePreviewStore(now, newId, deps.writeClipboard);
+    this.previews = previewStores(deps, 'zh-CN');
     this.transfers = new MemoryTransfers(now, newId, deps.pickMemoryFile);
     this.selectedRootId = deps.getPersistedRootId?.();
   }
@@ -129,7 +135,6 @@ export class CollaborationHostController {
     this.pulls.clear(reason);
     this.pairing.clear();
     this.previews.clear();
-    this.restorePreviews.clear();
     this.pendingTransfer = undefined;
     this.transfers.clear();
     this.clipboard.clear();
@@ -139,10 +144,11 @@ export class CollaborationHostController {
     return this.activeViewId;
   }
 
-  bindView(viewId = 'view-' + randomUUID()): CollabProjectContext {
+  bindView(viewId = 'view-' + randomUUID(), language = this.previews.language): CollabProjectContext {
     const context = this.invalidateEnvironment();
     this.activeViewId = viewId;
     this.clearViewRequests('rotate');
+    if (this.previews.language !== language) this.previews = previewStores(this.deps, language);
     return context;
   }
 
@@ -322,7 +328,6 @@ export class CollaborationHostController {
       if (request.type === 'collab.confirmMemoryTransfer' && request.payload.direction === 'import' &&
           (response.ok || response.error.outcome === 'unknown')) {
         this.previews.clear();
-        this.restorePreviews.clear();
       }
       return response;
     }
@@ -345,7 +350,6 @@ export class CollaborationHostController {
           this.isStillCurrent(request.viewId, versionAtStart) && await this.sameProject(active, versionAtStart));
         if (response.ok) {
           this.previews.clear();
-          this.restorePreviews.clear();
         }
         return response;
       } finally {
@@ -370,7 +374,6 @@ export class CollaborationHostController {
       }
       if (response.ok || response.error.outcome === 'unknown') {
         this.previews.clear();
-        this.restorePreviews.clear();
       }
       return response;
     }
@@ -381,8 +384,8 @@ export class CollaborationHostController {
         memoryScope: memoryScope(target.active),
         roots: target.roots,
         pulls: this.pulls,
-        previews: this.previews,
-        restorePreviews: this.restorePreviews,
+        previews: this.previews.manual,
+        restorePreviews: this.previews.restore,
         clipboard: this.clipboard
       });
       if (response.ok && (request.type === 'collab.leave' || request.type === 'collab.switchGroup' ||

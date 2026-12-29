@@ -81,6 +81,17 @@ function pullSetup(t, approveInitial = true) {
   return { ...setup, channel, request, claim, send };
 }
 
+test('English handoff approvals verify the exact displayed language in the write transaction', t => {
+  const { store, approve } = approvalSetup(t);
+  const batch = ok(store.getDeliverableRevisions(approve.groupId, approve.membershipId, approve.seqs));
+  const english = formatHandoffPayload(batch.data, batch.stateRevision, 'en');
+  assert.notEqual(english.digest, approve.digest);
+  assert.doesNotMatch(english.text, /superSecret/);
+  assert.match(english.text, /Critical change/);
+  assert.equal(store.approveContext({ ...approve, requestId: 'wrong-language', language: 'en' }).ok, false);
+  ok(store.approveContext({ ...approve, language: 'en', digest: english.digest }));
+});
+
 test('M08-02 session pages distinguish unbound, bound and revoked sessions with the same name', t => {
   const { store } = setup(t);
   const initial = ok(store.getSessionPage('a'));

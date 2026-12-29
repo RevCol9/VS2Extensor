@@ -1,4 +1,5 @@
 import { authorizeAccess, requiresApproval } from '../domain/access';
+import { contextLabels } from './language';
 import type {
   ContextOmission,
   ContextPlanInput,
@@ -36,12 +37,16 @@ function canReadRevision(
 }
 
 // Use only the known subject and old sequence, never the replacement's title or body.
-export function missingReplacement(subject: string, oldSeq: number, action: string): InvalidationWarning {
+export function missingReplacement(
+  subject: string, oldSeq: number, action: string, language?: ContextPlanInput['language']
+): InvalidationWarning {
   return {
     kind: 'subject_pending_update',
     subject,
     oldSeq,
-    message: `约定 ${subject}（原 v${oldSeq}）旧版已失效，新版未纳入正文。${action}`
+    message: language === 'en'
+      ? `Agreement ${subject} (v${oldSeq}) is outdated. The new version is missing from this context. ${action}`
+      : `约定 ${subject}（原 v${oldSeq}）旧版已失效，新版未纳入正文。${action}`
   };
 }
 
@@ -50,19 +55,17 @@ function replacementAction(
   head: ContextRevisionCandidate | undefined,
   readable: boolean
 ): string {
-  if (input.purpose === 'handoff') return '请与源会话核实当前约定后重新生成接续预览。';
-  if (!head || !head.subscribed) return '请核实主题订阅和当前约定后重新生成预览。';
-  if (input.target.mode === 'paused') return '会话已暂停接收，请恢复接收并核实新版。';
-  if (head.status === 'review') return '新版仍在审核中，请待审核通过后再核实。';
-  if (head.evidenceValid === false) return '新版关联证据已失效，请先核实证据。';
+  const labels = contextLabels(input.language);
+  if (input.purpose === 'handoff') return labels.verifySource;
+  if (!head || !head.subscribed) return labels.verifySubscription;
+  if (input.target.mode === 'paused') return labels.resume;
+  if (head.status === 'review') return labels.review;
+  if (head.evidenceValid === false) return labels.evidence;
   if (!readable) {
     return requiresApproval(input.target.mode, head.risk) && head.approval !== 'approved'
-      ? '新版待确认，请在交接清单中单独核对，确认收到后重新生成预览。'
-      : '请核实当前授权后重新生成预览。';
+      ? labels.verifyReceipt : labels.verifyAccess;
   }
-  return head.wasReceived || head.isAuthor
-    ? '请核实本次任务范围后重新生成预览。'
-    : '请先交接新版，点击「核实已收到」后重新生成预览。';
+  return head.wasReceived || head.isAuthor ? labels.verifyScope : labels.sendUpdate;
 }
 
 /**
@@ -71,6 +74,7 @@ function replacementAction(
  * Authorizes BEFORE exposing any body and ensures blocked pending updates never leak titles.
  */
 export function classifyContextCandidates(input: ContextPlanInput): ContextSelectionResult {
+  const english = input.language === 'en';
   const knownReceivedSeqs: number[] = [];
   const knownAuthoredSeqs: number[] = [];
   const warnings: InvalidationWarning[] = [];
@@ -109,7 +113,9 @@ export function classifyContextCandidates(input: ContextPlanInput): ContextSelec
           seq: rev.seq,
           subject: rev.subject,
           reason: 'SUPERSEDED_OR_WITHDRAWN',
-          message: `v${rev.seq}（${rev.subject}）已失效或撤回，不纳入正文。`
+          message: english
+            ? `v${rev.seq} (${rev.subject}) was omitted because it is outdated or withdrawn.`
+            : `v${rev.seq}（${rev.subject}）已失效或撤回，不纳入正文。`
         });
       }
       continue;
@@ -122,7 +128,9 @@ export function classifyContextCandidates(input: ContextPlanInput): ContextSelec
         seq: rev.seq,
         subject: rev.subject,
         reason: 'EVIDENCE_INVALID',
-        message: `v${rev.seq}（${rev.subject}）关联证据已失效，已排除。`
+        message: english
+          ? `v${rev.seq} (${rev.subject}) was omitted because its evidence is no longer valid.`
+          : `v${rev.seq}（${rev.subject}）关联证据已失效，已排除。`
       });
       continue;
     }
@@ -144,8 +152,8 @@ export function classifyContextCandidates(input: ContextPlanInput): ContextSelec
           seq: rev.seq,
           reason: input.target.mode === 'paused' ? 'PAUSED' : 'NOT_AUTHORIZED',
           message: input.target.mode === 'paused'
-            ? `v${rev.seq} 暂未纳入，请恢复接收后重新预览。`
-            : `v${rev.seq} 当前无有效恢复授权，请核对订阅和权限。`
+            ? (english ? `v${rev.seq} was omitted. Resume incoming updates and preview again.` : `v${rev.seq} 暂未纳入，请恢复接收后重新预览。`)
+            : (english ? `Check subscriptions and permissions before restoring v${rev.seq}.` : `v${rev.seq} 当前无有效恢复授权，请核对订阅和权限。`)
         });
       }
     }
@@ -159,7 +167,9 @@ export function classifyContextCandidates(input: ContextPlanInput): ContextSelec
           seq: rev.seq,
           subject: rev.subject,
           reason: 'PAUSED',
-          message: `目标会话已暂停接收，新修订（${rev.subject}）未纳入。`
+          message: english
+            ? `The target session has paused incoming updates. The new revision (${rev.subject}) was omitted.`
+            : `目标会话已暂停接收，新修订（${rev.subject}）未纳入。`
         });
         continue;
       }
@@ -175,8 +185,8 @@ export function classifyContextCandidates(input: ContextPlanInput): ContextSelec
           subject: rev.subject,
           reason: needsApp ? 'APPROVAL_REQUIRED' : 'NOT_AUTHORIZED',
           message: needsApp
-            ? `主题 ${rev.subject} 有待确认更新，需单独批准后方可纳入。`
-            : `主题 ${rev.subject} 当前未获授权，已排除。`
+            ? (english ? `The update to ${rev.subject} needs separate approval.` : `主题 ${rev.subject} 有待确认更新，需单独批准后方可纳入。`)
+            : (english ? `Access to ${rev.subject} is unavailable. It was omitted.` : `主题 ${rev.subject} 当前未获授权，已排除。`)
         });
       }
     } else if (!isKnown && taskReqSet?.has(rev.seq) && !allowedNewSet.has(rev.seq)) {
@@ -187,13 +197,13 @@ export function classifyContextCandidates(input: ContextPlanInput): ContextSelec
         seq: rev.seq,
         subject: rev.subject,
         reason: needsApp ? 'APPROVAL_REQUIRED' : 'NOT_AUTHORIZED',
-        message: `任务前置引用（${rev.subject}）尚未获准纳入。`
+        message: english ? `This task requires approval for ${rev.subject}.` : `任务前置引用（${rev.subject}）尚未获准纳入。`
       });
     }
   }
 
   if (cleared) warnings.push({
-    kind: 'subject_withdrawn', message: '部分已知约定已清除，请勿继续依赖其原有内容。'
+    kind: 'subject_withdrawn', message: contextLabels(input.language).cleared
   });
   for (const [subject, old] of knownInactive) {
     const head = heads.get(subject);
@@ -202,11 +212,13 @@ export function classifyContextCandidates(input: ContextPlanInput): ContextSelec
         kind: 'subject_withdrawn',
         subject,
         oldSeq: old.seq,
-        message: `约定 ${subject}（原 v${old.seq}）已撤回或失效，原正文不再纳入，请先核实当前状态。`
+        message: english
+          ? `Agreement ${subject} (v${old.seq}) is withdrawn or outdated. Its text was omitted. Check its current status first.`
+          : `约定 ${subject}（原 v${old.seq}）已撤回或失效，原正文不再纳入，请先核实当前状态。`
       });
     } else if (!head || (!restoreSet.has(head.seq) && !newSet.has(head.seq))) {
       const readable = head !== undefined && authorizedBySeq.has(head.seq);
-      warnings.push(missingReplacement(subject, old.seq, replacementAction(input, head, readable)));
+      warnings.push(missingReplacement(subject, old.seq, replacementAction(input, head, readable), input.language));
     }
   }
 
@@ -246,6 +258,7 @@ export function orderContextWithDependencies(
   input: ContextPlanInput,
   selection: ContextSelectionResult
 ): OrderedContextResult {
+  const english = input.language === 'en';
   const bySeq = new Map<number, SelectedRevisionItem>();
   for (const item of selection.selected) {
     bySeq.set(item.revision.seq, item);
@@ -279,7 +292,7 @@ export function orderContextWithDependencies(
     if (state === 'visiting') {
       blocked.set(seq, {
         reason: 'DEPENDENCY_CYCLE',
-        detail: `v${seq} 存在循环前置依赖，已阻塞以避免不一致结论。`
+        detail: english ? `v${seq} was blocked by a dependency cycle.` : `v${seq} 存在循环前置依赖，已阻塞以避免不一致结论。`
       });
       return false;
     }
@@ -294,7 +307,9 @@ export function orderContextWithDependencies(
         // Never leak unauthorized prerequisite title!
         blocked.set(seq, {
           reason: 'MISSING_PREREQUISITE',
-          detail: `v${seq} 缺少必要前置 v${prereqSeq}，已暂缓输出。请核实前置版本仍有效且已获准纳入。`
+          detail: english
+            ? `v${seq} needs v${prereqSeq}. Verify that the prerequisite is current and approved before including it.`
+            : `v${seq} 缺少必要前置 v${prereqSeq}，已暂缓输出。请核实前置版本仍有效且已获准纳入。`
         });
         visited.delete(seq);
         return false;
@@ -303,7 +318,9 @@ export function orderContextWithDependencies(
         const prereqBlock = blocked.get(prereqSeq);
         blocked.set(seq, {
           reason: prereqBlock?.reason ?? 'MISSING_PREREQUISITE',
-          detail: `v${seq} 依赖的前置 v${prereqSeq} 已被阻塞，已级联暂缓。`
+          detail: english
+            ? `v${seq} was deferred because its prerequisite v${prereqSeq} is blocked.`
+            : `v${seq} 依赖的前置 v${prereqSeq} 已被阻塞，已级联暂缓。`
         });
         visited.delete(seq);
         return false;
@@ -329,7 +346,7 @@ export function orderContextWithDependencies(
     const item = bySeq.get(seq);
     if (item?.replacesKnownSeq !== undefined) {
       warnings.push(missingReplacement(item.revision.subject, item.replacesKnownSeq,
-        '请核实并处理前置依赖后重新生成预览。'));
+        contextLabels(input.language).verifyDependencies, input.language));
     }
     warnings.push({
       kind: 'prerequisite_blocked',

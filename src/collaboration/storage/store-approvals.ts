@@ -1,4 +1,5 @@
 import { authorizeAccess } from '../domain/access';
+import type { DisplayLanguage } from '../../shared/language';
 import type { AccessPermissions, AccessPurpose } from '../domain/types';
 import { formatHandoffPayload, sanitizeUntrustedSegment } from '../host/sanitize';
 import { commandHash, resultRef } from './command';
@@ -21,6 +22,7 @@ interface ApprovalCommand extends Target {
 }
 
 export interface ApproveContextInput extends ApprovalCommand {
+  language?: DisplayLanguage;
   bindingId: string;
   seqs: number[];
   criticalSeqs: number[];
@@ -49,12 +51,14 @@ export function approveContext(ctx: StoreContext, input: ApproveContextInput) {
   const critical = Array.isArray(input.criticalSeqs) && input.criticalSeqs.length === 0
     ? [] : normalizeSequences(input.criticalSeqs);
   if (!seqs || !critical || !isOpaqueId(bindingId) || !isTimestamp(expectedStateRevision) ||
+      (input.language !== undefined && input.language !== 'zh-CN' && input.language !== 'en') ||
       !isTimestamp(deadlineMs) || typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) {
     return invalidInput('Invalid approval.');
   }
 
   return ctx.executeCommand(input, 'approveContext',
-    { groupId, membershipId, bindingId, digest, seqs, critical, expectedStateRevision }, () => {
+    { groupId, membershipId, bindingId, digest, seqs, critical, expectedStateRevision,
+      ...(input.language === 'en' ? { language: input.language } : {}) }, () => {
       const batch = readDeliverableBatch(ctx, groupId, membershipId, seqs);
       const attempted = ctx.database.prepare(`
         SELECT 1 FROM context_claims WHERE group_id = ? AND member_id = ?
@@ -64,7 +68,7 @@ export function approveContext(ctx: StoreContext, input: ApproveContextInput) {
       if (batch.binding?.id !== bindingId || batch.mode === 'paused' ||
           attempted || batch.revisions.some(item => item.receivedAtMs !== undefined) ||
           required.length !== critical.length || required.some((item, index) => item.seq !== critical[index]) ||
-          formatHandoffPayload(batch, expectedStateRevision).digest !== digest || Date.now() >= deadlineMs) {
+          formatHandoffPayload(batch, expectedStateRevision, input.language).digest !== digest || Date.now() >= deadlineMs) {
         return notAuthorized('Approval does not match the current preview.');
       }
       const expires = Date.now() + APPROVAL_TTL_MS;

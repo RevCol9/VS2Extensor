@@ -283,7 +283,8 @@ function handleMutation(
     case 'approveContext':
       if (!matches<ApproveContextInput>(payload, {
         ...member, expectedStateRevision: integer, bindingId: string, seqs, criticalSeqs: seqs,
-        digest: string, deadlineMs: integer
+        digest: string, deadlineMs: integer,
+        language: optional((value): value is 'zh-CN' | 'en' => value === 'zh-CN' || value === 'en')
       })) break;
       return current.approveContext(payload);
     case 'revokeApproval':
