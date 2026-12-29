@@ -23,7 +23,7 @@ const executable = executableArg;
 const puppeteer = require(require.resolve('puppeteer-core', { paths: [process.argv[3] || process.cwd()] }));
 const vsixPath = resolve(process.argv[4] || 'extensor-0.1.0.vsix');
 if (!existsSync(vsixPath)) throw new Error('VSIX not found: ' + vsixPath);
-const { exerciseVsix } = require(resolve('tests/vscode/vsix-bench.cjs'));
+const { exerciseVsix, seedHistory } = require(resolve('tests/vscode/vsix-bench.cjs'));
 
 const testRoot = resolve('.vscode-test');
 mkdirSync(testRoot, { recursive: true });
@@ -114,6 +114,7 @@ seedCodexSessions(join(codexSmall, 'sessions'), 100, 100, rootS);
 seedCodexSessions(join(codexLarge, 'sessions'), 1000, 100, rootS);
 await seedCollabProject(rootS, scaleSamples[0]);
 await seedCollabProject(rootL, scaleSamples[1]);
+const history = seedHistory(claude, rootS);
 
 const wsFile = join(sandbox, 'vsix-bench.code-workspace');
 writeFileSync(wsFile, JSON.stringify({
@@ -248,6 +249,7 @@ try {
     '--uninstall-extension', 'revcol.extensor'
   ], env);
 
+  history.verifyOriginal();
   const logs = join(user, 'logs');
   const warnings = existsSync(logs)
     ? readdirSync(logs, { recursive: true, encoding: 'utf8' })

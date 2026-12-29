@@ -8,9 +8,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { runInNewContext } from 'node:vm';
 import { buildSync } from 'esbuild';
 import { readUsageSnapshot } from '../src/provider';
+import { discoverHistory, readHistory } from '../src/collaboration/adapters/history';
 
 const require = createRequire(import.meta.url);
-const { waitForScan, measureSampleS } = require('./vscode/vsix-bench.cjs');
+const { waitForScan, measureSampleS, seedHistory } = require('./vscode/vsix-bench.cjs');
 const { outputFiles } = buildSync({
   entryPoints: ['tests/vscode/vsix-host.ts'], bundle: true, platform: 'node',
   external: ['vscode'], format: 'cjs', write: false, logLevel: 'silent'
@@ -53,12 +54,21 @@ test('P03 the real Sample S cache supplies 100 hits on scope refresh and none on
     return writeFile(join(codexDataDirectory, 'sessions', 's' + i + '.jsonl'), [meta, ...rows, ''].join('\n'));
   }));
 
+  const claudeDataDirectory = join(root, 'claude');
+  const source = seedHistory(claudeDataDirectory, cwd);
+  const scope = { home: claudeDataDirectory, root: cwd, workspaceFolders: [{ path: cwd, name: 'root-s' }] };
+  const signal = new AbortController().signal;
+  const { entries } = await discoverHistory('claude-code', scope, signal);
+  assert.equal(entries.length, 1);
+  assert.deepEqual((await readHistory(entries[0], scope, 0, signal))?.messages, [
+    { role: 'user', text: 'VSIX private question' }, { role: 'assistant', text: 'Review API limits. Private note.' }
+  ]);
   /** @type {ReturnType<typeof scanRecord>[]} */
   const scans = [];
   async function scan(/** @type {boolean} */ force) {
     const result = await readUsageSnapshot({
-      dataDirectory, codexDataDirectory, claudeDataDirectory: join(root, 'claude'),
-      includeCli: false, includeClaude: false, scope: 'current', workspaceFolders: [cwd], force
+      dataDirectory, codexDataDirectory, claudeDataDirectory,
+      includeCli: false, includeClaude: true, scope: 'current', workspaceFolders: [cwd], force
     });
     scans.push(scanRecord(result));
   }
@@ -80,6 +90,7 @@ test('P03 the real Sample S cache supplies 100 hits on scope refresh and none on
   const report = await measureSampleS(harness, frame, codexDataDirectory);
   assert.equal(scans.length, 3);
   assert.equal(report.sampleSWarmCacheHits, 100);
+  source.verifyOriginal();
   assert.equal(report.sampleSWarmScanMs, scans[1].durationMs);
   assert.equal(report.sampleSForcedScanMs, scans[2].durationMs);
 });

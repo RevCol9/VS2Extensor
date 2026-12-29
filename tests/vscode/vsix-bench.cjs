@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { existsSync, readFileSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
@@ -202,6 +202,75 @@ async function measureSampleS(h, frame, codexSmall) {
 
 exports.waitForScan = waitForScan;
 exports.measureSampleS = measureSampleS;
+
+// Unbilled conversation that predates installation. Never touch the user's Claude directory.
+/** @param {string} home @param {string} cwd */
+exports.seedHistory = (home, cwd) => {
+  const sessionId = 'bf9f3502-1b41-4255-8049-14c026b9bd78';
+  const dir = join(home, 'projects', 'vsix-fixture');
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, sessionId + '.jsonl');
+  const base = { sessionId, cwd: realpathSync(cwd), isSidechain: false };
+  const original = [
+    { type: 'custom-title', sessionId, customTitle: 'VSIX prior conversation' },
+    { ...base, type: 'user', message: { role: 'user', content: 'VSIX private question' } },
+    { ...base, type: 'assistant', message: { role: 'assistant', content: [
+      { type: 'thinking', thinking: 'not visible' }, { type: 'text', text: 'Review API limits. Private note.' }
+    ] } }
+  ].map(row => JSON.stringify(row)).join('\n') + '\n';
+  writeFileSync(path, original, { flag: 'wx' });
+  return { verifyOriginal: () => assert.equal(readFileSync(path, 'utf8'), original, 'Original conversation changed') };
+};
+
+/** @param {Harness['wait']} wait @param {Frame} frame */
+async function checkHistory(wait, frame) {
+  const click = (/** @type {string} */ selector) => frame.evaluate(clickButton, selector);
+  const field = (/** @type {string} */ selector, /** @type {string} */ value) => frame.evaluate((id, text) => {
+    const input = document.querySelector(id);
+    if (!(input instanceof HTMLInputElement)) throw new Error('Unknown field ' + id);
+    input.value = text;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }, selector, value);
+
+  async function preview() {
+    await click('#btn-open-history');
+    await click('#history-agent-claude-code');
+    await waitText(wait, frame, 'VSIX prior conversation', 'pre-install history list');
+    assert.equal(await frame.evaluate(() => !!document.querySelector('.history-message')), false);
+    await click('#history-item-0');
+    await wait('two visible chat messages', () => frame.evaluate(() => document.querySelectorAll('.history-message').length === 2));
+    assert.deepEqual(await frame.$$eval('textarea.history-message', fields => fields.map(node => node.value)),
+      ['VSIX private question', 'Review API limits. Private note.']);
+  }
+
+  await preview();
+  await click('#history-add');
+  await field('#history-name', 'VSIX old chat');
+  await field('#history-role', 'API reviewer');
+  await click('#history-join');
+  await waitText(wait, frame, '已关联会话', 'manual join');
+  await click('#history-receive');
+  await waitText(wait, frame, '待交接修订', 'pre-membership agreements');
+  await click('#btn-page-back');
+  await click('#history-later');
+  await waitText(wait, frame, '11 个成员', 'exactly one added member');
+
+  await preview();
+  await frame.$eval('textarea#history-message-1', field => field.setSelectionRange(0, 'Review API limits.'.length));
+  await click('#history-excerpt-1');
+  assert.equal(await frame.$eval('textarea#history-draft-body', field => field.value), 'Review API limits.');
+  await field('#history-draft-title', 'VSIX approved excerpt');
+  await field('#history-draft-subject', 'vsix.api.review');
+  await click('#btn-submit-publish');
+  await waitText(wait, frame, '确认发布新约定', 'private excerpt comparison');
+  await click('#history-publish');
+  await wait('approved excerpt published', () => frame.evaluate(() =>
+    document.querySelector('[id^="recent-rev-"]')?.textContent.includes('VSIX approved excerpt')));
+  await click('[id^="recent-rev-"]');
+  await waitText(wait, frame, 'Review API limits.', 'published excerpt only');
+  assert.doesNotMatch(await frame.evaluate(() => document.body.innerText), /Private note|VSIX private question|not visible/);
+  return { messages: 2, joined: 1, excerptPublished: true };
+}
 
 /** @param {string} selector */
 function clickButton(selector) {
@@ -466,9 +535,12 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
     const scansAfterReveal = (await h.hostCall('metrics')).scanCount;
     assert.equal(scansAfterReveal, scansAfter60sHidden + 1, 'Expected exactly 1 catch-up scan on reveal');
 
+    await waitText(h.wait, frame, '10 个成员', 'sample S after reveal');
+    const history = await checkHistory(h.wait, frame);
     assert.deepEqual(h.errors, [], 'Webview/page errors in installed VSIX: ' + JSON.stringify(h.errors));
 
     return {
+      history,
       p01: { coldInteractiveMs, totalColdWithListMs: p01TotalColdMs },
       p02: { warmOpen: stats(warmOpenSamples), tabClick: stats(tabClickSamples) },
       p03: {
