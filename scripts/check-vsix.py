@@ -1,5 +1,8 @@
 """Check the final archive independently of vsce's source file selection."""
+import json
+import re
 from pathlib import Path
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 expected = {
@@ -33,4 +36,22 @@ with ZipFile(archives[0]) as archive:
                          f"unexpected {len(set(names) - expected)}, duplicates {len(names) - len(set(names))}")
     if archive.testzip() is not None:
         raise SystemExit("Corrupt VSIX entry")
+    package = json.loads(archive.read("extension/package.json"))
+    manifest = ElementTree.fromstring(archive.read("extension.vsixmanifest"))
+    identity = manifest.find("{*}Metadata/{*}Identity")
+    if identity is None or any(identity.get(key) != package[field] for key, field in (
+        ("Publisher", "publisher"), ("Id", "name"), ("Version", "version")
+    )):
+        raise SystemExit("VSIX identity differs from package.json")
+    if archives[0].name != f"{package['name']}-{package['version']}.vsix":
+        raise SystemExit("VSIX filename differs from package.json")
+
+    # The Marketplace reads the rewritten Markdown from the archive.
+    repo = package["repository"]["url"].removesuffix(".git")
+    readme = archive.read("extension/readme.md").decode("utf-8")
+    changelog = archive.read("extension/changelog.md").decode("utf-8")
+    if f"{repo}/raw/main/media/readme/hero.png" not in readme or f"{repo}/blob/main/guides/zh-CN.md" not in readme:
+        raise SystemExit("Marketplace README must link to the published guide and hero image on main")
+    if not re.search(rf"^## {re.escape(package['version'])}(?:\s|$)", changelog, re.MULTILINE):
+        raise SystemExit("CHANGELOG is missing the packaged version")
 print(f"Verified {archives[0].name} ({len(names)} entries)")
