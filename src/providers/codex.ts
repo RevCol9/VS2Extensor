@@ -16,7 +16,7 @@ import {
   hasTokens, projectName, readSessionEvents, scanSessionFiles, type SessionProviderOptions, type SessionRecord
 } from './file-cache';
 
-const CODEX_PARSER_VERSION = 3;
+const CODEX_PARSER_VERSION = 4;
 
 export type CodexProviderOptions = SessionProviderOptions;
 
@@ -85,8 +85,9 @@ async function parseSessionFile(filePath: string) {
     if (!explicit && !(message && (payload.type === 'token_count' || payload.type === 'turn_aborted'))) return;
     const info = asRecord(payload.info);
     const session = asText(payload.session_id) || sessionId;
-    const turnId = asText(payload.turn_id) || asText(info?.turn_id) || currentTurn;
-    const turn = JSON.stringify([session, turnId]);
+    const reportedTurnId = asText(payload.turn_id) || asText(info?.turn_id);
+    const turnId = reportedTurnId || currentTurn;
+    let turn = JSON.stringify([session, turnId]);
     if (message && payload.type === 'turn_aborted') {
       if (turnId) aborted.add(turn);
       return;
@@ -108,7 +109,10 @@ async function parseSessionFile(filePath: string) {
       : `${displaySession}:token:${ordinal || lineNumber}`;
     const key = JSON.stringify(explicit ? ['response', session, response || lineNumber]
       : total ? ['total', session, turnId, total] : ['token', session, ordinal || lineNumber]);
-    const previous = candidates.get(key)?.record;
+    const candidate = candidates.get(key);
+    // The active turn may have advanced before a correction for an earlier response.
+    if (explicit && candidate && !reportedTurnId) turn = candidate.turn;
+    const previous = candidate?.record;
     if (previous && (!billable || (!explicit && hasTokens(previous)))) {
       // Repeated counters only fill a missing usage time or report a failure.
       if (billable && !previous.timestampMs) previous.timestampMs = parseTimestampMs(event.timestamp);
@@ -143,7 +147,10 @@ async function parseSessionFile(filePath: string) {
   const records: SessionRecord[] = [];
   for (const { turn, explicit, record } of candidates.values()) {
     if (!explicit && explicitTurns.has(turn)) continue;
-    if (aborted.has(turn)) record.status = 'error';
+    if (aborted.has(turn)) {
+      record.status = 'error';
+      record.aborted = true;
+    }
     records.push(record);
   }
   return { records, integrity };

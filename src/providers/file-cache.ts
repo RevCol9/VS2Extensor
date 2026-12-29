@@ -79,6 +79,7 @@ function isUsageRecord(value: unknown): value is SessionRecord {
   }
   return typeof record.id === 'string' &&
     record.error === undefined &&
+    (record.aborted === undefined || (record.aborted === true && record.status === 'error' && record.agent === 'codex')) &&
     (record.projectPath === undefined || typeof record.projectPath === 'string') &&
     typeof record.agent === 'string' &&
     typeof record.sessionId === 'string' &&
@@ -179,6 +180,7 @@ function sessionUsage() {
       records[seen.index] = record;
     }
     if (other.status === 'error') winner.status = 'error';
+    if (other.aborted) winner.aborted = true;
     // Codex bills a response on its first usage, even if corrected later.
     if (billed === wasBilled && other.timestampMs &&
         (!winner.timestampMs || (kind === 'response' && other.timestampMs < winner.timestampMs))) {

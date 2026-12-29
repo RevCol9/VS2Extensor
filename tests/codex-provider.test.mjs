@@ -121,6 +121,100 @@ test('R06 preserves the first billing day, lower corrections and late errors acr
   assert.deepEqual(original.records.map(r => [r.status, r.inputTokens]), [['ok', 34]]);
 });
 
+test('Codex turn_aborted survives cross-file corrections and partial reads without marking unrelated errors', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-codex-abort-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const provider = new CodexProvider({ dataDirectory: root });
+  const meta = { type: 'session_meta', payload: { id: 's' } };
+  const response = { type: 'token_usage_record', timestamp: beforeMidnight,
+    payload: { response_id: 'r', turn_id: 't', usage: { input_tokens: 34 } } };
+  const aborted = { type: 'event_msg', payload: { type: 'turn_aborted', turn_id: 't', reason: 'private reason' } };
+  await writeSession(root, 'a.jsonl', [meta, response, aborted, aborted]);
+  await writeSession(root, 'b.jsonl', [
+    meta,
+    { ...response, timestamp: afterMidnight, payload: { ...response.payload, usage: { input_tokens: 5 } } },
+    { ...response, payload: { ...response.payload, response_id: 'e', turn_id: 'other', error: 'turn_aborted' } },
+    { ...response, payload: { ...response.payload, session_id: 'other' } }
+  ]);
+  for (const [force, partial] of [[true, false], [false, false], [true, true]]) {
+    if (partial) await writeFile(join(root, 'sessions', 'a.jsonl'), '{"incomplete"');
+    const result = await provider.scan({ ...context, force });
+    if (!result.ok) assert.fail(result.error);
+    if (partial) assert.equal(result.sources?.[0].status, 'cached');
+    assert.deepEqual(result.records.map(r => [r.id, r.inputTokens, r.status, r.aborted]).sort(), [
+      ['other:r', 34, 'ok', undefined], ['s:e', 34, 'error', undefined], ['s:r', 5, 'error', true]
+    ]);
+    assert.doesNotMatch(JSON.stringify(result), /private reason|turn_aborted/);
+  }
+  // The merged marker belongs to the source with turn_aborted. Never write it into the other copy's cache.
+  await rm(join(root, 'sessions', 'a.jsonl'));
+  const clean = await provider.scan({ ...context, force: false });
+  if (!clean.ok) assert.fail(clean.error);
+  assert.ok(clean.records.every(record => record.aborted === undefined));
+});
+
+test('Codex turn_aborted still applies when a correction for the same response omits the turn', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-codex-abort-correction-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const ids = { session_id: 's', response_id: 'r' };
+  await writeSession(root, 's.jsonl', [
+    { type: 'token_usage_record', payload: { ...ids, turn_id: 't', usage: { input_tokens: 20 } } },
+    { type: 'event_msg', payload: { type: 'turn_aborted', session_id: 's', turn_id: 't' } },
+    { type: 'token_usage_record', payload: { ...ids, usage: { input_tokens: 5 } } }
+  ]);
+  const result = await new CodexProvider({ dataDirectory: root }).scan(context);
+  if (!result.ok) assert.fail(result.error);
+  assert.deepEqual(result.records.map(r => [r.inputTokens, r.status, r.aborted]), [[5, 'error', true]]);
+});
+
+test('Codex corrections without a turn stay with their response after turn_context changes', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-codex-turn-correction-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const provider = new CodexProvider({ dataDirectory: root });
+  const ids = { response_id: 'r' };
+  for (const abortedTurn of ['first', 'next']) {
+    await writeSession(root, 's.jsonl', [
+      { type: 'session_meta', payload: { id: 's' } },
+      { type: 'turn_context', payload: { turn_id: 'first', model: 'A', cwd: '/work/a' } },
+      { type: 'token_usage_record', payload: { ...ids, turn_id: 'first', usage: { input_tokens: 20 } } },
+      { type: 'turn_context', payload: { turn_id: 'next', model: 'B', cwd: '/work/b' } },
+      { type: 'token_usage_record', payload: { ...ids, usage: { input_tokens: 5 } } },
+      { type: 'event_msg', payload: { type: 'turn_aborted', turn_id: abortedTurn } }
+    ]);
+    const result = await provider.scan(context);
+    if (!result.ok) assert.fail(result.error);
+    const interrupted = abortedTurn === 'first';
+    assert.deepEqual(result.records.map(r => [r.model, r.projectPath, r.inputTokens, r.status, r.aborted]),
+      [['A', '/work/a', 5, interrupted ? 'error' : 'ok', interrupted ? true : undefined]], abortedTurn);
+  }
+});
+
+test('Codex turn_aborted is rebuilt from the log for old or invalid file cache entries', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-codex-abort-cache-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeSession(root, 's.jsonl', [
+    tokenCount(beforeMidnight, 42),
+    { type: 'event_msg', payload: { type: 'turn_aborted', turn_id: 'turn', reason: 'private reason' } }
+  ]);
+  const provider = new CodexProvider({ dataDirectory: root });
+  await provider.scan(context);
+  const path = join(root, 'plugin_data', 'extensor', 'codex-usage-cache.json');
+  const file = join(root, 'sessions', 's.jsonl');
+  for (const marker of [undefined, 'private marker', false]) {
+    const cache = JSON.parse(await readFile(path, 'utf8'));
+    if (marker === undefined) cache.parserVersion = 3;
+    cache.files[file].records[0].aborted = marker;
+    await writeFile(path, JSON.stringify(cache));
+    const restored = await provider.scan({ ...context, force: false });
+    if (!restored.ok) assert.fail(restored.error);
+    assert.equal(restored.records[0].aborted, true);
+    assert.equal(restored.records[0].status, 'error');
+    const saved = await readFile(path, 'utf8');
+    assert.notEqual(JSON.parse(saved).parserVersion, 3);
+    assert.doesNotMatch(saved, /private reason|private marker/);
+  }
+});
+
 test('F12 repeated counts across midnight keep the original request and day', async t => {
   const root = await mkdtemp(join(tmpdir(), 'extensor-midnight-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -425,6 +519,7 @@ test('falls back to token_count events and marks aborted turns', async () => {
     assert.equal(result.records[0].cacheReadTokens, 40);
     assert.equal(result.records[0].outputTokens, 10);
     assert.equal(result.records[0].status, 'error');
+    assert.equal(result.records[0].aborted, true);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

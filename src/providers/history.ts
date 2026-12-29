@@ -20,7 +20,8 @@ function saveUsage(scope: UsageScopeResult, lastSuccessAtMs: number): ProviderHi
     timestampMs: row.timestampMs, agent: row.agent, model: row.model,
     projectName: row.projectName || row.projectPath,
     inputTokens: row.inputTokens, cacheReadTokens: row.cacheReadTokens,
-    outputTokens: row.outputTokens, status: row.status
+    outputTokens: row.outputTokens, status: row.status,
+    ...(row.aborted ? { aborted: true } : {})
   })));
   const data = new SharedArrayBuffer(bytes.length);
   new Uint8Array(data).set(bytes);

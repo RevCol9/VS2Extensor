@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { ScanWorkerClient } from '../src/worker/client';
 import { readUsageSnapshot } from '../src/provider';
 import { ProviderRegistry } from '../src/providers/registry';
+import { providerUsage } from '../src/providers/history';
 
 /** @typedef {import('../src/worker/types').WorkerScanOptions} Options */
 /** @param {import('node:test').TestContext} t */
@@ -148,6 +149,23 @@ test('S02 changing one source preserves the other source and its scoped counts',
   assert.deepEqual(stale.data.sources, good.data.sources.filter(row => row.label === 'Codex'));
   assert.deepEqual(stale.data.models.map(row => row.model), ['codex']);
   assert.ok(stale.providers.find(p => p.providerId === 'codex')?.stale);
+});
+
+test('Codex turn_aborted survives trusted history fallback without retaining session or error text', () => {
+  const history = new Map();
+  const keys = new Map([['codex', 'key']]);
+  const scope = { mode: /** @type {const} */ ('all'), workspaceFolders: [] };
+  const source = { providerId: 'codex', label: 'Codex', startedAtMs: 1, durationMs: 1 };
+  const row = { agent: 'codex', sessionId: 'private-session', error: 'private-error', model: 'model',
+    timestampMs: 1, inputTokens: 5, cacheReadTokens: 0, outputTokens: 1, status: /** @type {const} */ ('error') };
+  providerUsage({ ...source, ok: true, records: [
+    { ...row, id: 'private-first', aborted: true }, { ...row, id: 'private-second' }
+  ] }, history, keys, 2, scope);
+  const stale = providerUsage({ ...source, ok: false, error: 'offline' }, history, keys, 3, scope);
+  assert.ok(stale.stale);
+  assert.deepEqual(stale.parts[0].records.map(record => [record.status, record.aborted]),
+    [['error', true], ['error', undefined]]);
+  assert.doesNotMatch(JSON.stringify(stale.parts[0].records), /private/);
 });
 
 test('S02 warning results never replace a complete source or freeze relative time ranges', async t => {

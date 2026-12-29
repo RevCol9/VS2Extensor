@@ -35,6 +35,7 @@ test('wraps a snapshot scan in the worker response protocol', async () => {
       updatedAtMs: 0,
       totalRequests: 0,
       totalErrors: 0,
+      totalAborted: 0,
       inputTokens: 0,
       cacheReadTokens: 0,
       outputTokens: 0,
@@ -45,6 +46,8 @@ test('wraps a snapshot scan in the worker response protocol', async () => {
       models: [],
       projects: [],
       days: [],
+      historyDays: [],
+      recentErrors: [],
       recent: []
     }
   });

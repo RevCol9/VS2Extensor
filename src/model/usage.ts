@@ -21,26 +21,32 @@ export interface UsageRecord {
   cacheReadTokens: number;
   outputTokens: number;
   status: RequestStatus;
+  /** Only present for interrupted requests already counted as errors. */
+  aborted?: true;
   error?: string;
 }
 
-export interface SourceSummary {
+export interface UsageBreakdown {
+  requests: number;
+  tokens: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  errors: number;
+  aborted: number;
+}
+
+export interface SourceSummary extends UsageBreakdown {
   id: string;
   label: string;
-  requests: number;
-  tokens: number;
 }
 
-export interface ModelSummary {
+export interface ModelSummary extends UsageBreakdown {
   model: string;
-  requests: number;
-  tokens: number;
 }
 
-export interface ProjectSummary {
+export interface ProjectSummary extends UsageBreakdown {
   name: string;
-  requests: number;
-  tokens: number;
 }
 
 export interface DaySummary {
@@ -51,6 +57,7 @@ export interface DaySummary {
   cacheReadTokens?: number;
   outputTokens?: number;
   errors?: number;
+  aborted?: number;
 }
 
 export interface HourSummary {
@@ -61,6 +68,7 @@ export interface HourSummary {
   cacheReadTokens: number;
   outputTokens: number;
   errors: number;
+  aborted?: number;
 }
 
 export interface RecentRequestSummary {
@@ -70,11 +78,13 @@ export interface RecentRequestSummary {
   project: string;
   tokens: number;
   status: RequestStatus;
+  aborted?: true;
 }
 
 export interface UsageRangeSummary {
   totalRequests: number;
   totalErrors: number;
+  totalAborted: number;
   inputTokens: number;
   cacheReadTokens: number;
   outputTokens: number;
@@ -87,11 +97,14 @@ export interface UsageRangeSummary {
   projects: ProjectSummary[];
   days: DaySummary[];
   recent: RecentRequestSummary[];
+  recentErrors: RecentRequestSummary[];
 }
 
 export interface UsageSummary extends UsageRangeSummary {
   generatedAt: number;
   updatedAtMs: number;
+  /** Up to 366 most recent local dates with usage, in chronological order. */
+  historyDays: DaySummary[];
   ranges?: {
     all: UsageRangeSummary;
     '7d': UsageRangeSummary;
@@ -197,8 +210,9 @@ export function normalizeUsageRecord(
   const timestampMs = nonNegativeNumber(record.timestampMs);
   const model = asText(record.model) || 'Unknown model';
   const rawAgent = asText(record.agent) || asText(record.source);
+  const alias = rawAgent.toLowerCase();
   const agent = asText(options.agent) ||
-    AGENT_ALIASES[rawAgent.toLowerCase()] ||
+    (Object.hasOwn(AGENT_ALIASES, alias) && AGENT_ALIASES[alias]) ||
     rawAgent ||
     'unknown';
   const id = asText(record.id) ||
@@ -233,6 +247,7 @@ export function normalizeUsageRecord(
     cacheReadTokens: nonNegativeNumber(record.cacheReadTokens),
     outputTokens: nonNegativeNumber(record.outputTokens),
     status,
+    ...(status === 'error' && record.aborted === true ? { aborted: true } : {}),
     ...(error ? { error } : {})
   };
 }

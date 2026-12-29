@@ -272,7 +272,10 @@ test('F11 a CLI-only Worker snapshot updates, survives an outage and clears on d
   assert.ok(first.ok);
   assert.equal(first.providers[0].path, cli);
   assert.equal(first.providers[0].status, 'ok');
-  assert.deepEqual(first.data.sources, [{ id: 'cli', label: 'agy CLI', requests: 1, tokens: 7 }]);
+  assert.deepEqual(first.data.sources, [{
+    id: 'cli', label: 'agy CLI', requests: 1, tokens: 7,
+    inputTokens: 7, cacheReadTokens: 0, outputTokens: 0, errors: 0, aborted: 0
+  }]);
   await seedUsage(cli, 'second', 11);
   const second = await scan();
   assert.ok(second.ok && !second.providers[0].stale);
