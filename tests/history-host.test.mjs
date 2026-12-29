@@ -16,6 +16,11 @@ test('history requests name a source or an opaque reference, never a path or a n
   assert.ok(accepts('listHistory', { agent: 'codex' }));
   assert.ok(accepts('listHistory', { agent: 'claude-code', refresh: true }));
   assert.ok(accepts('previewHistory', { ref: 'item', cursor: 'page' }));
+  assert.ok(accepts('previewHistory', { ref: 'item', crossProject: true }));
+  assert.ok(accepts('openHistoryProject', { ref: 'item' }));
+  assert.equal(accepts('openHistoryProject', { ref: 'item', path: '/forged' }), false);
+  assert.equal(accepts('previewHistory', { ref: 'item', crossProject: 'true' }), false);
+  assert.equal(accepts('previewHistory', { ref: 'item', root: '/forged' }), false);
   assert.ok(accepts('joinHistory', join, 0));
   assert.ok(accepts('joinHistory', { ref: 'item', groupId: 'group', reuseSessionId: 's', switchFrom: 'm', topics: ['api'] }, 2));
   assert.ok(accepts('closeHistory', {}));
@@ -36,8 +41,8 @@ test('history requests name a source or an opaque reference, never a path or a n
   assert.equal(accepts('unlinkHistory', { sessionId: 's' }), false);
 });
 
-/** @param {import('node:test').TestContext} t */
-async function historyFixture(t) {
+/** @param {import('node:test').TestContext} t @param {import('../src/collaboration/host/history').HistoryDialogs} [historyDialogs] */
+async function historyFixture(t, historyDialogs) {
   const scratch = resolve('.vscode-test');
   await mkdir(scratch, { recursive: true });
   const dir = await mkdtemp(join(await realpath(scratch), 'history-host-'));
@@ -61,6 +66,7 @@ async function historyFixture(t) {
     workerClient: new CollaborationWorkerClient(resolve('dist/collaboration-worker.cjs')),
     writeClipboard: async () => { throw new Error('Unexpected clipboard write'); },
     getHistoryHome: () => directory,
+    historyDialogs,
     now: () => now
   });
   t.after(async () => {
@@ -85,8 +91,131 @@ async function historyFixture(t) {
     assert.equal(item.rootId, 'root');
     return { ...item, version: result.stateRevision };
   };
-  return { list, send, file, home, workspace, controller, line, expire() { now += 610_000; }, changeHome() { directory = data; } };
+  return { list, send, file, home, workspace, controller, line, dir, root, expire() { now += 610_000; }, changeHome() { directory = data; } };
 }
+
+/** @param {import('node:test').TestContext} t */
+async function otherProjectFixture(t) {
+  /** @type {import('../src/collaboration/host/history').HistoryConfirmation[]} */
+  const prompts = [];
+  /** @type {string[]} */
+  const opened = [];
+  const responses = { allow: false, during: async () => {} };
+  const f = await historyFixture(t, {
+    async confirm(request) { prompts.push(request); await responses.during(); return responses.allow; },
+    async openFolder(path) { opened.push(path); }
+  });
+  const source = join(f.dir, 'original');
+  await mkdir(source);
+  const meta = JSON.parse((await readFile(f.file, 'utf8')).split('\n')[0]);
+  meta.payload.cwd = source;
+  await writeFile(f.file, JSON.stringify(meta) + '\n' + f.line);
+  const select = async () => {
+    const result = await f.send('listHistory', { agent: 'codex' });
+    assert.ok(result.ok && result.data && 'items' in result.data);
+    const item = result.data.items[0];
+    assert.equal(item.unavailableReason, 'other-project');
+    assert.doesNotMatch(JSON.stringify(result.data), /private question|rollout-/);
+    return { ...item, version: result.stateRevision };
+  };
+  return { ...f, prompts, opened, responses, select, source };
+}
+
+test('external history preview and membership require separate, project-specific consent', async t => {
+  const f = await otherProjectFixture(t);
+  const created = await f.send('createGroup', { name: 'Research' });
+  assert.ok(created.ok && created.data && 'groupId' in created.data);
+  const groupId = created.data.groupId;
+  const item = await f.select();
+  const ref = item.ref;
+  const join = { ref, groupId, name: 'Imported', role: 'QA', topics: ['api'] };
+  assert.equal((await f.send('previewHistory', { ref })).ok, false);
+  assert.equal((await f.send('joinHistory', join, item.version)).ok, false);
+  assert.equal(f.prompts.length, 0);
+  const preview = () => f.send('previewHistory', { ref, crossProject: true });
+  const declined = await preview();
+  assert.ok(!declined.ok && declined.error.code === 'CANCELLED');
+  assert.equal((await f.send('joinHistory', join, item.version)).ok, false);
+  f.responses.allow = true;
+  const read = await preview();
+  assert.ok(read.ok && read.data && 'messages' in read.data);
+  assert.equal(read.data.messages[0].text, 'private question');
+  assert.equal((await preview()).ok, true);
+  assert.deepEqual(f.prompts.map(p => p.action), ['preview', 'preview']);
+  f.responses.allow = false;
+  const cancelled = await f.send('joinHistory', join, item.version);
+  assert.ok(!cancelled.ok && cancelled.error.code === 'CANCELLED');
+  const prompt = f.prompts.at(-1);
+  assert.ok(prompt?.action === 'join');
+  assert.equal(prompt.group, 'Research');
+  assert.equal(prompt.tool, 'codex');
+  assert.equal(prompt.identityLabel, item.identityLabel);
+  assert.equal(prompt.target, f.root);
+  assert.equal(prompt.source, f.source);
+  assert.equal((await f.select()).linked, undefined);
+  f.responses.allow = true;
+  const result = await f.send('joinHistory', join, item.version);
+  assert.ok(result.ok && result.data && 'membershipId' in result.data && 'sessionId' in result.data, JSON.stringify(result));
+  const { sessionId, membershipId } = result.data;
+  const linked = await f.select();
+  assert.equal(linked.linked?.groupName, 'Research');
+  const details = await f.send('getSession', { sessionId });
+  assert.ok(details.ok && details.data && 'detail' in details.data);
+  assert.equal(details.data.bindingSuffix, undefined);
+  assert.doesNotMatch(JSON.stringify(details), /private question/);
+  assert.ok((await f.send('getHistoryBase', { ref, groupId, membershipId, sessionId, subject: 'api.order' })).ok);
+  f.responses.allow = false;
+  const move = await f.send('joinHistory', {
+    ref, newGroupName: 'Other', reuseSessionId: sessionId, switchFrom: membershipId, topics: ['api']
+  }, linked.version);
+  assert.ok(!move.ok && move.error.code === 'CANCELLED');
+  const movePrompt = f.prompts.at(-1);
+  assert.ok(movePrompt?.action === 'join');
+  assert.equal(movePrompt.previousGroup, 'Research');
+  assert.equal(movePrompt.group, 'Other');
+  assert.equal((await f.select()).linked?.groupName, 'Research');
+  assert.deepEqual(f.opened, []);
+  await f.send('closeHistory', {});
+  const next = await f.select();
+  assert.notEqual(next.ref, ref);
+  f.responses.allow = false;
+  const again = await f.send('previewHistory', { ref: next.ref, crossProject: true });
+  assert.ok(!again.ok && again.error.code === 'CANCELLED');
+});
+
+test('opening an original project requires a live reference and leaves the selected project unchanged', async t => {
+  const f = await otherProjectFixture(t);
+  const { ref } = await f.select();
+  const open = () => f.send('openHistoryProject', { ref });
+  const denied = await open();
+  assert.ok(!denied.ok && denied.error.code === 'CANCELLED');
+  assert.deepEqual(f.opened, []);
+  f.responses.allow = true;
+  assert.ok((await open()).ok);
+  assert.deepEqual(f.opened, [f.source]);
+  f.responses.during = async () => { f.expire(); };
+  assert.equal((await open()).ok, false);
+  assert.deepEqual(f.opened, [f.source]);
+  assert.equal(f.workspace.roots[0].fsPath, f.root);
+});
+
+test('a changed source or closed view invalidates an external history confirmation before writing', async t => {
+  const f = await otherProjectFixture(t);
+  f.responses.allow = true;
+  const { ref, version } = await f.select();
+  assert.ok((await f.send('previewHistory', { ref, crossProject: true })).ok);
+  f.responses.during = async () => { await appendFile(f.file, f.line); };
+  const result = await f.send('joinHistory', {
+    ref, newGroupName: 'Target', name: 'Demo', role: 'QA', topics: ['api']
+  }, version);
+  assert.equal(result.ok, false);
+  const snapshot = await f.send('snapshot', {});
+  assert.ok(snapshot.ok && snapshot.data && 'groups' in snapshot.data);
+  assert.deepEqual(snapshot.data.groups, []);
+  f.responses.during = async () => { f.controller.bindView('rotated'); };
+  assert.equal((await f.send('openHistoryProject', { ref })).ok, false);
+  assert.deepEqual(f.opened, []);
+});
 
 test('equally titled sessions with the same ID suffix stay distinguishable without sending their full IDs', async t => {
   const f = await historyFixture(t);

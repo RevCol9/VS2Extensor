@@ -7,6 +7,7 @@ import { resolveClaudeDataDirectory, resolveCliDataDirectory, resolveCodexDataDi
 import { configuredCollaborationRoot, dashboardSettings } from './settings';
 import { computeWorkspaceRootId } from './collaboration/domain/identity';
 import { pairingDialog } from './collaboration/host/pairing-dialog';
+import { historyDialogs } from './collaboration/host/history-dialog';
 import { CollaborationHostController } from './collaboration/host/controller';
 import { defaultCollaborationRoot } from './collaboration/host/data-root';
 import { isCollabMessage } from './collaboration/host/protocol';
@@ -73,6 +74,7 @@ class UsageViewProvider implements vscode.Disposable {
       diagnostics,
       workerClient: collabWorker,
       historyWorkerPath: vscode.Uri.joinPath(context.extensionUri, 'dist', 'pairing-worker.cjs').fsPath,
+      historyDialogs,
       getHistoryHome: tool => {
         const { sources } = this.settings;
         if (tool === 'codex') return resolveCodexDataDirectory(sources.codexDataDirectory);

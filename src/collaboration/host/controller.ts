@@ -14,7 +14,7 @@ import {
   type ActiveProjectBinding
 } from './handlers';
 import { MemoryTransfers, type PickMemoryFile } from './memory-transfers';
-import { HistoryBrowser, isHistoryRequest } from './history';
+import { HistoryBrowser, isHistoryRequest, type HistoryDialogs } from './history';
 import type { HistoryTool } from '../adapters/history';
 import { Pairing, type ApprovePairing } from './pairing';
 import { PreviewStore } from './previews';
@@ -51,6 +51,7 @@ export interface CollaborationHostDependencies {
   getDataRoot(): string | undefined;
   getHistoryHome?(tool: HistoryTool): string | undefined;
   historyWorkerPath?: string;
+  historyDialogs?: HistoryDialogs;
   resolveDefaultDataRoot?(): Promise<string>;
   writeClipboard(text: string): Promise<void>;
   pickMemoryFile?: PickMemoryFile;
@@ -350,7 +351,7 @@ export class CollaborationHostController {
         });
       }
       const response = await this.history.handle(request, resolved.active, workspace.roots,
-        memoryScope(resolved.active), historyRequest);
+        memoryScope(resolved.active), historyRequest, this.previews.language, this.deps.historyDialogs);
       if ((request.type === 'collab.joinHistory' || request.type === 'collab.unlinkHistory') &&
           (response.ok || response.error.outcome === 'unknown')) {
         this.previews.clear();

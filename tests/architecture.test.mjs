@@ -5,6 +5,7 @@ import { posix } from 'node:path';
 import ts from 'typescript';
 
 const vscodeAdapters = new Set([
+  'collaboration/host/history-dialog.ts',
   'extension.ts', 'collaboration/host/pairing-dialog.ts', 'collaboration/host/pull-terminal.ts',
   'collaboration/host/codex-terminal.ts', 'collaboration/host/claude-terminal.ts'
 ]);

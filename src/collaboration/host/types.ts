@@ -30,6 +30,7 @@ export interface WorkspaceRootOption {
 }
 
 export type CollabErrorCode =
+  | 'CANCELLED'
   | 'UNTRUSTED'
   | 'NO_PROJECT'
   | 'ROOT_SELECTION_REQUIRED'
@@ -213,7 +214,8 @@ export type HistoryRequest =
     type: 'collab.listHistory';
     payload: { agent: HistoryTool; cursor?: string; refresh?: boolean };
   })
-  | (CollabEnvelopeBase & { type: 'collab.previewHistory'; payload: { ref: string; cursor?: string } })
+  | (CollabEnvelopeBase & { type: 'collab.previewHistory'; payload: { ref: string; cursor?: string; crossProject?: true } })
+  | (CollabEnvelopeBase & { type: 'collab.openHistoryProject'; payload: { ref: string } })
   | (CollabEnvelopeBase & { type: 'collab.closeHistory'; payload: Record<string, never> })
   | VersionedRequest<'collab.joinHistory', {
     ref: string;

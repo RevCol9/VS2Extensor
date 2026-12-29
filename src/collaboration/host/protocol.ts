@@ -146,11 +146,19 @@ function decodePayload(
       return { ok: true, request: { ...envelope, type, payload: { agent, cursor, refresh } } };
     }
     case 'collab.previewHistory': {
-      const { ref, cursor } = payload;
-      if (!hasOnlyKeys(payload, ['ref', 'cursor']) || !isOpaqueId(ref) || !optionalOpaqueId(cursor)) {
+      const { ref, cursor, crossProject } = payload;
+      if (!hasOnlyKeys(payload, ['ref', 'cursor', 'crossProject']) || !isOpaqueId(ref) || !optionalOpaqueId(cursor) ||
+          (crossProject !== undefined && crossProject !== true)) {
         return invalid(requestId, viewId, 'Invalid history selection.');
       }
-      return { ok: true, request: { ...envelope, type, payload: { ref, cursor } } };
+      return { ok: true, request: { ...envelope, type, payload: { ref, cursor, ...(crossProject && { crossProject }) } } };
+    }
+    case 'collab.openHistoryProject': {
+      const { ref } = payload;
+      if (!hasOnlyKeys(payload, ['ref']) || !isOpaqueId(ref)) {
+        return invalid(requestId, viewId, 'Invalid history project.');
+      }
+      return { ok: true, request: { ...envelope, type, payload: { ref } } };
     }
     case 'collab.closeHistory':
       if (Object.keys(payload).length) return invalid(requestId, viewId, 'Unexpected history fields.');
