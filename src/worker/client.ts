@@ -7,7 +7,7 @@ import { safeCacheDirectory } from '../../vendor/agy-core/atomic-fs.mjs';
 import { safeRecord, type DiagnosticsSink } from '../shared/diagnostics';
 import type { UsageSnapshot } from '../shared/types';
 import type { UsageHistory } from '../providers/history';
-import { resolveCliDataDirectory, resolveDataDirectory, retainUsageHistory } from '../provider';
+import { retainUsageHistory, usageSources } from '../provider';
 import type {
   ScanWorkerRequest,
   ScanWorkerResponse,
@@ -16,12 +16,10 @@ import type {
 
 const DEFAULT_TIMEOUT_MS = 45_000;
 
-function allocateStages(options: WorkerScanOptions): Map<string, SqliteStage> {
-  const app = resolveDataDirectory(options.dataDirectory);
-  const cli = options.includeCli === false ? '' : resolveCliDataDirectory(app);
+function allocateStages(sources: ReturnType<typeof usageSources>): Map<string, SqliteStage> {
   const stages = new Map<string, SqliteStage>();
-  for (const dir of new Set([app, cli])) {
-    if (dir) stages.set(dir, {
+  for (const { directory, storage } of sources) {
+    if (storage === 'sqlite') stages.set(directory, {
       name: `sqlite-${randomUUID()}`,
       identity: new BigUint64Array(new SharedArrayBuffer(3 * BigUint64Array.BYTES_PER_ELEMENT))
     });
@@ -71,9 +69,10 @@ export class ScanWorkerClient {
     }
 
     this.cancel();
-    this.retainSources(options);
+    const sources = usageSources(options);
+    retainUsageHistory(this.history, options, sources);
     const requestId = `${Date.now()}-${++this.requestCounter}`;
-    const sqliteStages = allocateStages(options);
+    const sqliteStages = allocateStages(sources);
     const request: ScanWorkerRequest = {
       type: 'scan',
       requestId,
@@ -165,7 +164,7 @@ export class ScanWorkerClient {
       ok: false,
       code,
       message,
-      dataDir: options.dataDirectory || '',
+      dataDir: usageSources(options)[0]?.directory ?? '',
       durationMs: 0
     };
   }

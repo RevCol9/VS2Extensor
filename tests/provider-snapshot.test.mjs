@@ -3,7 +3,43 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { readUsageSnapshot } from '../src/provider';
+import { readUsageSnapshot, usageWatchTargets } from '../src/provider';
+
+test('14 scan providers and watch targets follow the same source switches and shared directories', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-watch-'));
+  const previous = process.env.ANTIGRAVITY_CLI_DATA_DIR;
+  delete process.env.ANTIGRAVITY_CLI_DATA_DIR;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.ANTIGRAVITY_CLI_DATA_DIR;
+    else process.env.ANTIGRAVITY_CLI_DATA_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  const options = {
+    dataDirectory: join(root, 'antigravity'),
+    codexDataDirectory: join(root, 'codex'),
+    claudeDataDirectory: join(root, 'claude')
+  };
+  const desktop = { root: join(root, 'antigravity', 'conversations'), pattern: '*.{db,db-wal}' };
+  const cli = { root: join(root, 'antigravity-cli', 'conversations'), pattern: '*.{db,db-wal}' };
+  const codex = { root: join(root, 'codex', 'sessions'), pattern: '**/*.jsonl' };
+  const claude = { root: join(root, 'claude', 'projects'), pattern: '**/*.jsonl' };
+  assert.deepEqual(usageWatchTargets(options), [desktop, cli, codex, claude]);
+  const onlyJsonl = { ...options, includeAntigravity: false, includeCli: false };
+  assert.deepEqual(usageWatchTargets(onlyJsonl), [codex, claude]);
+  await Promise.all([mkdir(codex.root, { recursive: true }), mkdir(claude.root, { recursive: true })]);
+  const snapshot = await readUsageSnapshot(onlyJsonl);
+  if (!snapshot.ok) assert.fail(snapshot.message);
+  assert.deepEqual(snapshot.providers.map(provider => provider.providerId), ['codex', 'claude-code']);
+  const onlySqlite = { ...options, includeCodex: false, includeClaude: false };
+  assert.deepEqual(usageWatchTargets({ ...onlySqlite, includeAntigravity: false }), [cli]);
+  assert.deepEqual(usageWatchTargets({ ...onlySqlite, includeCli: false }), [desktop]);
+  process.env.ANTIGRAVITY_CLI_DATA_DIR = options.dataDirectory;
+  assert.deepEqual(usageWatchTargets(onlySqlite), [desktop]);
+  assert.deepEqual(usageWatchTargets({ ...onlySqlite, includeAntigravity: false }), [desktop]);
+  process.env.ANTIGRAVITY_CLI_DATA_DIR = ' ';
+  assert.deepEqual(usageWatchTargets({ ...onlySqlite, includeAntigravity: false }), []);
+  assert.deepEqual(usageWatchTargets({ ...onlyJsonl, includeCodex: false, includeClaude: false }), []);
+});
 
 test('returns Codex usage when the Antigravity provider is unavailable', async () => {
   const root = await mkdtemp(join(tmpdir(), 'extensor-snapshot-'));

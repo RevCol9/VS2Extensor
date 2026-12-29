@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readUsageSnapshot } from '../src/provider';
 import { AntigravityProvider } from '../src/providers/antigravity';
 import { ScanWorkerClient } from '../src/worker/client';
 
@@ -182,6 +183,40 @@ async function seedUsage(directory, name, tokens, timestampMs) {
   }
 }
 
+test('14 selecting only agy CLI skips an installed desktop and preserves CLI cache attribution', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-source-selection-'));
+  const dataDirectory = join(root, 'antigravity');
+  const cli = join(root, 'antigravity-cli');
+  const previous = process.env.ANTIGRAVITY_CLI_DATA_DIR;
+  delete process.env.ANTIGRAVITY_CLI_DATA_DIR;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.ANTIGRAVITY_CLI_DATA_DIR;
+    else process.env.ANTIGRAVITY_CLI_DATA_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  await seedUsage(dataDirectory, 'desktop', 5);
+  await seedUsage(cli, 'cli', 7, Date.now());
+  const options = { dataDirectory, includeAntigravity: false, includeCodex: false, includeClaude: false };
+  const history = new Map();
+  const snapshot = await readUsageSnapshot(options, history);
+  if (!snapshot.ok) assert.fail(snapshot.message);
+  assert.deepEqual(snapshot.data.sources, [{
+    id: 'cli', label: 'agy CLI', requests: 1, tokens: 7,
+    inputTokens: 7, cacheReadTokens: 0, outputTokens: 0, errors: 0, aborted: 0
+  }]);
+  assert.deepEqual(snapshot.providers.map(p => [p.providerId, p.path, p.status]), [['agy-cli', cli, 'ok']]);
+  assert.equal(snapshot.dataDir, cli);
+  assert.deepEqual(await readdir(dataDirectory), ['conversations']);
+  const cache = join(cli, 'plugin_data', 'extensor');
+  for (const name of ['db-events-cache.json', 'usage-history-cache.json']) {
+    assert.match(await readFile(join(cache, name), 'utf8'), /"source":"cli"/);
+  }
+  await rename(cli, cli + '-offline');
+  const offline = await readUsageSnapshot(options, history);
+  assert.ok(offline.ok && offline.providers[0].stale);
+  assert.equal(offline.data.totalTokens, 7);
+});
+
 test('F11 an explicit CLI directory works without a desktop install and respects the switch', async t => {
   const root = await mkdtemp(join(tmpdir(), 'extensor-cli-only-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -309,7 +344,7 @@ async function dualUsage(t) {
       dataDirectory, includeClaude: false, includeCodex: false, scope: 'all', ...options
     });
     if (!result.ok) assert.fail(result.message);
-    assert.deepEqual(result.providers.map(p => p.providerId), ['antigravity']);
+    assert.deepEqual(result.providers.map(p => p.providerId), [options?.includeAntigravity === false ? 'agy-cli' : 'antigravity']);
     assert.equal(result.providers[0].recordCount, result.data.totalRequests);
     return result;
   }
@@ -317,6 +352,22 @@ async function dualUsage(t) {
   await seedUsage(cli, 'cli', 7);
   return { dataDirectory, cli, scan };
 }
+
+test('14 Worker drops disabled desktop history without losing CLI data or double-counting a shared path', async t => {
+  const { dataDirectory, scan } = await dualUsage(t);
+  assert.equal((await scan()).data.totalTokens, 12);
+  const onlyCli = { includeAntigravity: false };
+  await rename(dataDirectory, dataDirectory + '-offline');
+  assert.equal((await scan(onlyCli)).data.totalTokens, 7);
+  const enabled = await scan();
+  assert.equal(enabled.data.totalTokens, 7);
+  assert.ok(!enabled.providers[0].stale);
+  await rename(dataDirectory + '-offline', dataDirectory);
+  process.env.ANTIGRAVITY_CLI_DATA_DIR = dataDirectory;
+  const usage = { requests: 1, tokens: 5, inputTokens: 5, cacheReadTokens: 0, outputTokens: 0, errors: 0, aborted: 0 };
+  assert.deepEqual((await scan(onlyCli)).data.sources, [{ id: 'cli', label: 'agy CLI', ...usage }]);
+  assert.deepEqual((await scan()).data.sources, [{ id: 'app', label: 'Antigravity', ...usage }]);
+});
 
 test('S02 a vanished desktop keeps its last success while CLI usage advances and recovers independently', async t => {
   const { dataDirectory, cli, scan } = await dualUsage(t);

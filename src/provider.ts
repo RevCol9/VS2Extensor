@@ -6,6 +6,7 @@ import { AntigravityProvider } from './providers/antigravity';
 import { ClaudeCodeProvider } from './providers/claude-code';
 import { CodexProvider } from './providers/codex';
 import { ProviderRegistry } from './providers/registry';
+import type { UsageProvider } from './providers/types';
 import { summarizeRecords, type SummaryRecord } from './summary-records';
 import { providerUsage, type UsageHistory } from './providers/history';
 import type { UsageScopeMode } from './workspace/scope';
@@ -15,6 +16,7 @@ export interface ReadUsageSnapshotOptions {
   dataDirectory?: string;
   codexDataDirectory?: string;
   claudeDataDirectory?: string;
+  includeAntigravity?: boolean;
   includeCli?: boolean;
   includeCodex?: boolean;
   includeClaude?: boolean;
@@ -56,20 +58,53 @@ export function resolveClaudeDataDirectory(configuredPath = ''): string {
   return join(homedir(), '.claude');
 }
 
-// Only the last configuration of each enabled source is eligible for reuse.
-export function retainUsageHistory(history: UsageHistory, options: ReadUsageSnapshotOptions) {
-  const dir = resolveDataDirectory(options.dataDirectory);
-  const scope = [options.scope ?? 'current', [...(options.workspaceFolders ?? [])].sort()];
-  const keys = new Map<string, string>();
-  const cli = options.includeCli === false ? '' : resolveCliDataDirectory(dir);
-  keys.set('antigravity', JSON.stringify(['antigravity', dir, scope]));
-  if (cli && relative(dir, cli)) keys.set('agy-cli', JSON.stringify(['agy-cli', cli, scope]));
+interface UsageSource {
+  id: string;
+  directory: string;
+  storage: 'sqlite' | 'sessions' | 'projects';
+  createProvider?: () => UsageProvider;
+}
+
+// Resolve the same enabled paths for the host and the scan worker, without touching disk.
+export function usageSources(options: ReadUsageSnapshotOptions): UsageSource[] {
+  const sources: UsageSource[] = [];
+  const desktop = options.includeAntigravity !== false;
+  const app = resolveDataDirectory(options.dataDirectory);
+  const cli = options.includeCli === false ? '' : resolveCliDataDirectory(app);
+  const cliDirectory = desktop && cli && !relative(app, cli) ? '' : cli;
+  if (desktop || cliDirectory) {
+    // One reader deduplicates aliased directories and database files across both sources.
+    const createProvider = () => new AntigravityProvider({
+      dataDirectory: app, includeAntigravity: desktop, includeCli: !!cliDirectory, cliDataDirectory: cliDirectory
+    });
+    if (desktop) sources.push({ id: 'antigravity', directory: app, storage: 'sqlite', createProvider });
+    if (cliDirectory) sources.push({
+      id: 'agy-cli', directory: cliDirectory, storage: 'sqlite', createProvider: desktop ? undefined : createProvider
+    });
+  }
   if (options.includeCodex !== false) {
-    keys.set('codex', JSON.stringify(['codex', resolveCodexDataDirectory(options.codexDataDirectory), scope]));
+    const directory = resolveCodexDataDirectory(options.codexDataDirectory);
+    sources.push({ id: 'codex', directory, storage: 'sessions',
+      createProvider: () => new CodexProvider({ dataDirectory: directory }) });
   }
   if (options.includeClaude !== false) {
-    keys.set('claude-code', JSON.stringify(['claude-code', resolveClaudeDataDirectory(options.claudeDataDirectory), scope]));
+    const directory = resolveClaudeDataDirectory(options.claudeDataDirectory);
+    sources.push({ id: 'claude-code', directory, storage: 'projects',
+      createProvider: () => new ClaudeCodeProvider({ dataDirectory: directory }) });
   }
+  return sources;
+}
+
+export function usageWatchTargets(options: ReadUsageSnapshotOptions): { root: string; pattern: string }[] {
+  return usageSources(options).map(({ directory, storage }) => storage === 'sqlite'
+    ? { root: join(directory, 'conversations'), pattern: '*.{db,db-wal}' }
+    : { root: join(directory, storage), pattern: '**/*.jsonl' });
+}
+
+// Only the last configuration of each enabled source is eligible for reuse.
+export function retainUsageHistory(history: UsageHistory, options: ReadUsageSnapshotOptions, sources = usageSources(options)) {
+  const scope = [options.scope ?? 'current', [...(options.workspaceFolders ?? [])].sort()];
+  const keys = new Map(sources.map(({ id, directory }) => [id, JSON.stringify([id, directory, scope])]));
   const active = new Set(keys.values());
   for (const key of history.keys()) if (!active.has(key)) history.delete(key);
   return keys;
@@ -79,31 +114,13 @@ export async function readUsageSnapshot(
   options: ReadUsageSnapshotOptions = {},
   history?: UsageHistory
 ): Promise<UsageSnapshot> {
-  const {
-    dataDirectory,
-    codexDataDirectory,
-    claudeDataDirectory,
-    includeCli = true,
-    includeCodex = true,
-    includeClaude = true,
-    force = false,
-    workspaceFolders = [],
-    scope = 'current',
-    signal
-  } = options;
-  const dataDir = resolveDataDirectory(dataDirectory);
-  const codexDataDir = resolveCodexDataDirectory(codexDataDirectory);
-  const claudeDataDir = resolveClaudeDataDirectory(claudeDataDirectory);
+  const { force = false, workspaceFolders = [], scope = 'current', signal } = options;
+  const sources = usageSources(options);
+  const dataDir = sources[0]?.directory ?? '';
+  const keys = history && retainUsageHistory(history, options, sources);
   const registry = new ProviderRegistry();
-  registry.register(new AntigravityProvider({
-    dataDirectory: dataDir,
-    includeCli
-  }));
-  if (includeCodex) {
-    registry.register(new CodexProvider({ dataDirectory: codexDataDir }));
-  }
-  if (includeClaude) {
-    registry.register(new ClaudeCodeProvider({ dataDirectory: claudeDataDir }));
+  for (const source of sources) {
+    if (source.createProvider) registry.register(source.createProvider());
   }
   const scan = await registry.scan({
     workspaceFolders,
@@ -119,18 +136,13 @@ export async function readUsageSnapshot(
   const failedResults = scan.results.filter(result => !result.ok);
 
   const now = Date.now();
-  const keys = history && retainUsageHistory(history, options);
   const scopeFolders = workspaceFolders.map(folder => ({ path: folder }));
   const scopeOptions = { mode: scope, workspaceFolders: scopeFolders };
   const { mode, workspaceCount } = filterUsageRecordsByScope([], scopeOptions);
   const records: SummaryRecord[] = [];
   let totalRecords = 0;
   let unattributedRecords = 0;
-  const providerPaths = new Map<string, string>([
-    ['antigravity', dataDir],
-    ...(includeCodex ? [['codex', codexDataDir] as [string, string]] : []),
-    ...(includeClaude ? [['claude-code', claudeDataDir] as [string, string]] : [])
-  ]);
+  const providerPaths = new Map(sources.map(source => [source.id, source.directory]));
   const providers = scan.results.map(result => {
     const usage = providerUsage(result, history, keys, now, scopeOptions);
     const start = records.length;

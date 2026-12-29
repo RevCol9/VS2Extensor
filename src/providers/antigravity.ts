@@ -23,14 +23,17 @@ export type AntigravityDashboardReader = (
 
 export interface AntigravityProviderOptions {
   dataDirectory: string;
+  includeAntigravity?: boolean;
   includeCli?: boolean;
+  cliDataDirectory?: string;
   dashboardReader?: AntigravityDashboardReader;
 }
 
-function dashboardSources(cliDir: string, reads?: UsageDashboardResult['sourceReads']): ProviderSource[] {
-  const sources: ProviderSource[] = [
-    { agent: 'antigravity', label: 'Antigravity desktop', status: reads?.app ?? 'failed' }
-  ];
+function dashboardSources(appDir: string, cliDir: string, reads?: UsageDashboardResult['sourceReads']): ProviderSource[] {
+  const sources: ProviderSource[] = [];
+  if (appDir) {
+    sources.push({ agent: 'antigravity', label: 'Antigravity desktop', status: reads?.app ?? 'failed' });
+  }
   if (cliDir) {
     // The dashboard omits the CLI when both paths resolve to the same directory.
     const status = reads ? reads.cli ?? 'duplicate' : 'failed';
@@ -40,40 +43,40 @@ function dashboardSources(cliDir: string, reads?: UsageDashboardResult['sourceRe
 }
 
 export class AntigravityProvider implements UsageProvider {
-  readonly descriptor: ProviderDescriptor = {
-    id: 'antigravity',
-    label: 'Antigravity / agy CLI',
-    description: 'Reads local Antigravity desktop and agy CLI usage data.'
-  };
+  readonly descriptor: ProviderDescriptor;
 
-  private readonly dataDirectory: string;
-  private readonly includeCli: boolean;
-  private readonly dashboardReader: AntigravityDashboardReader;
-
-  constructor(options: AntigravityProviderOptions) {
-    this.dataDirectory = options.dataDirectory;
-    this.includeCli = options.includeCli !== false;
-    this.dashboardReader = options.dashboardReader ?? usageDashboard;
+  constructor(private readonly options: AntigravityProviderOptions) {
+    const desktop = options.includeAntigravity !== false;
+    this.descriptor = {
+      id: desktop ? 'antigravity' : 'agy-cli',
+      label: !desktop ? 'agy CLI' : options.includeCli === false ? 'Antigravity desktop' : 'Antigravity / agy CLI',
+      description: 'Reads local Antigravity desktop and agy CLI usage data.'
+    };
   }
 
   async scan(context: ProviderContext): Promise<ProviderPayload> {
-    const cliDir = this.includeCli ? resolveCliDataDirectory(this.dataDirectory, context.env) : '';
-    if (!existsSync(this.dataDirectory) && (!cliDir || !existsSync(cliDir))) {
+    const { dataDirectory, includeAntigravity = true, includeCli = true, dashboardReader = usageDashboard } = this.options;
+    const appDir = includeAntigravity ? dataDirectory : '';
+    const cliDir = includeCli ? this.options.cliDataDirectory ?? resolveCliDataDirectory(dataDirectory, context.env) : '';
+    if ((!appDir || !existsSync(appDir)) && (!cliDir || !existsSync(cliDir))) {
       return {
         ok: false,
         code: 'DATA_DIRECTORY_NOT_FOUND',
-        sources: dashboardSources(cliDir, { app: 'missing', cli: 'missing' }),
-        error: cliDir ? 'Antigravity and agy CLI data directories were not found.'
+        sources: dashboardSources(appDir, cliDir, { app: 'missing', cli: 'missing' }),
+        error: !appDir ? 'agy CLI data directory was not found.'
+          : cliDir ? 'Antigravity and agy CLI data directories were not found.'
           : 'Antigravity data directory was not found.'
       };
     }
 
     try {
-      const dashboard = this.dashboardReader(this.dataDirectory, {
+      const dashboard = dashboardReader(dataDirectory, {
         sqliteStages: scanStages.getStore(),
         force: context.force,
         maxAgeMs: 0,
-        includeCli: this.includeCli,
+        includeApp: includeAntigravity,
+        includeCli,
+        cliDataDir: cliDir,
         includeT3Acp: false,
         includeOrcaAcp: false,
         includeExternalAcp: false,
@@ -95,8 +98,8 @@ export class AntigravityProvider implements UsageProvider {
           : record];
       });
 
-      const path = dashboard.cliOnly ? cliDir : this.dataDirectory;
-      const sources = dashboard.sourceReads && dashboardSources(cliDir, dashboard.sourceReads);
+      const path = dashboard.cliOnly ? cliDir : appDir;
+      const sources = dashboard.sourceReads && dashboardSources(appDir, cliDir, dashboard.sourceReads);
       if (dashboard.failedReads) {
         const failed = sources?.filter(source => source.status === 'failed').map(source => source.label);
         const label = failed?.join(' / ') || 'Antigravity';
@@ -112,7 +115,7 @@ export class AntigravityProvider implements UsageProvider {
       return {
         ok: false,
         code: 'SCAN_FAILED',
-        sources: dashboardSources(cliDir),
+        sources: dashboardSources(appDir, cliDir),
         error: error instanceof Error ? error.message : String(error)
       };
     }

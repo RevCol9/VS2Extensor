@@ -22,5 +22,6 @@ Local changes:
 
 - Usage cache paths were changed from `plugin_data/agy-powertools` to `plugin_data/extensor`.
 - The usage scanner shares CLI directory resolution with Extensor and supports standalone agy CLI installations.
+- The dashboard can scan only agy CLI without opening desktop data or changing the source of cached records.
 
 The original MIT license is included at `vendor/agy-core/LICENSE`.

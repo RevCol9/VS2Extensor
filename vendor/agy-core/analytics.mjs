@@ -181,15 +181,18 @@ function resolveUsageDataSourcesWithMeta(appDataDir, options = {}) {
       }
     }
   }
-  const primaryId = canonicalPathIdentity(resolvedPrimaryDir);
   const byKey = new Map();
   const byCanon = new Map();
   const byDevIno = new Map();
-  const primaryEntry = { dataDir: resolvedPrimaryDir, source: 'app', readOnly: false, canonKey: primaryId.canonPath };
-  const sources = [primaryEntry];
-  byKey.set(usageDirKey(resolvedPrimaryDir), primaryEntry);
-  byCanon.set(primaryId.canonPath, primaryEntry);
-  if (primaryId.devIno) byDevIno.set(primaryId.devIno, primaryEntry);
+  const sources = [];
+  if (options?.includeApp !== false) {
+    const primaryId = canonicalPathIdentity(resolvedPrimaryDir);
+    const primaryEntry = { dataDir: resolvedPrimaryDir, source: 'app', readOnly: false, canonKey: primaryId.canonPath };
+    sources.push(primaryEntry);
+    byKey.set(usageDirKey(resolvedPrimaryDir), primaryEntry);
+    byCanon.set(primaryId.canonPath, primaryEntry);
+    if (primaryId.devIno) byDevIno.set(primaryId.devIno, primaryEntry);
+  }
 
   for (const candidate of candidates) {
     const key = usageDirKey(candidate.dataDir);
@@ -1071,8 +1074,8 @@ export function usageDashboard(appDataDir, options = {}) {
     const day = days.get(key); day.requests++; day.tokens += r.inputTokens + r.cacheReadTokens + r.outputTokens;
   }
   const errors = requests.flatMap(r => [...(r.error ? [r] : []), ...requestRetryErrors(r).map((error, index) => ({ ...r, id: `${r.id}:retry:${index}`, status: 'error', error }))]);
-  const cliOnly = sourceReads.app === 'missing' && cliDirectoryRead;
-  if (sourceReads.app === 'missing' && !cliOnly) failedReads++;
+  const cliOnly = options?.includeApp === false || (sourceReads.app === 'missing' && cliDirectoryRead);
+  if (sourceReads[cliOnly ? 'cli' : 'app'] === 'missing') failedReads++;
   const value = { cliOnly, sourceReads, failedReads, readableDatabases, requests, totalRequests: requests.length, errors, totalErrors: errors.length, days: [...days.values()], updatedAtMs: Date.now() };
   cache = { dir: cacheKey, at: Date.now(), value }; return value;
 }

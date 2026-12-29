@@ -8,7 +8,9 @@ export interface UsageDashboardOptions {
   sqliteStages?: ReadonlyMap<string, SqliteStage>;
   force?: boolean;
   maxAgeMs?: number;
+  includeApp?: boolean;
   includeCli?: boolean;
+  cliDataDir?: string;
   includeT3Acp?: boolean;
   includeOrcaAcp?: boolean;
   includeExternalAcp?: boolean;
