@@ -117,6 +117,7 @@ export interface CollabPullStatusMessage {
   sessionId: string;
   pullStatus: PullStatus;
   pullVersion: number;
+  proposalExpiresAtMs?: number;
 }
 
 export type CollabSessionDetailData = Omit<SessionPage, 'pullBinding'> & {
@@ -125,6 +126,7 @@ export type CollabSessionDetailData = Omit<SessionPage, 'pullBinding'> & {
   claudeAvailable?: boolean;
   pullStatus?: PullStatus;
   pullVersion?: number;
+  proposalExpiresAtMs?: number;
 };
 
 export interface CollabRestorePreviewData {
@@ -247,6 +249,9 @@ export interface HistoryItem {
 
 export type CollabRequest =
   | HistoryRequest
+  | VersionedRequest<'collab.openProposalPull', QueryPayloads['listProposals']>
+  | VersionedRequest<'collab.listProposals', QueryPayloads['listProposals']>
+  | VersionedRequest<'collab.dismissProposal', QueryPayloads['listProposals'] & { id: string }>
   | TransferRequest
   | (CollabEnvelopeBase & { type: 'collab.cancelMemoryTransfer'; payload: { previewRequestId: string } })
   | VersionedRequest<'collab.searchRevisions', QueryPayloads['searchRevisions']>
@@ -441,6 +446,8 @@ export type CollabRequest =
   });
 
 export type CollabResponseData =
+  | { proposals: OperationData<'listProposals'> }
+  | { dismissed: boolean }
   | { items: HistoryItem[]; nextCursor?: string; notice?: HistoryDirectory['unavailable'] | 'incomplete' }
   | { messages: { role: 'user' | 'assistant'; text: string }[]; nextCursor?: string; notice?: 'metadata' | 'incomplete' }
   | { sessionId: string; groupId: string; membershipId: string }

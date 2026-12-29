@@ -3,6 +3,7 @@ import { displayLanguage } from '../../shared/language';
 import { openPullChannel } from '../adapters/context-mcp';
 import type { NativeSource } from '../storage/store-bindings';
 import type { ActiveProjectBinding } from './handlers';
+import type { ProposalGrant } from './pull-connections';
 
 export function dialogLanguage() {
   const settings = vscode.workspace?.getConfiguration?.('extensor', null);
@@ -11,11 +12,11 @@ export function dialogLanguage() {
 
 export function openPullTerminal(active: ActiveProjectBinding, binding: NativeSource & { id: string },
   signal: AbortSignal, current: () => Promise<boolean>, onClose: () => void, owner: string | undefined,
-  options: (env: Record<string, string>) => vscode.TerminalOptions) {
+  options: (env: Record<string, string>) => vscode.TerminalOptions, proposalGrant?: ProposalGrant) {
   let listener: vscode.Disposable | undefined;
   let closed = false;
   return openPullChannel({
-    ...(binding.adapterId === 'claude-code' && { claudeRoot: active.rootFsPath }),
+    ...(binding.adapterId === 'claude-code' && { claudeRoot: active.rootFsPath, proposalGrant }),
     connection: active.connection, bindingId: binding.id, threadId: binding.nativeSessionId, owner, signal, current,
     onClose() {
       closed = true;

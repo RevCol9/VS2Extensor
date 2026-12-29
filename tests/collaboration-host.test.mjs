@@ -306,6 +306,117 @@ test('M06-03 manager pairing projects only a suffix, rejects forged selectors an
   assert.equal(prompts, 2);
 });
 
+test('M12 Host scopes proposal consent to one launch and keeps review independent from publication',
+  { skip: process.platform !== 'win32' }, async t => {
+    /** @type {import('../src/collaboration/host/pull-connections').ProposalGrant[]} */
+    const grants = [];
+    /** @type {import('../src/collaboration/host/types').CollabPullStatusMessage[]} */
+    const status = [];
+    const environmentId = 'local:win32';
+    let allow = false;
+    let prompts = 0;
+    const env = await setupHost(t, {
+      environmentId, claudeAvailable: async () => true, onPullStatus: message => status.push(message),
+      approvePairing: async () => ({ environmentId, adapterId: 'claude-code', installationId: 'test-install',
+        nativeSessionId: 'test-root-12345678', nativeAgentId: null }),
+      async openClaudePull({ connection }, binding, signal, _current, close, owner, prompt) {
+        if (prompt) {
+          prompts++;
+          assert.equal(prompt.groupName, 'Vision');
+          assert.equal(prompt.sessionName, 'Detector');
+          assert.deepEqual(prompt.topics, ['model']);
+          if (!allow) return false;
+        }
+        const grant = await prompt?.approve();
+        if (prompt) {
+          assert.ok(grant);
+          assert.equal(await prompt.approve(), undefined);
+          grants.push(grant);
+        }
+        const channel = { bindingId: binding.id, owner };
+        const connected = await connection.mutate('pull', { action: 'connect', adapterId: 'claude-code', ...channel,
+          ...(grant && { proposalGrant: { membershipId: grant.membershipId, expiresAtMs: grant.expiresAtMs,
+            expectedStateRevision: grant.expectedStateRevision } })
+        });
+        signal.addEventListener('abort', () => {
+          if (connection.isActive()) void connection.mutate('pull', { action: 'disconnect', ...channel });
+          close();
+        }, { once: true });
+        return connected.ok && connected.data === true;
+      }
+    });
+    const view = 'proposal-test';
+    env.controller.bindView(view);
+    const group = await env.send(view, 'collab.createGroup', { name: 'Vision' });
+    assert.ok(group.ok && group.data && 'groupId' in group.data);
+    const { groupId } = group.data;
+    const session = await env.send(view, 'collab.createSession', { name: 'Detector', role: 'Model', agent: 'Claude Code' });
+    assert.ok(session.ok && session.data && 'sessionId' in session.data);
+    const { sessionId } = session.data;
+    const join = await env.send(view, 'collab.join', { sessionId, groupId, topics: ['model'] });
+    assert.ok(join.ok && join.data && 'membershipId' in join.data);
+    const scope = { sessionId, membershipId: join.data.membershipId };
+    const item = /** @type {const} */ ({
+      decision: 'confirmed', title: 'Box format', topic: 'model', subject: 'model.box',
+      before: 'xywh', after: 'xyxy', risk: 'critical', evidence: 'Decision at turn 7'
+    });
+    const published = await env.send(view, 'collab.publish', { groupId, title: item.title,
+      subject: item.subject, topic: item.topic, risk: item.risk, body: item.before });
+    assert.ok(published.ok);
+    const pair = await env.send(view, 'collab.pairSession', { sessionId }, published.stateRevision);
+    assert.ok(pair.ok);
+    const version = pair.stateRevision;
+    const open = () => env.send(view, 'collab.openProposalPull', scope, version);
+    const list = async () => {
+      const result = await env.send(view, 'collab.listProposals', scope, version);
+      assert.ok(result.ok && result.data && 'proposals' in result.data);
+      assert.equal(result.stateRevision, version);
+      assert.doesNotMatch(JSON.stringify(result.data), /bindingId|owner|test-root|test-install|toolu_/);
+      return result.data.proposals;
+    };
+    assert.ok(!(await env.send(view, 'collab.openProposalPull', { ...scope, membershipId: 'old' }, version)).ok);
+    assert.ok(!(await env.send(view, 'collab.openProposalPull', scope, version - 1)).ok);
+    assert.ok((await env.send(view, 'collab.openPull', { sessionId }, version)).ok);
+    assert.equal(prompts, 0);
+    assert.equal(status.at(-1)?.proposalExpiresAtMs, undefined);
+    assert.ok(!(await open()).ok);
+    assert.equal(grants.length, 0);
+    assert.equal(prompts, 1);
+    allow = true;
+    assert.ok((await open()).ok);
+    const [grant] = grants;
+    assert.ok(grant.expiresAtMs > Date.now());
+    assert.equal(status.at(-1)?.proposalExpiresAtMs, grant.expiresAtMs);
+    const page = await env.send(view, 'collab.getSession', { sessionId });
+    assert.ok(page.ok && page.data && 'detail' in page.data);
+    assert.equal(page.data.proposalExpiresAtMs, grant.expiresAtMs);
+    assert.ok(!await grant.submit('toolu_other', { ...item, topic: 'api' }));
+    assert.deepEqual(await list(), []);
+    assert.ok(await grant.submit('toolu_first', item));
+    assert.ok(await grant.submit('toolu_retry', item));
+    assert.ok((await env.send(view, 'collab.stopPull', { sessionId }, version)).ok);
+    assert.ok(!await grant.submit('toolu_late', { ...item, after: 'late' }));
+    const candidates = await list();
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].baseSeq, 1);
+    assert.deepEqual([candidates[0].before, candidates[0].after, candidates[0].risk], ['xywh', 'xyxy', 'critical']);
+    const target = { ...scope, id: candidates[0].id };
+    assert.ok(!(await env.send(view, 'collab.dismissProposal', target, version - 1)).ok);
+    assert.equal((await list()).length, 1);
+    const removed = await env.send(view, 'collab.dismissProposal', target, version);
+    assert.ok(removed.ok && removed.data && 'dismissed' in removed.data && removed.data.dismissed);
+    assert.deepEqual(await list(), []);
+    const original = await env.send(view, 'collab.getRevision', { groupId, seq: 1 }, version);
+    assert.ok(original.ok && original.data && 'revision' in original.data);
+    assert.equal(original.data.revision.body, 'xywh');
+    assert.equal(original.data.revision.status, 'active');
+    assert.ok((await open()).ok);
+    assert.ok(!await grants[1].submit('toolu_after_dismissal', item));
+    env.setTrusted(false);
+    assert.ok(!await grants[1].submit('toolu_lost', { ...item, after: 'after trust loss' }));
+    assert.ok(!(await env.send(view, 'collab.listProposals', scope, version)).ok);
+  });
+
 test('M08-06 the Host pins Claude pairing and pull to the stored adapter, including after a version change', async t => {
   let adapterId = 'codex';
   let available = true;

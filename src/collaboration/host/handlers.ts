@@ -118,7 +118,7 @@ export async function checkedMemoryPage<T>(
 }
 
 export async function dispatchCollabCommand(
-  request: Exclude<CollabRequest, { type: 'collab.selectRoot' | 'collab.openPull' | 'collab.stopPull' |
+  request: Exclude<CollabRequest, { type: 'collab.selectRoot' | 'collab.openPull' | 'collab.openProposalPull' | 'collab.stopPull' |
     'collab.pairSession' | 'collab.unpairSession' | 'collab.compactCodex' |
     'collab.previewMemoryTransfer' | 'collab.confirmMemoryTransfer' | 'collab.cancelMemoryTransfer' } | HistoryRequest>,
   runtime: CommandRuntime
@@ -216,6 +216,32 @@ export async function dispatchCollabCommand(
       });
       if (!result.ok) return mapFailure(request, result);
       return successResponse(request.requestId, request.viewId, result.stateRevision, { receipts: result.data });
+    }
+
+    case 'collab.listProposals': {
+      // Another window can erase a draft without advancing the shared revision.
+      // Resolve project identity before reading, then release the result without another await.
+      const stale = () => failureResponse(request.requestId, request.viewId, 0, {
+        code: 'INVALID_VIEW', message: '项目已切换。'
+      });
+      if (!await runtime.memoryScope.sameProject() || !runtime.memoryScope.isCurrent()) return stale();
+      const result = await connection.query('listProposals', request.payload);
+      if (!result.ok) return mapFailure(request, result);
+      if (!connection.isActive() || !runtime.memoryScope.isCurrent()) return stale();
+      if (result.stateRevision !== request.expectedStateRevision) {
+        return failureResponse(request.requestId, request.viewId, result.stateRevision, {
+          code: 'CONFLICT', message: '会话已变化，请重新打开会话核对。'
+        });
+      }
+      return successResponse(request.requestId, request.viewId, result.stateRevision, { proposals: result.data });
+    }
+
+    case 'collab.dismissProposal': {
+      const result = await connection.mutate('dismissProposal', {
+        ...request.payload, expectedStateRevision: request.expectedStateRevision
+      }, request.requestId);
+      if (!result.ok) return mapFailure(request, result);
+      return successResponse(request.requestId, request.viewId, result.stateRevision, { dismissed: result.data });
     }
 
     case 'collab.getSession': {

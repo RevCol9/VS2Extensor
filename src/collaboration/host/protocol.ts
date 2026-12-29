@@ -372,6 +372,21 @@ function decodePayload(
       }
       return { ok: true, request: { ...envelope, type, payload: { groupId: payload.groupId, seq: payload.seq } } };
 
+    case 'collab.openProposalPull':
+    case 'collab.listProposals':
+    case 'collab.dismissProposal': {
+      const { sessionId, membershipId, id } = payload;
+      const { expectedStateRevision } = envelope;
+      if (expectedStateRevision === undefined || !isOpaqueId(sessionId) || !isOpaqueId(membershipId) ||
+          !hasOnlyKeys(payload, type === 'collab.dismissProposal' ? ['sessionId', 'membershipId', 'id'] :
+            ['sessionId', 'membershipId'])) return invalid(requestId, viewId, 'Invalid proposal scope.');
+      if (type === 'collab.dismissProposal') {
+        if (!isOpaqueId(id)) return invalid(requestId, viewId, 'Invalid proposal.');
+        return { ok: true, request: { ...envelope, type, expectedStateRevision, payload: { sessionId, membershipId, id } } };
+      }
+      return { ok: true, request: { ...envelope, type, expectedStateRevision, payload: { sessionId, membershipId } } };
+    }
+
     case 'collab.compactCodex':
     case 'collab.openPull':
     case 'collab.stopPull':

@@ -13,6 +13,7 @@ export const tools = ['mcp__extensor__get_context', 'mcp__extensor__acknowledge'
 export async function scriptedClaude() {
   const key = 'sk-ant-test-' + randomUUID();
   const path = '/' + randomUUID();
+  const advertised = new Set<string>();
   const server = createServer(async (req, res) => {
     if (req.method !== 'POST' || req.headers['x-api-key'] !== key ||
         req.url?.split('?')[0] !== path + '/v1/messages') return void res.writeHead(404).end();
@@ -22,7 +23,9 @@ export async function scriptedClaude() {
         body += chunk.toString('utf8');
         if (body.length > 1024 * 1024) throw Error();
       }
-      const last = JSON.parse(body).messages.at(-1).content;
+      const request = JSON.parse(body);
+      for (const tool of request.tools ?? []) advertised.add(tool.name);
+      const last = request.messages.at(-1).content;
       const result = Array.isArray(last) && last.find(item => item.type === 'tool_result');
       server.emit('step', res, result);
     } catch { res.writeHead(400).end(); }
@@ -55,6 +58,7 @@ export async function scriptedClaude() {
   }
   return {
     env: { ANTHROPIC_BASE_URL: url, ANTHROPIC_API_KEY: key },
+    hasTool: (name: string) => advertised.has(name),
     next, requests: () => count, finish: () => respond(),
     call: (name: string, input: object = {}) => next(respond(name, input)),
     async child(name: string, input: object = {}) {

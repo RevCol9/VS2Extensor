@@ -9,6 +9,7 @@ import { pairClaudeFile } from '../../src/collaboration/adapters/claude-file';
 import { claudeAvailable, claudeTerminalOptions, verifiedClaude } from '../../src/collaboration/host/claude-terminal';
 import { CollaborationHostController } from '../../src/collaboration/host/controller';
 import { openPullTerminal } from '../../src/collaboration/host/pull-terminal';
+import type { PrivateProposal } from '../../src/collaboration/domain/proposal';
 import type { CollabSessionDetailData } from '../../src/collaboration/host/types';
 import { CollaborationWorkerClient } from '../../src/collaboration/storage/worker-client';
 import { modelName, scriptedClaude, tools } from './claude-model';
@@ -33,6 +34,7 @@ export async function run() {
   const report: Record<string, unknown> = { vscode: vscode.version, node: process.version };
   let stage = 'setup';
   const a = await scriptedClaude(), b = await scriptedClaude();
+  const propose = 'mcp__extensor__propose_update';
   const files = new Map<string, string>();
   const clients = new Map<string, typeof a>();
   const controller = new CollaborationHostController({
@@ -46,16 +48,19 @@ export async function run() {
       assert.equal(adapterId, 'claude-code');
       return revoke ? 'revoke' : pairClaudeFile(cwd, home, files.get(sessionId)!, cancel);
     },
-    async openClaudePull(active, binding, cancel, current, closed, owner) {
+    async openClaudePull(active, binding, cancel, current, closed, owner, prompt) {
       const { nativeSessionId: id } = binding;
+      const permission = await prompt?.approve();
+      if (prompt && !permission) return false;
+      const allowed = permission ? [...tools, propose] : tools;
       return openPullTerminal(active, binding, cancel, current, closed, owner, env => {
         const launch = claudeTerminalOptions(file, cwd, home, worker('context-mcp'), id,
-          { ...env, ...clients.get(id)!.env });
+          { ...env, ...clients.get(id)!.env }, !!permission);
         assert.ok(Array.isArray(launch.shellArgs));
-        launch.shellArgs.push(...flags, '--tools', 'Agent', '--allowedTools', ...tools,
-          '--agents', JSON.stringify({ probe: { description: 'Test child', prompt: 'Test.', tools } }), 'resume');
+        launch.shellArgs.push(...flags, '--tools', 'Agent', '--allowedTools', ...allowed,
+          '--agents', JSON.stringify({ probe: { description: 'Test child', prompt: 'Test.', tools: allowed } }), 'resume');
         return launch;
-      });
+      }, permission);
     }
   });
   const viewId = randomUUID();
@@ -114,12 +119,13 @@ export async function run() {
     await grant(left, [1, 2]);
     await grant(right, [3]);
     stage = 'open A';
-    await change('openPull', left.sessionId);
+    await send('openProposalPull', left, (await detail(left.sessionId)).version);
     await a.next();
     stage = 'open B';
     await change('openPull', right.sessionId);
     await b.next();
     assert.equal((await detail(left.sessionId)).data.pullStatus, 'connected');
+    assert.ok(a.hasTool(propose) && !b.hasTool(propose));
     const [get, ack] = tools;
     stage = 'deny child read';
     assert.doesNotMatch(await a.child(get), /MARKER_|planId/);
@@ -136,6 +142,27 @@ export async function run() {
     assert.match(await b.call(ack, three), /Acknowledged/);
     assert.equal(await received(left), 1);
     assert.equal(await received(right), 1);
+    stage = 'private proposals';
+    const proposal = { decision: 'confirmed', title: 'Box format', topic: 'api', subject: 'contract-1',
+      before: 'MARKER_1', after: 'xyxy', risk: 'critical', evidence: 'Synthetic confirmation at turn 7' };
+    const list = async (member: typeof left) => (await send<{ proposals: PrivateProposal[] }>(
+      'listProposals', member, (await detail(member.sessionId)).version)).data.proposals;
+    await a.child(propose, { ...proposal, after: 'child' });
+    assert.deepEqual(await list(left), []);
+    await a.call(propose, proposal);
+    await a.call(propose, proposal);
+    const saved = await list(left);
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].baseSeq, 1);
+    assert.equal(saved[0].after, 'xyxy');
+    assert.deepEqual(await list(right), []);
+    await send('dismissProposal', { ...left, id: saved[0].id }, (await detail(left.sessionId)).version);
+    await a.call(propose, proposal);
+    assert.deepEqual(await list(left), []);
+    assert.equal(await received(left), 1);
+    const original = (await send<{revision: { status: string; body: string }}>('getRevision', { groupId, seq: 1 })).data.revision;
+    assert.equal(original.status, 'active');
+    assert.equal(original.body, 'MARKER_1');
     stage = 'revoke and unpair';
     await send('revokeApproval', { groupId, membershipId: left.membershipId, seq: 2 },
       (await detail(left.sessionId)).version);
@@ -153,7 +180,7 @@ export async function run() {
     await change('stopPull', left.sessionId);
     a.finish();
     b.finish();
-    Object.assign(report, { roots: 2, childCallsDenied: 2, partialReceipt: true,
+    Object.assign(report, { roots: 2, childCallsDenied: 3, partialReceipt: true, privateProposals: true,
       wrongOwnerDenied: true, revokedReceiptDenied: true, revokedReadDenied: true, unboundReadDenied: true, passed: true });
   } catch (error) {
     report.failedStage = stage;

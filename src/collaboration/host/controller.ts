@@ -6,7 +6,7 @@ import { resolveProjectIdentity } from '../domain/identity';
 import type { WorkspacePlatform } from '../../workspace/scope';
 import type { CollaborationWorkerClient } from '../storage/worker-client';
 import { compactSession, type CompactCodex } from './compaction';
-import { PullConnections, type OpenPull } from './pull-connections';
+import { PullConnections, type OpenPull, type ProposalScope } from './pull-connections';
 import { failureResponse, sanitizeStorageError, successResponse } from './errors';
 import {
   buildSnapshot,
@@ -102,9 +102,12 @@ export class CollaborationHostController {
   private readonly pairing = new Pairing();
   private readonly compactions = new Map<string, AbortController>();
   private readonly pullStarts = new Map<string, symbol>();
-  private readonly pulls = new PullConnections((sessionId, pullStatus, pullVersion) => {
+  private readonly pulls = new PullConnections((sessionId, pullStatus, pullVersion, proposalExpiresAtMs) => {
     const viewId = this.activeViewId;
-    if (viewId) this.deps.onPullStatus?.({ protocol: 1, type: 'collab.pullStatus', viewId, sessionId, pullStatus, pullVersion });
+    if (viewId) this.deps.onPullStatus?.({
+      protocol: 1, type: 'collab.pullStatus', viewId, sessionId, pullStatus, pullVersion,
+      ...(proposalExpiresAtMs && { proposalExpiresAtMs })
+    });
   });
   private pendingTransfer?: { requestId: string };
   private readonly transfers: MemoryTransfers;
@@ -308,7 +311,7 @@ export class CollaborationHostController {
       this.pulls.stop(request.payload.sessionId, 'bound');
       return successResponse(request.requestId, request.viewId, request.expectedStateRevision, null);
     }
-    if (request.type === 'collab.openPull') {
+    if (request.type === 'collab.openPull' || request.type === 'collab.openProposalPull') {
       return this.startPull(request, versionAtStart);
     }
 
@@ -436,6 +439,7 @@ export class CollaborationHostController {
         clipboard: this.clipboard
       });
       if (response.ok && (request.type === 'collab.leave' || request.type === 'collab.switchGroup' ||
+          request.type === 'collab.saveProfile' && (request.payload.topics || request.payload.mode === 'paused') ||
           request.type === 'collab.deleteSession' || request.type === 'collab.deleteGroup')) {
         if (this.activeProject === target.active) await this.pulls.recheck(target.active);
       }
@@ -501,7 +505,7 @@ export class CollaborationHostController {
   }
 
   private async startPull(
-    request: Extract<CollabRequest, { type: 'collab.openPull' }>,
+    request: Extract<CollabRequest, { type: 'collab.openPull' | 'collab.openProposalPull' }>,
     version: number
   ): Promise<CollabResponseMessage> {
     const { requestId, viewId, payload: { sessionId }, expectedStateRevision } = request;
@@ -531,10 +535,24 @@ export class CollaborationHostController {
       const open = adapterId === 'claude-code' ? this.deps.openClaudePull :
         adapterId === 'codex' ? this.deps.openPull : undefined;
       if (!open || nativeAgentId !== null) return unavailable();
+      let scope: ProposalScope | undefined;
+      if (request.type === 'collab.openProposalPull') {
+        if (adapterId !== 'claude-code' || result.data.environmentId !== 'local:win32') return unavailable();
+        const detail = await active.connection.query('getSessionDetail', { sessionId });
+        if (!ownsStart() || !this.isStillCurrent(viewId, version) || this.activeProject !== active) return cancelled();
+        if (!detail.ok || detail.stateRevision !== expectedStateRevision) return unavailable();
+        const { session, membership } = detail.data;
+        if (session.agent !== 'Claude Code' || session.mode === 'paused' || !membership?.topics.length ||
+            membership.membershipId !== request.payload.membershipId) return unavailable();
+        scope = {
+          membershipId: membership.membershipId, groupName: membership.groupName, sessionName: session.name,
+          topics: membership.topics, expectedStateRevision
+        };
+      }
 
       // Keep the reservation through the prompt and handshake so compaction cannot race the launch.
       const resultStatus = await this.pulls.open(sessionId, active, result.data, open,
-        () => this.sameProject(active, version));
+        () => this.sameProject(active, version), scope);
       if (resultStatus === 'cancelled') return cancelled();
       if (resultStatus !== 'connected') return unavailable();
       return successResponse(requestId, viewId, expectedStateRevision, null);

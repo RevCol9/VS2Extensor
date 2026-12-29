@@ -1,17 +1,37 @@
 import { randomUUID } from 'node:crypto';
+import { isProposalInput, proposalLifetimeMs, type ProposalInput } from '../domain/proposal';
 import type { NativeSource } from '../storage/store-bindings';
 import { MAX_PAGE_SIZE } from '../storage/validation';
 import type { SessionPage } from '../storage/types';
 import type { ActiveProjectBinding } from './handlers';
 import type { PullStatus } from './types';
 
+export interface ProposalScope {
+  membershipId: string;
+  expectedStateRevision: number;
+  groupName: string;
+  sessionName: string;
+  topics: readonly string[];
+}
+
+export interface ProposalGrant extends Pick<ProposalScope, 'membershipId' | 'expectedStateRevision'> {
+  expiresAtMs: number;
+  submit(eventId: string, proposal: ProposalInput): Promise<boolean>;
+}
+
+interface ProposalPrompt extends Pick<ProposalScope, 'sessionName' | 'groupName' | 'topics'> {
+  approve(): Promise<ProposalGrant | undefined>;
+}
+
 export type OpenPull = (active: ActiveProjectBinding, binding: NativeSource & { id: string },
-  signal: AbortSignal, current: () => Promise<boolean>, onClose: () => void, owner: string) => Promise<boolean>;
+  signal: AbortSignal, current: () => Promise<boolean>, onClose: () => void, owner: string,
+  prompt?: ProposalPrompt) => Promise<boolean>;
 
 interface Channel {
   controller: AbortController;
   id: string;
   owner: string;
+  proposalExpiresAtMs?: number;
 }
 
 // Only the window holding a live authenticated channel can assert "connected".
@@ -22,10 +42,11 @@ export class PullConnections {
   private readonly interrupted = new Map<string, Pick<Channel, 'id' | 'owner'>>();
   private version = 0;
 
-  constructor(private readonly notify: (sessionId: string, status: PullStatus, version: number) => void) {}
+  constructor(private readonly notify: (sessionId: string, status: PullStatus, version: number,
+    proposalExpiresAtMs?: number) => void) {}
 
   private publish(sessionId: string, status: PullStatus) {
-    this.notify(sessionId, status, ++this.version);
+    this.notify(sessionId, status, ++this.version, this.channels.get(sessionId)?.proposalExpiresAtMs);
   }
 
   connected(sessionId: string) {
@@ -60,10 +81,10 @@ export class PullConnections {
   }
 
   async open(sessionId: string, active: ActiveProjectBinding, binding: NativeSource & { id: string },
-    open: OpenPull, stillCurrent: () => Promise<boolean>) {
+    open: OpenPull, stillCurrent: () => Promise<boolean>, scope?: ProposalScope) {
     this.cancelPending(sessionId);
     const controller = new AbortController();
-    const channel = { controller, id: binding.id, owner: randomUUID() };
+    const channel: Channel = { controller, id: binding.id, owner: randomUUID() };
     this.pending.set(sessionId, channel);
     const owns = () => this.pending.get(sessionId) === channel || this.channels.get(sessionId) === channel;
     const current = async () => owns() && await stillCurrent() && owns();
@@ -79,14 +100,39 @@ export class PullConnections {
       this.interrupted.set(sessionId, { id: channel.id, owner: channel.owner });
       this.publish(sessionId, 'interrupted');
     };
+    // The launcher calls approve only after the native confirmation. A Webview request,
+    // a paired session or a previous launch cannot create or extend this capability.
+    const approve = async (): Promise<ProposalGrant | undefined> => {
+      if (!scope || binding.adapterId !== 'claude-code' || binding.nativeAgentId !== null || !await current()) return;
+      const state = await active.connection.query('getStateRevision');
+      if (!state.ok || state.stateRevision !== scope.expectedStateRevision ||
+          this.pending.get(sessionId) !== channel || channel.proposalExpiresAtMs) return;
+      const expiresAtMs = Date.now() + proposalLifetimeMs;
+      channel.proposalExpiresAtMs = expiresAtMs;
+      return {
+        expiresAtMs, membershipId: scope.membershipId, expectedStateRevision: scope.expectedStateRevision,
+        async submit(eventId, proposal) {
+          if (!isProposalInput(proposal) || !scope.topics.includes(proposal.topic) ||
+              !await current() || !active.connection.isActive() || Date.now() >= expiresAtMs) return false;
+          // Bound time in the worker queue as well as the lifetime of the terminal grant.
+          const result = await active.connection.mutate('submitProposal', {
+            bindingId: binding.id, owner: channel.owner, membershipId: scope.membershipId, eventId,
+            expiresAtMs: Math.min(expiresAtMs, Date.now() + 3500), proposal
+          }, randomUUID(), 4000);
+          return result.ok && result.data;
+        }
+      };
+    };
     let ready = false;
     try {
-      ready = await open(active, binding, controller.signal, current, closed, channel.owner);
+      ready = await open(active, binding, controller.signal, current, closed, channel.owner, scope && {
+        groupName: scope.groupName, sessionName: scope.sessionName, topics: scope.topics, approve
+      });
     } catch {
       // A launch failure is not evidence of a previously authenticated connection.
     }
     if (controller.signal.aborted) return 'cancelled';
-    if (!ready || !owns() || !active.connection.isActive()) {
+    if (!ready || !owns() || !active.connection.isActive() || (scope && !channel.proposalExpiresAtMs)) {
       if (owns()) this.cancelPending(sessionId);
       return 'unavailable';
     }
@@ -124,7 +170,9 @@ export class PullConnections {
         this.disconnect(sessionId, binding ? pullStatus : 'unknown');
         return { pullStatus, pullVersion: this.version };
       }
-      return { pullStatus, pullVersion };
+      const expires = channel?.proposalExpiresAtMs;
+      return { pullStatus, pullVersion, ...(pullStatus === 'connected' && expires && expires > Date.now() &&
+        { proposalExpiresAtMs: expires }) };
     };
   }
 

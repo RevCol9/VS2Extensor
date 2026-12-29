@@ -36,7 +36,7 @@ test('native Claude Code dialogs preserve the selected executable and stop befor
   const module = { exports: /** @type {typeof import('../src/collaboration/host/claude-terminal')} */ ({}) };
   const require = createRequire(import.meta.url);
   runInNewContext(outputFiles[0].text, {
-    module, process: { platform: 'win32', arch: 'x64', env: { CLAUDE_CONFIG_DIR: 'C:\\synthetic' } },
+    module, process: { platform: 'win32', arch: 'x64', execPath: process.execPath, env: { CLAUDE_CONFIG_DIR: 'C:\\synthetic' } },
     require: (/** @type {string} */ key) => key === 'vscode' ? vscode
       : key === 'node:path' ? win32
       : key === '../adapters/codex-file' ? { canonical: String }
@@ -56,4 +56,18 @@ test('native Claude Code dialogs preserve the selected executable and stop befor
   language = 'auto';
   assert.equal(await open(), false);
   assert.equal(action, '打开 Claude Code 终端');
+  const prompt = { sessionName: 'Box detector', groupName: 'Team', topics: ['model'], approve: async () => assert.fail() };
+  assert.equal(await launch(active, binding, new AbortController().signal, async () => assert.fail(),
+    () => assert.fail(), 'owner', prompt), false);
+  assert.equal(action, '启动并允许提案');
+  for (const label of ['Box detector', 'Team', 'model', '15 分钟', '不自动发布']) assert.ok(detail.includes(label));
+  for (const optedIn of [false, true]) {
+    const options = module.exports.claudeTerminalOptions(file, rootFsPath, 'home', 'relay', binding.nativeSessionId, {}, optedIn);
+    const args = options.shellArgs;
+    assert.ok(Array.isArray(args));
+    const matcher = new RegExp(JSON.parse(args[args.indexOf('--settings') + 1]).hooks.PreToolUse[0].matcher);
+    assert.equal(matcher.test('mcp__extensor__propose_update'), optedIn);
+    assert.ok(matcher.test('mcp__extensor__get_context'));
+    assert.ok(!matcher.test('mcp__extensor__propose_update_any'));
+  }
 });
