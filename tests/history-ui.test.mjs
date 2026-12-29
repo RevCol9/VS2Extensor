@@ -56,7 +56,8 @@ test('History is opt-in without groups or usage, renders text only, pages and dr
   ], nextCursor: 'next' });
   assert.match(ui.content(), /Library/);
   assert.match(ui.content(), /<Demo>/);
-  assert.match(ui.content(), /Needs verification/);
+  assert.match(ui.content(), /Preview unavailable/);
+  assert.match(ui.content(), /Conflicting session IDs or projects.*refresh the list/);
   assert.equal(ui.messages.filter(m => m.type === 'collab.previewHistory').length, 0);
   ui.fire('history-item-0');
   assert.deepEqual(ui.messages.at(-1)?.payload, { ref: item.ref });
@@ -112,6 +113,35 @@ test('History distinguishes unavailable, empty, metadata-only and unsupported so
   assert.match(ui.content(), /会话信息.*消息正文/);
   assert.equal(ui.get('history-excerpt-0'), undefined);
   assert.ok(ui.get('history-add'));
+});
+
+test('The history list puts usable projects first and explains every non-interactive row', async () => {
+  const ui = await history('zh-CN');
+  const source = 'history-agent-codex';
+  assert.equal(ui.node(source).parent?.attrs.get('aria-label'), '会话来源');
+  assert.equal(ui.node(source).attrs.get('aria-pressed'), 'false');
+  ui.fire(source);
+  await ui.reply('listHistory', { items: [
+    { ...item, ref: 'missing', title: '缺失记录', projectLabel: '', unavailableReason: 'unverified' },
+    { ...item, ref: 'unsupported', title: '旧记录', unavailableReason: 'unsupported' },
+    { ...item, ref: 'ambiguous', title: '重名记录', unavailableReason: 'conflict' },
+    item
+  ] });
+  assert.equal(ui.node(source).attrs.get('aria-pressed'), 'true');
+  assert.equal(ui.node('history-agent-claude-code').attrs.get('aria-pressed'), 'false');
+  assert.match(ui.content(), /Library.*<Demo>.*暂时无法预览.*缺失记录.*无法核实项目归属.*原工具/);
+  assert.match(ui.content(), /旧记录.*不支持此记录格式.*手工创建档案/);
+  assert.match(ui.content(), /重名记录.*冲突.*刷新目录/);
+  assert.doesNotMatch(ui.content(), /待核对/);
+  for (const index of [0, 1, 2]) assert.equal(ui.get('history-item-' + index), undefined);
+  assert.match(ui.node('history-item-3').text, /预览.*thread-old/);
+  ui.fire('history-item-3');
+  assert.deepEqual(ui.messages.at(-1)?.payload, { ref: item.ref });
+  await ui.reply('previewHistory', { messages: [{ role: 'assistant', text: '<response>' }] });
+  assert.equal(ui.node('history-message-0').attrs.get('aria-label'), '助手 · 1');
+  assert.equal(ui.node('history-message-0').value, '<response>');
+  ui.fire('btn-page-back');
+  assert.equal(ui.document.activeElement.id, 'history-item-3');
 });
 
 test('An expired preview clears the old selection and lets the user refresh the same source', async () => {
@@ -190,6 +220,7 @@ test('Cross-project preview retains the local profile and group actions for a li
   ui.fire('history-agent-antigravity-app');
   await ui.reply('listHistory', { items: [{ ...other, linked }] });
   assert.ok(ui.node('history-item-0').text.includes(group.name));
+  assert.match(ui.node('history-item-0').text, /Linked · API/);
   ui.fire('history-item-0');
   await ui.reply('previewHistory', { messages: [{ role: 'user', text: 'Private message' }] });
   assert.equal(ui.node('history-add').text, 'Change group');

@@ -1,78 +1,97 @@
 <h1 align="center">
-  <img src="media/readme/hero.png" width="100%" alt="Extensor">
+  <img src="media/readme/hero.png" width="100%" alt="Extensor · One project. Many agents.">
 </h1>
 
-<p align="center"><strong>Which AI coding sessions have confirmed the latest change?</strong></p>
+<h3 align="center">Shared memory and token tracking for coding agents</h3>
+
+<p align="center">
+  <img src="media/readme/compatibility.png" width="248" alt="VS Code 1.101 or later · VSIX 0.1.0">
+  <img src="media/readme/badges.png" width="250" alt="SQLite storage · MIT license">
+</p>
 
 <div align="center">
 
-[简体中文](README.md) · **English** | [Quick start](#quick-start) · [Guide](guides/en.md)
+[Quick start](#quick-start) &nbsp;·&nbsp; [Tools](#supported-tools) &nbsp;·&nbsp; [History](#session-history) &nbsp;·&nbsp; [Shared memory](#shared-memory) &nbsp;·&nbsp; [Usage](#usage) &nbsp;·&nbsp; [User guide](guides/en.md)
+
+[简体中文](README.md) · **English**
 
 </div>
 
-**Extensor** is a VS Code sidebar for sharing project decisions across AI coding sessions. Publish a change locally, preview what the next session will see, and track receipts by revision. Each session keeps its own role, rules, and working notes.
+**Extensor** is a VS Code extension for Codex, Claude Code, Antigravity and agy CLI. Group related sessions, turn a passage from an earlier chat into a project decision, and see which revision each session received.
 
-For example, you use Codex to change a model’s bounding box format from `xywh` to `xyxy`. The same `[10, 20, 40, 60]` now describes a **30 × 40** box instead of a **40 × 60** box. The Claude Code session writing the decoder needs that update.
+![A sample project in Extensor. Decoder has one pending update, Shared memory lists six active decisions, and Statistics shows handoff progress and local usage.](media/readme/workspace.en.png)
 
-![VS Code showing a pending handoff in the Extensor sidebar next to the decoder for the new box format.](media/readme/workspace.png)
-
-The [revision timeline](media/readme/timeline.png) for this sample project shows that the test session received v2. The decoder session has only confirmed v1. A receipt tells you who got the change. Tests tell you whether the code implements it correctly.
+<p align="center"><em>In this sample project, Decoder has yet to confirm it received the new box format in v7.</em></p>
 
 ## Quick start
 
-Use **VS Code 1.101 or later**. Open the Extensions view and choose either installation method.
+1. **Install the extension.** In VS Code 1.101 or later, open **Extensions → … → Install from VSIX** and choose `extensor-0.1.0.vsix`.
+2. **Open the sidebar.** Select **Extensor** in the Activity Bar or run `Extensor: Open collaboration and usage` from the Command Palette.
+3. **Switch to English.** The sidebar defaults to Simplified Chinese. In Settings, search for `@ext:revcol.extensor`. Set `extensor.language` to `en` for English or `auto` to follow VS Code. You can also [turn collaboration and usage tracking on or off independently](guides/en.md#directories-and-refresh).
 
-- **Marketplace** — Once the extension is published, search for `@id:revcol.extensor`, select **Extensor**, and click **Install**.
-- **Local VSIX** — If you have the package, choose **… → Install from VSIX** and select `extensor-0.1.0.vsix`.
+To pick up earlier work, open [Session history](#session-history) in a trusted local project. In a multi-root workspace, select one project first. To compare token usage across projects, open [Statistics](#usage) and select **All projects**. It works in Restricted Mode and requires no group.
 
-Open a trusted local folder and click **Extensor** in the Activity Bar or run `Extensor: Open collaboration and usage`. Pick a project first in a multi-root workspace. Manual handoffs work without a model API key or an Antigravity installation.
+## Supported tools
 
-Collaboration and usage tracking are both on by default. Search Settings for `@ext:revcol.extensor`. For handoffs only, turn off `extensor.usageEnabled`. For usage only, turn off `extensor.collaborationEnabled`. The sidebar defaults to Simplified Chinese. Set `extensor.language` to `en` for English or `auto` to follow VS Code. [Choose sources, storage and language](guides/en.md#directories-and-refresh)
+All four sources support local session history, groups, manual handoffs and usage tracking. Extensor reads and counts Antigravity desktop and agy CLI separately.
 
-### Try a handoff
+| Tool | Session history | Handoff |
+| --- | --- | --- |
+| Codex | Includes saved non-interactive sessions | Manual · [Approved pulls](guides/en.md#codex) |
+| Claude Code | Profiles are grouped by root session | Manual · [Approved pulls](guides/en.md#claude-code) |
+| [Antigravity desktop](guides/en.md#antigravity-and-agy-cli) | Local transcripts with a verifiable project | Manual |
+| [agy CLI](guides/en.md#antigravity-and-agy-cli) | Reads the CLI’s own local transcripts | Manual |
 
-1. **Assign roles.** In Sessions, choose **Create group** and add a Model session and a Decoder session. They can use the same tool. Give each a role and keep **API contracts** selected.
-2. **Publish.** Go to **Shared memory → Publish update**. Choose Model as the source and API contracts as the topic. Enter `model.box` as the business key and “Switch boxes to xyxy” as the title. Paste the following into **Change and rationale** and click **Publish to group**.
+[Approved pulls](#data-and-permissions) are experimental and available only on local Windows x64 systems. Manual handoffs require no model API key.
 
-   ```text
-   The model returns [x1, y1, x2, y2].
-   Width = x2 - x1. Height = y2 - y1.
-   [10, 20, 40, 60] should give 30 × 40.
-   ```
+## Session history
 
-3. **Hand off.** Open **Sessions → Preview handoff**, select Decoder, and check the update. Generate the preview, review it, and paste the text into the target conversation.
-4. **Confirm.** Click **Verify receipt** only after the target actually receives it. Copying the text leaves the receipt pending.
+**You can add chats from before you installed Extensor.** Open **Sessions → Session history**, select a tool and find a chat by project folder and recent activity. Preview the conversation, choose **Add to group**, then select or create a group.
 
-The first update in a new group is v1. When the contract changes, open the original decision and choose **Replace with new version**. Existing receipts stay with the old version. Decisions that depend on it are [flagged for review](guides/en.md#revisions-and-dependencies).
+- **Bring in a chat from another project.** Confirm **Preview across projects**. Each time you add a chat across projects, confirm the destination project and group separately. To work in the original folder, choose **Open original project** or **Switch to this project** in a multi-root workspace.
+- **Catch up on earlier decisions.** Choose **Review pending agreements** after joining. This includes active revisions for the session’s topics, even if the group published them before the session joined.
+- **Share a passage.** Reopen the linked chat with its group selected. Highlight text in a message and choose **Draft selected text**. Review the draft and confirm publication to add it to shared memory.
 
-## Tool support
+Linking a session keeps existing and future messages private. If you see **Preview unavailable**, [check the project identity and recording format](guides/en.md#session-history).
 
-All four sources support manual handoffs, manual restore after compaction, and local usage tracking. You can create multiple profiles for the same tool.
+## Shared memory
 
-| Tool | Integration |
+**Why do two sessions get different sizes for the same box?**
+
+In the sample project above, Codex changed the model output from position and size to two corners. Claude Code still reads `[10, 20, 40, 60]` as a **40 × 60** box. With the new format, the width is `40 − 10` and the height is `60 − 20`, giving **30 × 40**.
+
+1. **Assign roles.** Add Model and Decoder to the same group. Give each session a role and keep **API contracts** selected.
+2. **Publish the decision.** Open **Shared memory → Publish update**. Select Model as the source and API contracts as the topic. Use `model.box` as the business key and “Switch boxes to xyxy” as the title. Publish the rule with a test case.
+
+   > The model returns `[x1, y1, x2, y2]`. Width = x2 − x1. Height = y2 − y1. For `[10, 20, 40, 60]`, expect a width of 30 and a height of 40.
+
+3. **Verify delivery.** Open **Sessions → Preview handoff**, select Decoder and check the update. Review the preview and copy the text into the target chat. After you confirm delivery, choose **Verify receipt**.
+
+**Copying leaves the receipt pending.** When the API changes again, choose **Replace with new version**. Existing receipts stay with the old revision. The [collaboration timeline](guides/en.md#revisions-and-dependencies) shows who received each version.
+
+[Restore after compaction](guides/en.md#restore-after-compaction) · [Switch tools](guides/en.md#switch-tools) · [Import and export decisions](guides/en.md#move-decisions-between-projects)
+
+## Usage
+
+Open **Statistics**, choose **Current workspace** or **All projects** and select a date range. Click any metric to break down the results by source, model, project or date.
+
+| Metric | Details |
 | --- | --- |
-| Codex | [Pair a root thread](guides/en.md#codex) for experimental approved pulls and [explicit compaction](guides/en.md#restore-after-compaction). |
-| Claude Code | [Select a root session file](guides/en.md#claude-code) for experimental approved pulls. |
-| Antigravity desktop and agy CLI | [Use separate profiles and manual handoffs](guides/en.md#antigravity-and-agy-cli). Subscriptions and receipts stay separate. |
+| Requests | Counts, successes, failures and each group’s share of requests |
+| Total tokens | Uncached input, cache reads and output |
+| Cache reuse | The share of input tokens read from cache |
+| Error rate | Failed requests divided by total requests, requests tied to aborted turns and recent failure summaries |
 
-Pulls require a [trusted local Windows x64 workspace](guides/en.md#approved-pulls). After you approve a set of revisions, a terminal launched by Extensor has **15 minutes** to request them. Pairing alone grants no access. Use a manual handoff for an existing chat window.
-
-## Everyday use
-
-- **Pick up an earlier conversation** in [Sessions → Session history](guides/en.md#session-history). Find a chat by tool and project, add it to a group and review outstanding agreements. Select, edit and confirm an excerpt to share it.
-- **When an API changes**, [search decisions, compare versions and trace dependencies](guides/en.md#find-and-verify-decisions) to find active decisions that depend on the new revision or the one it replaced, along with sessions to follow up with.
-- **After compaction**, [preview a restore](guides/en.md#restore-after-compaction) with saved responsibilities, current decisions, and open questions. Unrecorded chat history cannot be recovered.
-- **When switching tools**, [prepare context for the new session](guides/en.md#switch-tools). Private working notes stay out by default. Give a new target its own role.
-- **For usage alone**, open [Statistics](media/readme/statistics.png) (`统计`) without creating a group. Compare requests, tokens, cache reuse, and errors across the workspace or all projects. [Local logs](guides/en.md#usage) cannot reliably attribute usage to an individual collaboration profile.
+A single aborted Codex turn can account for several failed requests. [Local logs](guides/en.md#usage) cannot reliably attribute usage to an individual session profile.
 
 ## Data and permissions
 
-Extensor stores one local SQLite database per project. It writes caches only under `plugin_data/extensor/` in each data root. Restricted workspaces can show usage without opening or creating a collaboration database. See [storage and troubleshooting](guides/en.md#storage-and-troubleshooting).
+- **Project isolation.** Each project has a separate [local SQLite database](guides/en.md#storage-and-troubleshooting). Extensor does not upload session logs, proxy model traffic or insert messages into open chats.
+- **Scoped access.** Experimental pulls for [Codex](guides/en.md#codex) and [Claude Code](guides/en.md#claude-code) require a trusted local Windows x64 workspace. After pairing, approve specific revisions for each handoff. Only a terminal launched by Extensor can request those revisions during the **15-minute** approval window.
+- **Review before sharing.** The receiving tool may send the content to its model. Revocation stops future reads. It cannot recall content already shared.
 
-Extensor does not proxy model traffic or inject text into open chat windows. Check the preview before copying or granting access. The receiving tool may send shared text to its model. Revocation stops future reads and cannot recall delivered text. Report sensitive issues privately via the [security policy](SECURITY.md).
+---
 
-## Help and feedback
-
-[User guide](guides/en.md) · [Report an issue](https://github.com/RevCol9/VS2Extensor/issues) · [Changelog](CHANGELOG.md)
+[User guide](guides/en.md) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/RevCol9/VS2Extensor/issues) · [Report a security issue privately](SECURITY.md)
 
 [MIT license](LICENSE) · The Antigravity parser adapts code from [agy-powertools](https://github.com/WhiteBr1ck/agy-powertools). See [third-party notices](THIRD_PARTY_NOTICES.md).

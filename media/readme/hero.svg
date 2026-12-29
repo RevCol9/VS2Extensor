@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1440" height="344" viewBox="0 0 1440 344" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1440" height="512" viewBox="0 0 1440 512" role="img" aria-labelledby="title desc">
   <title id="title">Extensor</title>
-  <desc id="desc">A checked revision passes between two terminals connected by an orange cable.</desc>
+  <desc id="desc">A retro computer displays the Extensor logo next to a project note. VS Code extension. One project. Many agents.</desc>
   <defs>
     <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
       <circle cx="2" cy="2" r="1.35" fill="#999581"/>
@@ -9,9 +9,8 @@
       <path d="M-1 1 1-1M0 5 5 0M4 6 6 4" stroke="#282521" stroke-width="1.3"/>
     </pattern>
     <linearGradient id="fade">
-      <stop stop-color="#f7f4e9"/>
-      <stop offset=".49" stop-color="#f7f4e9"/>
-      <stop offset=".74" stop-color="#f7f4e9" stop-opacity=".24"/>
+      <stop offset=".48" stop-color="#f7f4e9" stop-opacity="0"/>
+      <stop offset="1" stop-color="#f7f4e9"/>
     </linearGradient>
     <g id="keys" stroke="#24231f" stroke-width="2.5" stroke-linejoin="round">
       <path fill="#23221e" d="M9 3h15v10H9zM32 3h15v10H32zM55 3h15v10H55zM78 3h15v10H78zM101 3h15v10h-15zM124 3h15v10h-15z"/>
@@ -49,14 +48,42 @@
     <path id="spark" d="M0-17Q1 0 14 0 1 1 0 17-1 1-14 0-1 0 0-17Z"/>
   </defs>
 
-  <path fill="#f7f4e9" d="M0 0h1440v344H0z"/>
-  <path fill="url(#dots)" opacity=".66" d="M0 0h1440v344H0z"/>
-  <path fill="url(#fade)" d="M0 0h1440v344H0z"/>
+  <path fill="#f7f4e9" d="M0 0H1440V512H0Z"/>
+  <path fill="url(#dots)" opacity=".56" d="M0 0H630V512H0Z"/>
+  <path fill="url(#fade)" d="M0 0H630V512H0Z"/>
 
-  <!-- The activity bar and the wordmark are independent of installed fonts. -->
-  <g stroke="#ed4a22" stroke-width="7" stroke-linecap="round"><path d="M69 89V77m13 12V66m13 23V55m13 34V80"/></g>
-  <text x="133" y="85" font-family="Consolas, 'Liberation Mono', monospace" font-size="25" letter-spacing="3" font-weight="700" fill="#37352f">VS CODE EXTENSION</text>
-  <g fill="#1d1e1b" transform="translate(63 116) scale(1.28)">
+  <!-- The extension icon, drawn in perspective with its four activity bars. -->
+  <g transform="translate(28 26) scale(.9)">
+    <g stroke="#22221f" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M174 313C62 302 51 410 115 408C165 406 149 352 113 367C79 381 93 451 215 438" fill="none" stroke-width="9"/>
+      <g transform="translate(188 440) rotate(-6)">
+        <path fill="#fffdf6" stroke-width="4" d="M40-10H70V10H40Z"/>
+        <rect x="0" y="-16" width="46" height="32" rx="4" fill="#ff562e" stroke-width="4"/>
+        <path d="M11-7V7M20-7V7M56-4H60M56 4H60" stroke-width="3"/>
+      </g>
+    </g>
+    <use xlink:href="#machine" transform="translate(166 138) scale(1.37)"/>
+    <g transform="translate(166 138) scale(1.37) matrix(1 -.19 0 1 61 19)">
+      <path d="M44 81V61M64 81V50M84 81V40M104 81V67" stroke="#ff6438" stroke-width="11" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(128 154) rotate(-12) scale(1.17)" stroke="#22221f" stroke-linejoin="round" stroke-linecap="round">
+      <path fill="#22221f" d="M-39-35H20L50-5V59H-39Z"/>
+      <path fill="#ff602e" stroke-width="4" d="M-45-42H15L43-14V53H-45Z"/>
+      <path fill="#fefbf1" stroke-width="3" d="M15-42V-14H43Z"/>
+      <path d="M-27-15H-8M-27 2H22M-27 19H9" fill="none" stroke-width="5"/>
+    </g>
+    <g fill="#22221f">
+      <use xlink:href="#spark" transform="translate(225 81) scale(.83)"/>
+      <use xlink:href="#spark" transform="translate(493 187) scale(1.24)"/>
+      <use xlink:href="#spark" transform="translate(483 425) scale(.78)"/>
+    </g>
+    <use xlink:href="#spark" fill="#ff562e" transform="translate(95 259) scale(.93)"/>
+  </g>
+
+  <!-- A terminal prompt and the Extensor wordmark. -->
+  <path d="M576 100L588 111L576 122M596 122H613" stroke="#f35427" stroke-width="7" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <text x="633" y="121" font-family="Consolas, 'Liberation Mono', monospace" font-weight="700" font-size="30" letter-spacing="4" fill="#3e3b35">VS CODE EXTENSION</text>
+  <g fill="#1d1e1b" transform="translate(570 175) scale(1.24)">
     <path d="M0 0H68V19H22V40H63V59H22V81H69V100H0Z"/>
     <path d="M72 25H97L110 47 124 25H147L123 61 149 100H124L109 76 94 100H70L96 62Z"/>
     <path d="M159 6H180V25H198V42H180V74Q180 84 190 84H198V100H184Q159 100 159 77V42H148V25H159Z"/>
@@ -66,33 +93,6 @@
     <path fill-rule="evenodd" d="M470 23Q509 23 509 62Q509 102 470 102Q431 102 431 62Q431 23 470 23ZM470 40Q453 40 453 62Q453 85 470 85Q487 85 487 62Q487 40 470 40Z"/>
     <path d="M516 25H536V39Q543 22 563 24V45Q537 43 537 67V100H516Z"/>
   </g>
-
-  <!-- The wire leads from the extension to the two local sessions. -->
-  <g stroke-linejoin="round" stroke-linecap="round" fill="none">
-    <path stroke="#22221f" stroke-width="6" d="M121 293H694C774 293 810 292 810 246Q810 214 840 218"/>
-    <path stroke="#22221f" stroke-width="3.5" fill="#fffdf6" d="M66 285H91V301H66Z"/>
-    <rect x="88" y="280" width="40" height="26" rx="3" fill="#ff562e" stroke="#22221f" stroke-width="4"/>
-    <path d="M115 287v12m-9-12v12" stroke="#22221f" stroke-width="2.5"/>
-    <path id="wire" d="M1008 225C1067 185 1130 183 1130 234C1130 279 1074 278 1074 238C1074 194 1148 205 1191 193" stroke="#22221f" stroke-width="13"/>
-    <path d="M1008 225C1067 185 1130 183 1130 234C1130 279 1074 278 1074 238C1074 194 1148 205 1191 193" stroke="#ff592b" stroke-width="7"/>
-  </g>
-  <use xlink:href="#machine" transform="translate(824 112) scale(.93)"/>
-  <use xlink:href="#machine" transform="translate(1389 78) scale(-.96 .96)"/>
-  <g fill="none" stroke-linejoin="round" stroke-linecap="round" stroke-width="8">
-    <path d="m-22-15 16 15-16 15M2 16h23" stroke="#fffcf1" transform="translate(950 162) skewY(-11)"/>
-    <path d="m-25 0 17 17 32-37" stroke="#ff7651" transform="translate(1259 130) skewY(11)"/>
-  </g>
-  <g transform="translate(1102 85) rotate(-9)" stroke="#23231f" stroke-linejoin="round" stroke-linecap="round">
-    <path fill="#22221f" d="M-39-35H20L50-5V59H-39Z"/>
-    <path fill="#ff602e" stroke-width="4" d="M-45-42H15L43-14V53H-45Z"/>
-    <path fill="#fefbf1" stroke-width="3" d="M15-42V-14H43Z"/>
-    <path d="M-27-12H-7M-27 5H25M-27 21H14" fill="none" stroke-width="5"/>
-    <path d="M-61-15H-89M-61 2H-102M-61 19H-79" stroke-width="3.5"/>
-  </g>
-  <g fill="#22221f">
-    <use xlink:href="#spark" transform="translate(838 62)"/>
-    <use xlink:href="#spark" transform="translate(1189 41) scale(.56)"/>
-    <use xlink:href="#spark" transform="translate(1366 273) scale(.8)"/>
-  </g>
-  <use xlink:href="#spark" fill="#f95828" transform="translate(1044 159) scale(.78)"/>
+  <path fill="#ff562e" d="M1276 276H1345V299H1276Z"/>
+  <text x="570" y="392" font-family="Georgia, 'Times New Roman', serif" font-size="58" font-style="italic" fill="#35312a">One project. Many agents.</text>
 </svg>

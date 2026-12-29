@@ -124,7 +124,7 @@ export const usageClientScript = localizedScript((t, english) => `
         head.append(nameWrap, element('span', 'agent-share', formatPercent(share)));
         const track = element('div', 'agent-track');
         const fill = element('div', 'agent-fill ' + source.id);
-        fill.style.width = Math.max(2, Math.round(share * 100)) + '%';
+        fill.style.width = (share * 100) + '%';
         track.append(fill);
         row.append(
           head,

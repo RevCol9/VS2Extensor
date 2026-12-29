@@ -105,18 +105,20 @@ export const collabHistoryScript = localizedScript(t => `
 
     function renderHistory(page, focusHeading) {
       collabMain.append(pageHeader(${t('历史会话', 'Session history')}, focusHeading));
-      const sources = element('div', 'btn-row');
+      const sources = element('div', 'history-sources');
+      sources.setAttribute('role', 'group');
+      sources.setAttribute('aria-label', ${t('会话来源', 'Session source')});
       for (const [agent, name] of historyAgents) {
         const button = revisionButton('history-agent-' + agent, name, () => {
           page.agent = agent;
           return readHistoryPage(page, []);
-        }, page.agent === agent ? 'primary-button' : 'secondary-button');
+        }, 'history-source');
         button.setAttribute('aria-pressed', String(page.agent === agent));
         sources.append(button);
       }
       collabMain.append(sources);
       if (!page.agent) {
-        collabMain.append(element('p', 'empty-copy', ${t('选择一个来源查看本机历史。原聊天保持私有，加入协作组和分享摘录都需要你确认。', 'Choose a local source. Chats stay private. You decide which sessions to add and which excerpts to share.')}));
+        collabMain.append(element('p', 'empty-copy', ${t('选择一个工具，按项目查找本机对话。加入协作组和分享摘录都需要你确认。', 'Choose a tool to browse local chats by project. You decide which sessions to add and which excerpts to share.')}));
         return;
       }
       const toolbar = element('div', 'row-head');
@@ -127,41 +129,51 @@ export const collabHistoryScript = localizedScript(t => `
       const { items, nextCursor, notice } = page.data;
       if (!items.length && !notice) collabMain.append(element('p', 'empty-copy', ${t('没有找到本机会话。', 'No local sessions found.')}));
       const groups = new Map();
+      const unavailable = [];
       for (const [index, item] of items.entries()) {
-        const key = item.unavailableReason && !otherHistoryProject(item) ? '' : item.projectLabel;
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push({ item, index });
+        if (item.unavailableReason && !otherHistoryProject(item)) {
+          unavailable.push({ item, index });
+          continue;
+        }
+        if (!groups.has(item.projectLabel)) groups.set(item.projectLabel, []);
+        groups.get(item.projectLabel).push({ item, index });
       }
+      // List actionable projects first, preserving the host indexes for focus restoration.
+      if (unavailable.length) groups.set(null, unavailable);
       for (const [project, rows] of groups) {
-        const group = section(project || ${t('待核对', 'Needs verification')}, String(rows.length));
+        const blocked = project === null;
+        const title = blocked ? ${t('暂时无法预览', 'Preview unavailable')} : project;
+        const group = section(title, String(rows.length));
+        group.classList.add('history-project');
+        group.setAttribute('aria-label', title);
+        if (blocked) group.classList.add('history-unavailable');
         const external = rows.find(({ item }) => otherHistoryProject(item));
         if (external) group.firstChild.append(historyProjectButton(page, external));
         const list = element('div', 'row-list');
         for (const { item, index } of rows) {
-          const crossProject = otherHistoryProject(item);
-          const blocked = !crossProject && item.unavailableReason;
-          const row = blocked ? element('div', 'static-row') : revisionButton('history-item-' + index, '', button => {
+          const row = blocked ? element('div', 'static-row history-row') : revisionButton('history-item-' + index, '', button => {
             const preview = { kind: 'historyPreview', item, version: page.version };
             setNotice(null);
             pushPage(preview, button);
             return readHistoryPage(preview, []);
-          }, 'list-row');
-          const head = element('span', 'row-head');
-          head.append(element('span', 'row-title', item.title), element('span', 'tag', historyAgents.get(item.agent)));
-          row.append(head, element('span', 'row-sub', formatTime(item.updatedAt, true) + ' · ' + item.identityLabel));
-          if (!blocked) {
+          }, 'list-row history-row');
+          const head = element('span', 'history-row-head');
+          head.append(element('span', 'row-title', item.title));
+          if (!blocked) head.append(element('span', 'history-preview-action', otherHistoryProject(item)
+            ? ${t('跨项目预览', 'Preview across projects')} : ${t('预览', 'Preview')}));
+          const meta = element('span', 'history-meta');
+          meta.append(element('span', undefined, formatTime(item.updatedAt, true)), element('bdi', 'history-id', item.identityLabel));
+          row.append(head, meta);
+          if (blocked) {
+            const reason = item.unavailableReason === 'unsupported' ? historyNotices.unsupported
+              : item.unavailableReason === 'conflict' ? ${t('会话身份或项目归属冲突。请在原工具中核对后刷新目录。', 'Conflicting session IDs or projects. Check the original tool, then refresh the list.')}
+                : ${t('无法核实项目归属。请在原工具中查看这条对话。', 'Could not verify the project. View this chat in the original tool.')};
+            row.append(element('span', 'history-reason', reason));
+          } else if (item.linked) {
             const link = item.linked;
-            const status = link?.historyLinked ? link.groupName || ${t('独立档案', 'Independent profile')}
-              : link ? ${t('可复用已有档案', 'Existing profile available')} : ${t('未关联', 'Not linked')};
-            const hint = element('span', 'row-sub');
-            hint.append(element('span', 'field-hint', status));
-            if (crossProject) hint.append(element('span', 'link-button', ${t('跨项目预览', 'Preview across projects')}));
-            row.append(hint);
-          } else {
-            const reason = blocked === 'unsupported' ? historyNotices.unsupported
-              : blocked === 'conflict' ? ${t('会话身份或项目归属冲突，无法预览。请在原工具中核对。', 'Conflicting session identities or project folders. Check the session in the original tool.')}
-                : ${t('无法核实项目归属，无法预览。', 'Project could not be verified. Preview unavailable.')};
-            row.append(element('span', 'field-hint', reason));
+            const status = link.historyLinked ? ${t('已关联', 'Linked')} + ' · ' + (link.groupName || ${t('独立档案', 'Independent profile')})
+              : ${t('可复用已有档案', 'Existing profile available')};
+            row.append(element('span', 'history-linked', status));
           }
           list.append(row);
         }
@@ -173,12 +185,13 @@ export const collabHistoryScript = localizedScript(t => `
     }
 
     function historyIdentity(item, joining = false) {
-      const card = element('div', 'banner');
+      const card = element('div', 'history-identity');
+      const meta = element('div', 'history-meta');
+      meta.append(element('span', undefined, historyAgents.get(item.agent)), element('bdi', 'history-id', item.identityLabel));
       card.append(element('div', 'banner-title', item.title),
-        element('div', undefined, historyAgents.get(item.agent) + ' · ' + item.identityLabel),
-        element('div', undefined, item.projectLabel));
+        meta, element('div', 'field-hint', item.projectLabel));
       if (!joining && otherHistoryProject(item)) {
-        card.append(element('div', 'banner-title', ${t('跨项目预览 · 当前项目 ', 'Cross-project preview · Current project ')} +
+        card.append(element('div', 'history-target', ${t('跨项目预览 · 当前项目 ', 'Cross-project preview · Current project ')} +
           state.context.projectLabel));
       }
       return card;
@@ -219,27 +232,29 @@ export const collabHistoryScript = localizedScript(t => `
       if (excerpts && messages.length) collabMain.append(element('p', 'empty-copy',
         ${t('在一条消息中选中文字后可整理为私有草稿。请先删除敏感信息。', 'Select text in one message to start a private draft. Remove sensitive details before sharing.')}));
       if (!messages.length && !notice) collabMain.append(element('div', 'banner', historyNotices.metadata));
+      const transcript = element('div', 'section history-transcript');
       for (const [index, message] of messages.entries()) {
         const sender = message.role === 'user' ? ${t('用户', 'User')} : ${t('助手', 'Assistant')};
-        const section = element('section', 'card');
-        const body = element('div', 'card-body');
+        const turn = element('section', 'history-turn');
+        const head = element('div', 'history-row-head');
+        head.append(element('span', message.role === 'user' ? 'row-title' : 'row-title history-assistant', sender));
         const text = element('textarea', 'textarea-input history-message');
         text.id = 'history-message-' + index;
         text.readOnly = true;
         text.setAttribute('aria-label', sender + ' · ' + (index + 1));
         text.textContent = message.text;
         text.value = message.text;
-        body.append(element('div', 'row-title', sender), text);
-        if (excerpts) body.append(revisionButton('history-excerpt-' + index, ${t('摘录为私有草稿', 'Draft selected text')},
+        if (excerpts) head.append(revisionButton('history-excerpt-' + index, ${t('摘录为私有草稿', 'Draft selected text')},
           button => startHistoryDraft(page, text, button), 'link-button'));
-        section.append(body);
-        collabMain.append(section);
+        turn.append(head, text);
+        transcript.append(turn);
       }
+      if (messages.length) collabMain.append(transcript);
       const nav = element('div', 'btn-row');
       if (page.cursors.length) nav.append(revisionButton('history-first', ${t('返回开头', 'Start over')}, () => readHistoryPage(page, [])));
       if (nextCursor) nav.append(revisionButton('btn-next-history-messages', ${t('下一页', 'Next page')},
         () => readHistoryPage(page, [nextCursor])));
-      collabMain.append(nav);
+      if (page.cursors.length || nextCursor) collabMain.append(nav);
     }
 
     function startHistoryDraft(page, text, button) {

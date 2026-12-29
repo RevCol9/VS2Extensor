@@ -15,11 +15,13 @@ For English, set `extensor.language` to `en` in VS Code settings. The default is
 ## Session history
 
 1. In a trusted local project, open **Sessions → Session history**. Choose Codex, Claude Code, Antigravity desktop or agy CLI. You can browse before creating a group and with usage tracking off.
-2. Find the chat by project and time. Nested folders use the deepest matching workspace root. Check the parent folder and session identifier for similar names. Conflicting or unverified entries stay locked. For a chat from another project, choose where to work.
+2. Find the chat by project and time. Nested folders use the deepest matching workspace root. Check the parent folder and session identifier for similar names. Select a row marked **Preview** to read the conversation. For a chat from another project, choose where to work.
    - **Stay in the current project.** Click the chat marked **Preview across projects**. You’ll be asked to confirm the first preview from each project for the selected tool. Closing the list, refreshing it or switching tools resets that permission.
    - **Return to the original project.** Choose **Open original project** next to the project name and confirm to open the folder in a new window. If the folder is already in this workspace, choose **Switch to this project**. Reopen **Session history** in that project and select the same tool.
 3. Review the messages, choose **Add to group**, select or create a group in the current project and check the role, topics and receiving mode. Each time you add a chat from another project, VS Code asks you to confirm the current project and destination group separately. You can reuse an existing profile. Changing groups revokes grants from the old group. Rejoining requires fresh receipts.
 4. Choose **Review pending agreements** now or return later. You can receive agreements that were already in effect when you joined. Joining, browsing and copying do not create receipts. Terminal pairing and grants remain separate.
+
+**Preview unavailable.** The last section lists records with missing or conflicting project details, conflicting session IDs or unsupported formats. Read the reason under the chat title, check the original tool and refresh the list after saving.
 
 **Share an excerpt.** With the linked group selected, reopen the chat. Select up to 800 characters from one message and choose **Draft selected text**. Remove sensitive information. Review the topic, business key, risk and prerequisites. Compare the draft with the current version before skipping, publishing or replacing it. Compare again if someone else updates the same agreement. The draft stays private on the current page.
 

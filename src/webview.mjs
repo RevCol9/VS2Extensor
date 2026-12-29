@@ -41,9 +41,10 @@ export function getWebviewHtml(nonce, options = {}) {
 </head>
 <body data-usage="${usage}">
   <header class="toolbar">
-    <div>
-      <div id="module-heading" class="eyebrow">${usage ? heading : noUsageHeading}</div>
-      <h1>Extensor</h1>
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 19v-7m6 7V8m6 11V4m6 15v-5" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg>
+      <h1>Extensor<span id="module-heading" class="sr-only">${usage ? heading : noUsageHeading}</span></h1>
+      ${collaboration ? '<span id="project-name"></span>' : ''}
     </div>
     <div class="actions">
       <button class="icon-button" id="refresh" type="button" title="${usage ? refresh : refreshCollab}" aria-label="${usage ? refresh : refreshCollab}"${!usage && !collaboration ? ' hidden' : ''}>

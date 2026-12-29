@@ -4,15 +4,27 @@ import { localizedScript } from './localized-script.mjs';
 export const collabHomeScript = localizedScript((t, english) => `
     ${collabLabelsScript(english)}
 
+    function sessionIdentity(agent, name, role, detail) {
+      const icon = element('span', 'tool-mark');
+      icon.setAttribute('aria-hidden', 'true');
+      icon.setAttribute('data-tool', agent);
+      const text = element('span', 'session-info');
+      const head = element('span', 'row-head');
+      head.append(element('span', 'row-title', name), detail);
+      const meta = element('span', 'session-role', agent + (role ? ' · ' + role : ''));
+      text.append(head, meta);
+      return [icon, text];
+    }
+
     function renderSessionsHome() {
-      collabMain.append(revisionButton('btn-open-history', ${t('历史会话', 'Session history')},
-        button => pushPage({ kind: 'history' }, button), 'secondary-button full'));
+      const history = revisionButton('btn-open-history', ${t('历史会话', 'Session history')},
+        button => pushPage({ kind: 'history' }, button), 'link-button history-shortcut');
       if (!state.activeGroup) {
-        const card = element('section', 'section');
+        const card = element('section', 'section start-panel');
         const empty = element('div', 'empty');
         empty.append(
           element('h2', 'empty-title', ${t('尚未创建协作组', 'No groups yet')}),
-          element('p', 'empty-copy', ${t('先建立协作组，再添加会话。手工交接可离线使用，无需模型密钥。', 'Create a group, then add sessions. Manual handoffs work offline without an API key.')})
+          element('p', 'empty-copy', ${t('为同一个项目的会话建组，分享约定并核对接收进度。手工交接无需模型密钥。', 'Group sessions to share project decisions and track receipts. Manual handoffs work without an API key.')})
         );
         const actions = element('div', 'empty-actions');
         const createGroupBtn = element('button', 'primary-button', ${t('新建协作组', 'Create group')});
@@ -27,31 +39,42 @@ export const collabHomeScript = localizedScript((t, english) => `
         viewStatsBtn.id = 'btn-empty-view-stats';
         viewStatsBtn.type = 'button';
         viewStatsBtn.addEventListener('click', () => switchTab('stats'));
-        actions.append(createGroupBtn, createSessionBtn, viewStatsBtn);
+        actions.append(createGroupBtn, createSessionBtn);
         empty.append(actions);
-        card.append(empty);
-        collabMain.append(card);
+        const previous = element('div', 'start-history');
+        previous.append(history, element('p', 'empty-copy', ${t('按工具和项目查找以前的对话，预览后再决定是否入组。', 'Find a conversation by tool and project. Preview it before adding it to a group.')}));
+        card.append(empty, previous);
+        collabMain.append(card, viewStatsBtn);
       } else {
         const overview = state.activeGroup;
         const counts = overview.counts;
         const pendingActionable = counts.approval + counts.ready;
         const latestActive = overview.recentRevisions.find(rev => rev.status === 'active');
 
-        const hero = element('section', 'card');
+        const hero = element('section', 'card handoff-summary');
         const heroBody = element('div', 'card-body');
         const heroHead = element('div', 'row-head');
+        const summaryHeading = element('div', 'row-head');
+        summaryHeading.append(element('span', 'summary-label', latestActive ? ${t('最近生效的约定', 'Latest active decision')} : ${t('交接概览', 'Handoff overview')}),
+          revisionButton('btn-open-pending', ${t('组内待办', 'Group tasks')},
+            button => pushPage({ kind: 'pending', groupId: overview.group.id }, button), 'link-button'));
+        heroBody.append(summaryHeading);
         heroHead.append(
           element('div', 'row-title', latestActive?.title ||
             (overview.activeRevisionCount ? ${t('仍有 ', 'Remaining · ')} + countWithUnit(overview.activeRevisionCount, ${t(' 条生效更新', ' active update')}) : ${t('当前组尚无生效更新', 'No active updates in this group')})),
-          element('span', 'tag' + (latestActive?.risk === 'critical' ? ' critical' : ''), latestActive ? 'v' + latestActive.seq : overview.group.name)
+          element('span', 'version' + (latestActive?.risk === 'critical' ? ' critical' : ''), latestActive ? 'v' + latestActive.seq : '')
         );
         const summaryParts = [];
         if (counts.approval > 0) summaryParts.push(counts.approval + ${t(' 项待确认', ' to confirm')});
         if (counts.ready > 0) summaryParts.push(counts.ready + ${t(' 项可手工领取', ' ready for handoff')});
         if (counts.blocked) summaryParts.push(counts.blocked + ${t(' 项前置失效', ' blocked by prerequisites')});
         if (counts.paused > 0) summaryParts.push(counts.paused + ${t(' 项已暂停', ' paused')});
-        if (summaryParts.length === 0) summaryParts.push(counts.total > 0 ? ${t('当前无待收项', 'Nothing pending')} : ${t('发布变更后会按订阅生成交接清单', 'Publish an update to build a handoff list from subscriptions.')});
-        heroBody.append(heroHead, element('div', 'field-hint', summaryParts.join(' · ')));
+        if (summaryParts.length === 0 && counts.total > 0) summaryParts.push(${t('当前无待收项', 'Nothing pending')});
+        heroBody.append(heroHead);
+        if (summaryParts.length) {
+          heroBody.append(element('div', 'receipt-summary' + (counts.blocked ? ' blocked' : pendingActionable ? ' pending' : ''),
+            ${t('全组 · ', 'Group · ')} + summaryParts.join(' · ')));
+        }
         if (!overview.activeRevisionCount && !counts.total) {
           const hint = overview.memberCount < 2
             ? ${t('先添加两个会话并选择订阅主题，一个发布更新，另一个接收。', 'Add two sessions and select their topics. One can publish an update for the other to receive.')}
@@ -59,16 +82,14 @@ export const collabHomeScript = localizedScript((t, english) => `
           heroBody.append(element('p', 'empty-copy', hint));
         }
 
-        const heroActions = element('div', 'btn-row');
+        const heroActions = element('div', 'btn-row summary-actions');
         if (pendingActionable > 0) {
-          const syncBtn = element('button', 'primary-button full', ${t('预览同步清单 · ', 'Preview handoff · ')} + pendingActionable + ${t(' 项', ' pending')});
+          const syncBtn = element('button', 'primary-button', ${t('预览同步清单 · ', 'Preview handoff · ')} + pendingActionable + ${t(' 项', ' pending')});
           syncBtn.id = 'btn-open-sync';
           syncBtn.type = 'button';
           syncBtn.addEventListener('click', () => pushPage({ kind: 'syncChecklist', groupId: overview.group.id }, syncBtn));
           heroActions.append(syncBtn);
         }
-        heroActions.append(revisionButton('btn-open-pending', ${t('组内待办', 'Group tasks')},
-          button => pushPage({ kind: 'pending', groupId: overview.group.id }, button)));
         const pubBtn = element('button', pendingActionable > 0 ? 'secondary-button' : 'primary-button', ${t('发布更新', 'Publish update')});
         pubBtn.id = 'btn-hero-publish';
         pubBtn.type = 'button';
@@ -79,11 +100,14 @@ export const collabHomeScript = localizedScript((t, english) => `
         collabMain.append(hero);
 
         const membersSec = section(${t('组内会话', 'Group sessions')}, countWithUnit(overview.memberCount, ${t(' 个成员', ' member')}));
+        membersSec.classList.add('home-list');
         const addBtn = element('button', 'link-button', ${t('+ 添加会话', '+ Add session')});
         addBtn.id = 'btn-add-member';
         addBtn.type = 'button';
         addBtn.addEventListener('click', () => pushPage({ kind: 'createSession', groupId: overview.group.id }, addBtn));
-        membersSec.firstChild.append(addBtn);
+        const addActions = element('div', 'session-actions');
+        addActions.append(history, addBtn);
+        membersSec.firstChild.append(addActions);
 
         const nameCounts = new Map();
         for (const member of overview.members) {
@@ -97,16 +121,13 @@ export const collabHomeScript = localizedScript((t, english) => `
           list.append(emptyNote);
         } else {
           for (const member of overview.members) {
-            const row = element('button', 'list-row');
+            const row = element('button', 'list-row session-row');
             row.id = 'member-row-' + member.membershipId;
             row.type = 'button';
             row.addEventListener('click', () => openSessionDetail(member.sessionId, row));
-            const head = element('div', 'row-head');
             const displayName = (nameCounts.get(member.name) || 0) > 1
               ? member.name + ' #' + shortId(member.sessionId)
               : member.name;
-            head.append(element('span', 'row-title', displayName), element('span', 'tag', member.agent));
-            const sub = element('div', 'row-sub');
             const stateBits = [];
             if (member.mode === 'paused') stateBits.push(${t('暂停接收', 'Paused')});
             else {
@@ -116,8 +137,10 @@ export const collabHomeScript = localizedScript((t, english) => `
               if (stateBits.length === 0) stateBits.push(${t('暂无待收', 'Nothing pending')});
             }
             if (member.hasGap) stateBits.push(${t('存在更早缺口', 'Earlier gaps')});
-            sub.append(element('span', undefined, member.role), element('span', undefined, stateBits.join(' · ')));
-            row.append(head, sub);
+            const status = member.mode === 'paused' ? '' : member.counts.blocked || member.hasGap ? ' blocked'
+              : member.counts.approval || member.counts.ready ? ' pending' : '';
+            row.append(...sessionIdentity(member.agent, displayName, member.role,
+              element('span', 'session-state' + status, stateBits.join(' · '))));
             list.append(row);
           }
         }
@@ -130,6 +153,7 @@ export const collabHomeScript = localizedScript((t, english) => `
         collabMain.append(membersSec);
 
         const recentSec = section(${t('最近变更', 'Recent changes')}, '');
+        recentSec.classList.add('home-list');
         const allBtn = element('button', 'link-button', ${t('全部', 'All')});
         allBtn.type = 'button';
         allBtn.addEventListener('click', () => switchTab('memory'));
@@ -145,12 +169,7 @@ export const collabHomeScript = localizedScript((t, english) => `
             row.id = 'recent-rev-' + rev.seq;
             row.type = 'button';
             row.addEventListener('click', () => openRevisionDetail(rev.groupId, rev.seq, row));
-            const head = element('div', 'row-head');
-            head.append(
-              element('span', 'row-title', 'v' + rev.seq + ' · ' + rev.title),
-              element('span', 'tag' + (rev.risk === 'critical' ? ' critical' : ''), revisionStatusLabel(rev.status))
-            );
-            row.append(head, element('div', 'row-sub', topicLabel(rev.topic) + ' · ' + rev.subject));
+            appendRevisionSummary(row, rev);
             revList.append(row);
           }
         }
@@ -160,6 +179,7 @@ export const collabHomeScript = localizedScript((t, english) => `
 
       if (state.independentSessions.length > 0 || state.activeGroup) {
         const indSec = section(${t('独立会话', 'Independent sessions')}, (state.nextIndependentCursor ? ${t('已加载 ', 'Loaded · ')} : '') + countWithUnit(state.independentSessions.length, ${t(' 个', ' session')}));
+        indSec.classList.add('home-list');
         const addInd = element('button', 'link-button', ${t('+ 独立档案', '+ Independent session')});
         addInd.id = 'btn-add-independent';
         addInd.type = 'button';
@@ -172,13 +192,12 @@ export const collabHomeScript = localizedScript((t, english) => `
           list.append(emptyNote);
         } else {
           for (const sess of state.independentSessions) {
-            const row = element('button', 'list-row');
+            const row = element('button', 'list-row session-row');
             row.id = 'ind-session-' + sess.id;
             row.type = 'button';
             row.addEventListener('click', () => openSessionDetail(sess.id, row));
-            const head = element('div', 'row-head');
-            head.append(element('span', 'row-title', sess.name + ' #' + shortId(sess.id)), element('span', 'tag', sess.agent));
-            row.append(head, element('div', 'row-sub', sess.role + ${t(' · 未入组', ' · Independent')}));
+            row.append(...sessionIdentity(sess.agent, sess.name + ' #' + shortId(sess.id), sess.role,
+              element('span', 'session-state', ${t('未入组', 'Independent')})));
             list.append(row);
           }
         }
@@ -334,22 +353,23 @@ export const collabHomeScript = localizedScript((t, english) => `
       return data;
     }
 
+    function appendRevisionSummary(row, rev, showTime = false) {
+      const head = element('div', 'revision-title');
+      const status = rev.risk === 'critical' ? ' critical' : rev.status === 'active' ? ' active' : '';
+      head.append(element('span', 'version', 'v' + rev.seq), element('span', 'row-title', rev.title),
+        element('span', 'revision-state' + status, revisionStatusLabel(rev.status)));
+      const sub = element('div', 'row-sub');
+      sub.append(element('span', undefined, topicLabel(rev.topic) + ' · ' + rev.subject));
+      if (showTime) sub.append(element('span', undefined, formatTime(rev.publishedAtMs)));
+      row.append(head, sub);
+    }
+
     function memoryRevisionRow(rev, search) {
       const { groupId, seq } = rev;
       const row = revisionButton('mem-rev-' + seq, undefined, button => {
         if (search === state.revisionSearch) return openRevisionDetail(groupId, seq, button);
       }, 'list-row');
-      const head = element('div', 'row-head');
-      head.append(
-        element('span', 'row-title', 'v' + seq + ' · ' + rev.title),
-        element('span', 'tag' + (rev.risk === 'critical' ? ' critical' : ''), revisionStatusLabel(rev.status))
-      );
-      const sub = element('div', 'row-sub');
-      sub.append(
-        element('span', undefined, topicLabel(rev.topic) + ' · ' + rev.subject),
-        element('span', undefined, formatTime(rev.publishedAtMs))
-      );
-      row.append(head, sub);
+      appendRevisionSummary(row, rev, true);
       if (search && rev.snippet) row.append(element('div', 'row-sub', rev.snippet));
       return row;
     }
@@ -400,8 +420,9 @@ export const collabHomeScript = localizedScript((t, english) => `
       const transferBtn = revisionButton('btn-memory-transfer', ${t('导入导出', 'Import or export')}, button => pushPage({
         kind: 'memoryTransfer', groupId: state.activeGroupId, version: state.stateRevision
       }, button));
-      bar.append(statusSel, topicSel, publishBtn, transferBtn);
-      collabMain.append(bar);
+      const actions = element('div', 'memory-actions');
+      actions.append(publishBtn, transferBtn);
+      bar.append(statusSel, topicSel);
 
       const searchRow = element('div', 'search-row');
       const searchInput = element('input', 'text-input');
@@ -417,13 +438,17 @@ export const collabHomeScript = localizedScript((t, english) => `
       const clearSearchBtn = revisionButton('btn-clear-memory-search', ${t('清空', 'Clear')}, clearSearch);
       clearSearchBtn.setAttribute('aria-label', ${t('清空搜索关键词', 'Clear search terms')});
       searchRow.append(searchInput, clearSearchBtn);
-      const hint = element('div', 'field-hint', ${t('空格分词，需全部匹配。回车立即搜索，Esc 清空。', 'Separate terms with spaces to match all of them. Enter to search, Esc to clear.')});
+      const hint = element('div', 'sr-only', ${t('空格分词，需全部匹配。回车立即搜索，Esc 清空。', 'Separate terms with spaces to match all of them. Enter to search, Esc to clear.')});
+      searchInput.title = hint.textContent;
       hint.id = 'memory-search-hint';
-      const field = element('div', 'field');
+      const field = element('div', 'field memory-search');
       field.append(searchRow, hint);
-      collabMain.append(field, memoryLabelFilters(updateResults));
+      const filters = element('div', 'memory-filters');
+      filters.append(field, bar, memoryLabelFilters(updateResults));
+      collabMain.append(actions, filters);
 
       const sec = section(${t('共享记忆', 'Shared memory')}, '');
+      sec.classList.add('home-list');
       const countNote = element('span', 'section-note');
       countNote.setAttribute('role', 'status');
       sec.firstChild.append(countNote);

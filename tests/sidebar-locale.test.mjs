@@ -136,6 +136,8 @@ test('English collaboration keeps group data and an unsaved form intact across l
   await setImmediate();
   const button = ui.get('btn-empty-create-group');
   assert.equal(button?.textContent, 'Create group');
+  assert.equal(ui.get('btn-new-group-top'), undefined);
+  assert.equal(ui.get('btn-open-history')?.textContent, 'Session history');
   button?.handlers.get('click')();
   const form = ui.get('collab-main')?.all().find(n => n.handlers.has('submit'));
   const input = form?.all().find(n => n.handlers.has('input'));
@@ -149,6 +151,35 @@ test('English collaboration keeps group data and an unsaved form intact across l
   assert.equal(ui.get('collab-main')?.all().find(n => n.handlers.has('input')), input);
   void form.handlers.get('submit')({ preventDefault() {} });
   assert.deepEqual(ui.messages.at(-1)?.payload, { name: '共享记忆' });
+});
+
+test('sidebar separates group-wide receipts from the latest decision and keeps history next to session creation', async () => {
+  const ui = open({ language: 'zh-CN' });
+  const context = { status: 'ready', selectedRootId: 'root', projectLabel: 'detector', roots: [{ id: 'root', label: 'detector' }] };
+  const group = { id: 'group', name: 'Vision' };
+  const counts = { approval: 1, blocked: 0, ready: 0, paused: 0, total: 3, received: 2 };
+  const activeGroup = {
+    group, counts, memberCount: 1, activeRevisionCount: 3,
+    members: [{ membershipId: 'm', sessionId: 's', name: 'Decoder', role: 'Review', agent: 'Claude Code', counts }],
+    recentRevisions: [{ title: 'Box format', status: 'active', topic: 'api', seq: 4, subject: 'model.box' }]
+  };
+  ui.receive({ type: 'collab.init', protocol: 1, viewId: 'view', context });
+  ui.receive({ type: 'collab.response', protocol: 1, viewId: 'view', requestId: ui.messages.at(-1)?.requestId,
+    ok: true, stateRevision: 4, data: { context, groups: [group], independentSessions: [], activeGroup } });
+  await setImmediate();
+  assert.equal(ui.get('project-name')?.textContent, 'detector');
+  assert.equal(ui.get('tab-sessions')?.text, '会话 1');
+  assert.equal(ui.get('tab-memory')?.text, '共享记忆 3');
+  assert.match(ui.get('collab-main')?.text || '', /最近生效的约定.*Box format.*全组 · 1 项待确认/);
+  assert.match(ui.get('member-row-m')?.text || '', /Decoder.*1 待确认.*Claude Code.*Review/);
+  const addMember = ui.get('btn-add-member');
+  assert.ok(addMember && ui.get('btn-open-history')?.parent?.contains(addMember));
+  ui.get('tab-stats')?.handlers.get('click')();
+  const meter = ui.get('collab-stats-slot')?.all().find(n => n.tagName === 'progress');
+  assert.ok(meter && meter.attrs.get('aria-label'));
+  assert.equal(meter.value, 2);
+  assert.equal(Reflect.get(meter, 'max'), 3);
+  assert.match(ui.get('collab-stats-slot')?.text || '', /2 \/ 3 已确认接收.*待确认 1/);
 });
 
 test('English sidebar provides keyboard tab navigation and an accessible all-off state', () => {

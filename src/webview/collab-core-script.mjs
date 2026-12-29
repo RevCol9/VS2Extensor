@@ -759,12 +759,13 @@ export const collabCoreScript = localizedScript((t, english) => `
     }
 
     function updateTabCounts() {
-      const sessionsTab = document.getElementById('tab-sessions');
-      const memoryTab = document.getElementById('tab-memory');
-      const memberCount = state.activeGroup?.memberCount || 0;
-      const activeRevs = state.activeGroup ? state.activeGroup.activeRevisionCount : 0;
-      sessionsTab.textContent = memberCount > 0 ? ${t('会话 ', 'Sessions ')} + memberCount : ${t('会话', 'Sessions')};
-      memoryTab.textContent = activeRevs > 0 ? ${t('共享记忆 ', 'Shared memory ')} + activeRevs : ${t('共享记忆', 'Shared memory')};
+      function countTab(id, name, count) {
+        const tab = document.getElementById(id);
+        tab.replaceChildren(element('span', 'tab-label', name));
+        if (count > 0) tab.append(element('span', 'tab-count', String(count)));
+      }
+      countTab('tab-sessions', ${t('会话', 'Sessions')}, state.activeGroup?.memberCount);
+      countTab('tab-memory', ${t('共享记忆', 'Shared memory')}, state.activeGroup?.activeRevisionCount);
     }
 
     function fillGroupOptions(select, selectedId, excludedId) {
@@ -811,9 +812,11 @@ export const collabCoreScript = localizedScript((t, english) => `
       contextBar.replaceChildren();
       const ctx = state.context;
       const row = element('div', 'context-row');
+      const project = document.getElementById('project-name');
+      project.textContent = project.title = ctx.roots?.length > 1 ? '' : ctx.projectLabel || '';
 
       if (ctx.roots && ctx.roots.length > 1) {
-        const rootSelect = element('select', 'select-input');
+        const rootSelect = element('select', 'select-input project-select');
         rootSelect.disabled = state.switching;
         rootSelect.setAttribute('aria-label', ${t('选择项目工作区', 'Select project folder')});
         if (!ctx.selectedRootId) {
@@ -833,13 +836,11 @@ export const collabCoreScript = localizedScript((t, english) => `
           requestContextChange(() => refreshCollaboration({ rootId: nextRoot }));
         });
         row.append(rootSelect);
-      } else if (ctx.projectLabel) {
-        row.append(element('span', 'tag', ctx.projectLabel));
       }
 
       if (ctx.status === 'ready' && !state.switching) {
         if (state.groups.length > 0) {
-          const groupSelect = element('select', 'select-input');
+          const groupSelect = element('select', 'select-input group-select');
           groupSelect.setAttribute('aria-label', ${t('选择协作组', 'Select group')});
           fillGroupOptions(groupSelect, state.activeGroupId);
           groupSelect.addEventListener('change', () => {
@@ -867,13 +868,13 @@ export const collabCoreScript = localizedScript((t, english) => `
           manageBtn.addEventListener('click', () => pushPage(manageGroupPage(), manageBtn));
           row.append(manageBtn);
         }
-        const addGroupBtn = element('button', 'secondary-button', ${t('+ 组', '+ Group')});
+        const addGroupBtn = element('button', 'secondary-button', ${t('+ 新建组', '+ Group')});
         addGroupBtn.id = 'btn-new-group-top';
         addGroupBtn.type = 'button';
         addGroupBtn.title = ${t('新建协作组', 'Create group')};
         addGroupBtn.setAttribute('aria-label', ${t('新建协作组', 'Create group')});
         addGroupBtn.addEventListener('click', () => pushPage({ kind: 'createGroup' }, addGroupBtn));
-        row.append(addGroupBtn);
+        if (state.groups.length) row.append(addGroupBtn);
       }
 
       if (row.childNodes.length > 0) contextBar.append(row);
@@ -978,21 +979,29 @@ export const collabCoreScript = localizedScript((t, english) => `
         return;
       }
       const counts = state.activeGroup.counts;
-      const sec = section(${t('协作同步进度 · ', 'Handoff progress · ')} + state.activeGroup.group.name, ${t('当前订阅分母', 'Current subscriptions')});
-      const body = element('div', 'card-body');
+      const sec = element('section', 'handoff-progress');
+      const head = element('div', 'row-head');
+      head.append(element('div', 'section-title', ${t('交接进度', 'Handoff progress')}));
+      sec.append(head);
       if (counts.total === 0) {
-        body.append(element('div', 'field-hint', usageEnabled
-          ? ${t('暂无可分发项（当前订阅范围，不随下方用量日期或范围变化）。', 'Nothing to deliver for current subscriptions. Usage filters do not affect these counts.')} : ${t('当前订阅范围内暂无可分发项。', 'Nothing to deliver for current subscriptions.')}));
+        head.append(element('span', 'field-hint', ${t('当前订阅暂无待交接内容', 'Nothing to deliver for current subscriptions.')}));
       } else {
-        body.append(
-          element('div', 'row-title', counts.received + ' / ' + counts.total + ${t(' 已确认接收', ' received')}),
-          element('div', 'field-hint',
-            ${t('待确认 ', 'Needs confirmation ')} + counts.approval + ${t(' · 手工可领取 ', ' · Ready for handoff ')} + counts.ready + ${t(' · 暂停接收 ', ' · Paused ')} + counts.paused +
-            (counts.blocked ? ${t(' · 前置失效 ', ' · Invalid prerequisite ')} + counts.blocked : '') +
-            (usageEnabled ? ${t('（按手工交接资格分类，不随用量日期或范围变化）', ' (manual handoffs, independent of usage filters)')} : ${t('（按手工交接资格分类）', ' (manual handoffs)')}))
-        );
+        head.append(element('span', 'progress-value', counts.received + ' / ' + counts.total + ${t(' 已确认接收', ' received')}));
+        const progress = element('progress', 'receipt-meter');
+        progress.max = counts.total;
+        progress.value = counts.received;
+        progress.setAttribute('aria-label', ${t('当前订阅已确认接收', 'Receipts for current subscriptions')});
+        const breakdown = [
+          [counts.approval, ${t('待确认', 'To confirm')}],
+          [counts.ready, ${t('可手工领取', 'Ready for handoff')}],
+          [counts.paused, ${t('暂停接收', 'Paused')}],
+          [counts.blocked, ${t('前置失效', 'Invalid prerequisite')}]
+        ].filter(([n]) => n > 0).map(([n, name]) => name + ' ' + n);
+        const scope = usageEnabled
+          ? ${t('仅当前订阅，不受用量筛选影响', 'Current subscriptions, independent of usage filters')}
+          : ${t('仅当前订阅', 'Current subscriptions')};
+        sec.append(progress, element('div', 'field-hint', [...breakdown, scope].join(' · ')));
       }
-      sec.append(body);
       collabStatsSlot.append(sec);
     }
 
