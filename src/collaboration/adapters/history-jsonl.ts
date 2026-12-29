@@ -5,6 +5,7 @@ import { findWorkspaceForPath } from '../../workspace/scope';
 import type { HistoryScope } from './history';
 import { canonical, codexIdentityIssue, rolloutIdentity } from './codex-file';
 import { claudeHeaderRow } from './claude-file';
+import { sameFileDevice } from './file-device';
 import { redactCredentials } from '../host/sanitize';
 
 export type HistoryMessage = { role: 'user' | 'assistant'; text: string };
@@ -25,9 +26,13 @@ export function owned(info: BigIntStats) {
   return process.platform === 'win32' || (process.getuid && info.uid === BigInt(process.getuid()));
 }
 
-export function stamp(info: BigIntStats) {
+function fileVersion(info: BigIntStats) {
   if (!info.isFile() || !owned(info) || info.nlink !== 1n) throw Error();
-  return [info.dev, info.ino, info.ctimeNs, info.mtimeNs, info.size].join('.');
+  return [info.ino, info.ctimeNs, info.mtimeNs, info.size].join('.');
+}
+
+export function stamp(info: BigIntStats) {
+  return info.dev + '.' + fileVersion(info);
 }
 
 export async function checkedFile<T>(item: { file: string; stamp: string }, signal: AbortSignal,
@@ -35,13 +40,16 @@ export async function checkedFile<T>(item: { file: string; stamp: string }, sign
   const { file } = item;
   const current = async () => {
     signal.throwIfAborted();
-    if (stamp(await lstat(file, { bigint: true })) !== item.stamp || canonical(await realpath(file)) !== file) throw Error();
+    const info = await lstat(file, { bigint: true });
+    if (stamp(info) !== item.stamp || canonical(await realpath(file)) !== file) throw Error();
+    return info;
   };
-  await current();
+  const before = await current();
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const opened = await handle.stat({ bigint: true });
-    if (stamp(opened) !== item.stamp || canonical(await realpath(file)) !== file) throw Error();
+    if (fileVersion(opened) !== fileVersion(before) || !await sameFileDevice(file, before.dev, opened.dev) ||
+        canonical(await realpath(file)) !== file) throw Error();
     const result = await read(handle, Number(opened.size));
     await current();
     return result;

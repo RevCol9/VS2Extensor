@@ -4,6 +4,7 @@ import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { ownedPaths } from './history-owners';
 import { canonical, currentUser } from './codex-file';
+import { sameFileDevice } from './file-device';
 import type { NativeSource } from '../storage/store-bindings';
 
 const transcript = /^([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\.jsonl$/;
@@ -99,7 +100,8 @@ export async function pairClaudeFile(root: string, home: string, file: string,
     const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     try {
       const actual = await handle.stat({ bigint: true });
-      if (actual.dev !== before.dev || actual.ino !== before.ino || actual.nlink !== 1n || actual.ctimeNs !== before.ctimeNs ||
+      if (actual.ino !== before.ino || actual.nlink !== 1n || actual.ctimeNs !== before.ctimeNs ||
+          !await sameFileDevice(path, before.dev, actual.dev) ||
           canonical(await realpath(path)) !== path || !await rootHeader(handle, project, nativeSessionId, signal)) return;
     } finally {
       await handle.close();

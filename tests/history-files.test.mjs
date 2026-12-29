@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { appendFile, link, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFile, link, mkdir, mkdtemp, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { discoverHistory, readHistory, verifyHistory } from '../src/collaboration/adapters/history';
 import { pairClaudeFile } from '../src/collaboration/adapters/claude-file';
 import { currentUser, verifyRollout } from '../src/collaboration/adapters/codex-file';
+import { sameFileDevice } from '../src/collaboration/adapters/file-device';
 import { ownedPaths } from '../src/collaboration/adapters/history-owners';
+import { ownWindowsFixture } from './fixtures/windows-owner.mjs';
 
 const signal = new AbortController().signal;
 
@@ -26,7 +28,7 @@ async function fixture(t) {
   const root = join(base, 'project');
   const scope = { root, home, workspaceFolders: [{ path: root }] };
   await Promise.all([mkdir(root), mkdir(home)]);
-  return { root, home, scope };
+  return { base, root, home, scope };
 }
 
 /** @param {string} home @param {string} cwd @param {string} [id] */
@@ -39,6 +41,23 @@ async function codex(home, cwd, id = randomUUID().toString()) {
 
 /** @param {string} type @param {string} message */
 const event = (type, message) => ({ type: 'event_msg', payload: { type, message } });
+
+test('a missing Windows device number requires a matching volume, never an arbitrary file handle', async t => {
+  const { home } = await fixture(t);
+  const file = join(home, 'history.jsonl');
+  await writeFile(file, '');
+  const handle = await open(file, 'r');
+  try {
+    const { dev } = await handle.stat({ bigint: true });
+    assert.equal(await sameFileDevice(file, dev, dev), true);
+    assert.equal(await sameFileDevice(file, dev + 1n, dev), false);
+    assert.equal(await sameFileDevice(file, 0n, dev + 1n), false);
+    if (process.platform === 'win32') {
+      assert.equal(await sameFileDevice(file, 0n, dev), true);
+      assert.equal(await sameFileDevice(file, 0, Number(dev)), true);
+    }
+  } finally { await handle.close(); }
+});
 
 test('Codex directory separates private, unbilled conversation text from the visible page', async t => {
   const { scope, home, root } = await fixture(t);
@@ -140,7 +159,7 @@ test('only explicit user roots can own paginated Codex history, with one project
 });
 
 test('Claude root ownership and metadata match pairing while messages omit tools and hidden reasoning', async t => {
-  const { home, root, scope } = await fixture(t);
+  const { base: dir, home, root, scope } = await fixture(t);
   const id = randomUUID();
   const file = join(home, 'projects', 'project', id + '.jsonl');
   const base = { sessionId: id, cwd: root, isSidechain: false };
@@ -162,6 +181,7 @@ test('Claude root ownership and metadata match pairing while messages omit tools
       { type: 'tool_use', input: { arg: 'secret' } }, { type: 'text', text: 'two' }
     ] } }
   ));
+  await ownWindowsFixture(dir, [file]);
   const result = await discoverHistory('claude-code', scope, signal);
   const entry = result.entries[0];
   assert.equal(entry.title, 'Same title');
@@ -178,7 +198,7 @@ test('Claude root ownership and metadata match pairing while messages omit tools
 });
 
 test('Claude forks keep their own identity and replayed turns, while child roots and conflicting copies stay locked', async t => {
-  const { home, root, scope } = await fixture(t);
+  const { base, home, root, scope } = await fixture(t);
   const dir = join(home, 'projects', 'current');
   const [original, fork, child, duplicate, invalid] = Array.from({ length: 5 }, () => randomUUID());
   const nested = join(dir, original, 'subagents');
@@ -203,6 +223,7 @@ test('Claude forks keep their own identity and replayed turns, while child roots
     writeFile(join(copy, duplicate + '.jsonl'), transcript(duplicate)),
     writeFile(join(dir, invalid + '.jsonl'), transcript(original))
   ]);
+  await ownWindowsFixture(base);
   const { entries } = await discoverHistory('claude-code', scope, signal);
   const byId = new Map(entries.map(entry => [entry.source.nativeSessionId, entry]));
   assert.equal(entries.length, 5);
@@ -460,13 +481,14 @@ test('a changed project in an otherwise trusted directory stays locked after a r
 test('Windows verifies mixed owner batches with long Unicode paths and never interpolates their names', {
   skip: process.platform !== 'win32'
 }, async t => {
-  const { home } = await fixture(t);
+  const { base, home } = await fixture(t);
   const directory = join(home, '名字 [literal] $x; ' + 'a'.repeat(80), 'long'.repeat(30));
   await mkdir(directory, { recursive: true });
   const paths = Array.from({ length: 150 }, (_, i) => join(directory, "owner's test " + i + '.jsonl'));
   for (let i = 0; i < paths.length; i += 10) {
     await Promise.all(paths.slice(i, i + 10).map(file => writeFile(file, '')));
   }
+  await ownWindowsFixture(base, paths);
   const missing = join(directory, 'missing');
   assert.deepEqual(await ownedPaths([missing, directory, ...paths, missing], signal), new Set([directory, ...paths]));
   const cancelled = new AbortController();

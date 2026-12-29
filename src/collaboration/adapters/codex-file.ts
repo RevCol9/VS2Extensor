@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, open, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { userInfo } from 'node:os';
+import { sameFileDevice } from './file-device';
 
 const rollout = /^rollout-(\d{4})-(\d\d)-(\d\d)T\d\d-\d\d-\d\d-([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\.jsonl$/;
 
@@ -125,7 +126,7 @@ export async function readRollout({ project, directory }: RolloutScope, file: st
   const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const actual = await handle.stat();
-    if (actual.dev !== before.dev || actual.ino !== before.ino || actual.nlink !== 1 ||
+    if (actual.ino !== before.ino || actual.nlink !== 1 || !await sameFileDevice(file, before.dev, actual.dev) ||
         canonical(await realpath(file)) !== expected) return;
     const line = await firstLine(handle);
     if (!line) return;
