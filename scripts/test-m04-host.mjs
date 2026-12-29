@@ -7,7 +7,8 @@ import { join, resolve } from 'node:path';
 import { buildSync } from 'esbuild';
 
 const require = createRequire(import.meta.url);
-const args = process.argv.slice(2).filter(arg => arg !== '--blocked-only' && arg !== '--no-clipboard');
+const modulesOnly = process.argv.includes('--modules-only');
+const args = process.argv.slice(2).filter(arg => !['--blocked-only', '--no-clipboard', '--modules-only'].includes(arg));
 const executableArg = args[0] || process.env.VSCODE_EXECUTABLE_PATH;
 if (!executableArg || !existsSync(executableArg)) {
   throw new Error('Pass the local VS Code executable path as argv[2] or VSCODE_EXECUTABLE_PATH.');
@@ -15,7 +16,7 @@ if (!executableArg || !existsSync(executableArg)) {
 /** @type {string} */
 const executable = executableArg;
 const puppeteer = require(require.resolve('puppeteer-core', { paths: [args[1] || process.cwd()] }));
-const { exerciseMain, exerciseStorage } = require(resolve('tests/vscode/m04-sidebar.cjs'));
+const { exerciseMain, exerciseStorage, exerciseModules } = require(resolve('tests/vscode/m04-sidebar.cjs'));
 
 const testRoot = resolve('.vscode-test');
 mkdirSync(testRoot, { recursive: true });
@@ -66,6 +67,13 @@ async function runScenario(name, options) {
     const rootA = join(sandbox, options.mode + '-root');
     mkdirSync(rootA, { recursive: true });
     targetArgs.push(rootA);
+    if (modulesOnly) {
+      mkdirSync(join(sandbox, 'alternate'));
+      writeFileSync(join(codex, 'sessions', 'usage.jsonl'), [
+        { type: 'session_meta', payload: { id: 'english', cwd: rootA } },
+        { type: 'token_usage_record', payload: { model: 'Example', usage: { input_tokens: 100, output_tokens: 50 } } }
+      ].map(line => JSON.stringify(line)).join('\n'));
+    }
   }
 
   const settings = {
@@ -83,6 +91,10 @@ async function runScenario(name, options) {
     'extensor.includeClaude': options.mode === 'multiroot',
     'extensor.codexDataDir': codex,
     'extensor.claudeDataDir': claude,
+    ...(modulesOnly ? {
+      'extensor.language': 'auto', 'extensor.includeAntigravity': false,
+      'extensor.includeCodex': true, 'extensor.collaborationEnabled': false
+    } : {}),
     ...(options.mode === 'untrusted' ? {
       'security.workspace.trust.enabled': true,
       'security.workspace.trust.startupPrompt': 'never',
@@ -178,46 +190,53 @@ async function runScenario(name, options) {
 /** @type {Record<string, Awaited<ReturnType<typeof runScenario>>>} */
 const summary = {};
 
-// Allow storage-boundary checks without the main scenario's system clipboard writes.
-if (!process.argv.includes('--blocked-only')) {
-  summary.standalone = await runScenario('standalone', {
-    mode: 'standalone',
-    trusted: true,
-    run: (p, root, child) => exerciseStorage(p, root, child, '尚未创建协作组', true)
+if (modulesOnly) {
+  summary.modules = await runScenario('modules', {
+    mode: 'standalone', trusted: true, run: exerciseModules
   });
-  if (summary.standalone.collabDbCount !== 1) throw new Error('Expected exactly one extension-private database.');
-}
-
-if (!process.argv.includes('--blocked-only') && !process.argv.includes('--no-clipboard')) {
-  summary.main = await runScenario('main', {
-    mode: 'multiroot',
-    trusted: true,
-    run: (p, root, child) => exerciseMain(p, root, child)
-  });
-  if (summary.main.collabDbCount !== 2) {
-    throw new Error('Expected 2 isolated project SQLite databases in main scenario, got ' + summary.main.collabDbCount);
+  if (summary.modules.collabDbCount !== 1) throw new Error('Expected the original collaboration store to survive.');
+} else {
+  // Allow storage-boundary checks without the main scenario's system clipboard writes.
+  if (!process.argv.includes('--blocked-only')) {
+    summary.standalone = await runScenario('standalone', {
+      mode: 'standalone',
+      trusted: true,
+      run: (p, root, child) => exerciseStorage(p, root, child, '尚未创建协作组', true)
+    });
+    if (summary.standalone.collabDbCount !== 1) throw new Error('Expected exactly one extension-private database.');
   }
-}
 
-summary.untrusted = await runScenario('untrusted', {
-  mode: 'untrusted',
-  trusted: false,
-  run: (p, root, child) => exerciseStorage(p, root, child, '工作区未受信任，协作已暂停')
-});
-if (summary.untrusted.hostReport.isTrusted !== false) {
-  throw new Error('Untrusted scenario did not actually run in restricted mode!');
-}
-if (summary.untrusted.collabDbCount !== 0) {
-  throw new Error('Untrusted workspace unexpectedly created a collaboration SQLite database!');
-}
+  if (!process.argv.includes('--blocked-only') && !process.argv.includes('--no-clipboard')) {
+    summary.main = await runScenario('main', {
+      mode: 'multiroot',
+      trusted: true,
+      run: (p, root, child) => exerciseMain(p, root, child)
+    });
+    if (summary.main.collabDbCount !== 2) {
+      throw new Error('Expected 2 isolated project SQLite databases in main scenario, got ' + summary.main.collabDbCount);
+    }
+  }
 
-summary.noProject = await runScenario('no-project', {
-  mode: 'empty',
-  trusted: true,
-  run: (p, root, child) => exerciseStorage(p, root, child, '打开项目后可建立协作组')
-});
-if (summary.noProject.collabDbCount !== 0) {
-  throw new Error('Empty workspace unexpectedly created a collaboration SQLite database!');
+  summary.untrusted = await runScenario('untrusted', {
+    mode: 'untrusted',
+    trusted: false,
+    run: (p, root, child) => exerciseStorage(p, root, child, '工作区未受信任，协作已暂停')
+  });
+  if (summary.untrusted.hostReport.isTrusted !== false) {
+    throw new Error('Untrusted scenario did not actually run in restricted mode!');
+  }
+  if (summary.untrusted.collabDbCount !== 0) {
+    throw new Error('Untrusted workspace unexpectedly created a collaboration SQLite database!');
+  }
+
+  summary.noProject = await runScenario('no-project', {
+    mode: 'empty',
+    trusted: true,
+    run: (p, root, child) => exerciseStorage(p, root, child, '打开项目后可建立协作组')
+  });
+  if (summary.noProject.collabDbCount !== 0) {
+    throw new Error('Empty workspace unexpectedly created a collaboration SQLite database!');
+  }
 }
 
 console.log(JSON.stringify(summary, null, 2));

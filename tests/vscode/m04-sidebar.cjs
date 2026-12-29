@@ -65,13 +65,18 @@ function createHarness(puppeteer, root, child) {
     return wait('visible Extensor Webview', async () => {
       for (const candidate of page.frames()) {
         if (!candidate.url().startsWith('vscode-webview:')) continue;
+        let policy;
         try {
-          const ok = await candidate.evaluate(() =>
-            document.visibilityState === 'visible' &&
-            !!document.querySelector('#tab-sessions')?.getBoundingClientRect().width
-          );
-          if (ok) return candidate;
-        } catch { /* Previous document may be unloading. */ }
+          // A configuration change replaces the frame. Inspect the policy in the same document as the controls.
+          policy = await candidate.evaluate(() => {
+            if (document.visibilityState !== 'visible' || !document.querySelector('#settings')?.getBoundingClientRect().width) return;
+            return document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content ?? '';
+          });
+        } catch { continue; /* Previous document may be unloading. */ }
+        if (policy === undefined) continue;
+        assert.match(policy, /default-src 'none'/);
+        assert.match(policy, /script-src 'nonce-[^']+'/);
+        return candidate;
       }
     }, 20000);
   }
@@ -180,6 +185,168 @@ async function tabToId(page, frame, targetId, maxSteps = 55) {
   }));
   throw new Error(`Could not reach #${targetId} via Tab within ${maxSteps} steps (ended at ${JSON.stringify(finalActive)})`);
 }
+
+// Uses an isolated profile and synthetic receipts. No access to the system clipboard.
+exports.exerciseModules = async (puppeteer, root, child) => {
+  const h = createHarness(puppeteer, root, child);
+  const { browser, page } = await h.connect();
+  let frame;
+  const set = (key, value) => h.hostCall('updateSetting', { key: 'extensor.' + key, value });
+  const shown = selector => frame.waitForSelector(selector, { visible: true, timeout: 12000 });
+  const remount = async selector => {
+    frame = await h.wait(selector, async () => {
+      const candidate = await h.findExtensorFrame(page);
+      try {
+        return await candidate.evaluate(s => !!document.querySelector(s)?.getBoundingClientRect().width, selector)
+          ? candidate : undefined;
+      } catch { return undefined; }
+    });
+  };
+  const form = '#collab-main form';
+  const submit = form + ' button[type="submit"]';
+  try {
+    frame = await h.openExtensor(page);
+    await shown('#usage-main .metric-value');
+    assert.equal(await frame.$('#tab-sessions'), null);
+    assert.equal(await frame.$eval('html', e => e.lang), 'en');
+    assert.deepEqual(await frame.$$eval('.metric-value', nodes => nodes.slice(0, 3).map(e => e.textContent)), ['1', '150', '0.0%']);
+    assert.equal(existsSync(join(root, 'user', 'User', 'globalStorage', 'revcol.extensor', 'plugin_data')), false);
+
+    const focused = () => frame.evaluate(() => document.activeElement?.id);
+    const checkMetric = async key => {
+      const id = 'metric-' + key;
+      await shown('#metric-detail-title');
+      assert.deepEqual(await frame.$$eval('.metric-grid button[aria-expanded="true"]', els => els.map(e => e.id)), [id]);
+      const label = await frame.$eval('#' + id + ' .metric-label', el => el.textContent.trim());
+      assert.ok(label && await frame.$eval('#metric-detail-title', (el, name) => el.innerText.includes(name), label));
+      assert.equal(await focused(), 'metric-detail-title');
+    };
+    assert.equal(await frame.$$eval('.metric-grid button[aria-expanded="false"]', els => els.length), 4);
+    const highlight = () => frame.$eval('#metric-requests', el => {
+      const style = getComputedStyle(el);
+      return [style.backgroundColor, style.borderColor, style.outline, style.boxShadow].join('|');
+    });
+    await frame.hover('#settings');
+    const resting = await highlight();
+    await frame.hover('#metric-requests');
+    await h.wait('request card hover highlight', async () => await highlight() !== resting);
+    await frame.focus('#metric-requests');
+    await page.keyboard.press('Tab');
+    assert.equal(await focused(), 'metric-tokens');
+    await page.keyboard.press('Enter');
+    await checkMetric('tokens');
+    for (const [group, expected] of [['source', 'Codex'], ['model', 'Example'], ['project', 'standalone-root'], ['time']]) {
+      const id = 'metric-by-' + group;
+      if (group !== 'source') await frame.click('#' + id);
+      assert.deepEqual(await frame.$$eval('#metric-detail [aria-pressed="true"]', els => els.map(e => e.id)), [id]);
+      if (expected) {
+        const detail = await frame.$eval('#metric-detail', el => el.innerText);
+        assert.ok(detail.includes(expected), detail);
+        assert.match(detail, /\b150\b/);
+      }
+    }
+    await page.keyboard.press('Escape');
+    assert.equal(await focused(), 'metric-tokens');
+    assert.equal(await frame.$eval('#metric-tokens', e => e.getAttribute('aria-expanded')), 'false');
+    assert.ok(await frame.$('#metric-detail[hidden]:empty'));
+
+    for (const key of ['requests', 'errors', 'cache']) {
+      await frame.click('#metric-' + key);
+      await checkMetric(key);
+    }
+    for (const width of [240, 340]) {
+      const actual = await resizeSidebar(page, width);
+      assert.ok(Math.abs(actual - width) <= 16, 'Expected sidebar near ' + width + 'px, got ' + actual);
+      await h.wait('metric layout at ' + width, () => frame.evaluate(w => Math.abs(innerWidth - w) <= 16, actual));
+      const overflow = await frame.$$eval('html, #metric-detail, #metric-detail button', els =>
+        els.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.id || el.tagName));
+      assert.deepEqual(overflow, [], 'Horizontal overflow at ' + width + 'px in ' + overflow.join(', '));
+    }
+    await set('usageEnabled', false);
+    await shown('#btn-enable-modules');
+    assert.equal(await frame.$('#usage-main .metric-value'), null);
+    assert.equal(await frame.$('#metric-detail:not([hidden]:empty), #metric-detail-title'), null);
+    const before = await h.hostCall('metrics');
+    await h.hostCall('executeCommand', { command: 'extensor.refresh' });
+    assert.equal((await h.hostCall('metrics')).totalWorkersSpawned, before.totalWorkersSpawned);
+
+    await set('collaborationEnabled', true);
+    await remount('#btn-empty-create-group');
+    assert.equal(await frame.$eval('#tab-stats', e => e.textContent), 'Progress');
+    await frame.click('#btn-empty-create-group');
+    await frame.type(form + ' input', 'Bilingual team');
+    await set('usageEnabled', true);
+    await h.wait('live usage toggle', () => frame.$eval('#usage-main', e => !e.hidden));
+    assert.equal(await frame.$eval(form + ' input', e => e.value), 'Bilingual team');
+    await frame.click(submit);
+    await shown('#btn-add-member');
+    for (const member of ['Writer', 'Reader']) {
+      await frame.click('#btn-add-member');
+      await shown(submit);
+      const inputs = await frame.$$(form + ' input.text-input');
+      await inputs[0].type(member);
+      await inputs[1].type('Developer');
+      await frame.click(submit);
+      await waitText(h.wait, frame, member, 'created ' + member);
+    }
+    await frame.focus('#btn-hero-publish');
+    await page.keyboard.press('Enter');
+    await shown('#btn-submit-publish');
+    await frame.$eval(form + ' select', select => {
+      select.value = [...select.options].find(item => item.textContent.includes('Writer')).value;
+      select.dispatchEvent(new Event('change'));
+    });
+    const inputs = await frame.$$(form + ' input.text-input');
+    await inputs[0].click({ clickCount: 3 });
+    await inputs[0].type('demo.encoding');
+    await inputs[1].type('Encoding');
+    await frame.type(form + ' textarea', 'Keep UTF-8');
+    await frame.click('#btn-submit-publish');
+    await shown('#btn-open-sync');
+    await frame.click('#btn-open-sync');
+    await shown('#collab-main select');
+    await frame.$eval('#collab-main select', select => {
+      select.value = [...select.options].find(item => item.textContent.includes('Reader')).value;
+      select.dispatchEvent(new Event('change'));
+    });
+    const check = '#collab-main input[type="checkbox"]';
+    await shown(check);
+    await frame.click(check);
+    await frame.click('#btn-gen-preview');
+    await shown('#btn-confirm-receipt');
+    assert.match(await frame.$eval('pre.pre-box', e => e.innerText), /Target session: Reader[\s\S]*Keep UTF-8/);
+    await frame.click('#btn-confirm-receipt');
+    await h.wait('receipt recorded', () => frame.evaluate(() => !document.getElementById('btn-confirm-receipt')));
+    await frame.click('#btn-page-back');
+    await shown('[id^="member-row-"]');
+    await frame.evaluate(() => [...document.querySelectorAll('[id^="member-row-"]')]
+      .find(row => row.textContent.includes('Reader')).click());
+    await shown('#btn-open-restore');
+    await frame.click('#btn-open-restore');
+    await shown('#btn-copy-restore');
+    assert.match(await frame.$eval('pre.pre-box', e => e.innerText), /Keep UTF-8/);
+    await set('collaborationDataDir', join(root, 'alternate'));
+    await shown('#btn-empty-create-group');
+    assert.equal(await frame.$('#btn-copy-restore'), null);
+    await set('collaborationDataDir', '');
+    await waitText(h.wait, frame, 'Reader', 'original library restored');
+    await set('language', 'zh-CN');
+    await remount('html[lang="zh-CN"] #btn-add-member');
+    assert.match(await frame.$eval('#tab-sessions', el => el.textContent), /会话/);
+    await set('collaborationEnabled', false);
+    await remount('#modules-off + #stats-main .metric-value');
+    assert.equal(await frame.$('#context-bar'), null);
+    assert.deepEqual(h.errors, []);
+    return { combinations: 4, preservedDraft: true, handoff: true, restore: true, storageRoundTrip: true };
+  } catch (error) {
+    try {
+      console.error('Synthetic view', await frame?.evaluate(() => document.body.innerText.slice(0, 480)));
+    } catch { /* Keep the original error when the previous frame has detached. */ }
+    throw error;
+  } finally {
+    browser.disconnect();
+  }
+};
 
 exports.exerciseMain = async (puppeteer, root, child) => {
   const h = createHarness(puppeteer, root, child);

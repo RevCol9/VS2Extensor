@@ -76,6 +76,8 @@ exports.exercise = async (puppeteer, root, child) => {
     await show('#btn-revision-timeline');
     assert.match(await pending(), /按原编号直接取标签/);
     await frame.click('#btn-page-back');
+    // The filter bar is also present during loading and is rebuilt with the result.
+    await show(row(4));
     await show('#pending-kind-all');
     await frame.click('#pending-kind-all');
     await show('#pending-session-backend-6');
@@ -155,6 +157,20 @@ exports.exercise = async (puppeteer, root, child) => {
     const firstScans = scans();
     console.log('First view', coldMs, firstMs, firstScans);
     assert.equal(firstScans, 1);
+    await frame.click('#metric-tokens');
+    await frame.waitForSelector('#metric-detail-title', { visible: true });
+    assert.match(await frame.$eval('#metric-detail-title', el => el.innerText), /Token 总量/);
+    for (const [group, expected] of [['model', 'In workspace'], ['project', 'workspace'], ['source', 'Codex']]) {
+      await frame.click('#metric-by-' + group);
+      const detail = await frame.$eval('#metric-detail', el => el.innerText);
+      assert.ok(detail.includes(expected), detail);
+      assert.match(detail, /\b15\b/);
+      assert.doesNotMatch(detail, /Outside/);
+    }
+    await frame.click('#metric-close');
+    assert.ok(await frame.$('#metric-detail[hidden]:empty'));
+    assert.ok(await frame.$('#metric-tokens[aria-expanded="false"]:focus'));
+    assert.equal(scans(), firstScans);
     await frame.click('#tab-sessions');
     for (const [id, label] of [['model', '已绑定'], ['backend', '状态未知']]) {
       await frame.waitForSelector('#member-row-' + id, { visible: true });
