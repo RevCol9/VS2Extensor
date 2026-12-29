@@ -7,9 +7,23 @@ For English, set `extensor.language` to `en` in VS Code settings. The default is
 | What do you need to do? | Where to start |
 | --- | --- |
 | Tell another session about a change | [First handoff](#first-handoff) · [Revisions and dependencies](#revisions-and-dependencies) |
+| Add a chat from before installation | [Session history](#session-history) |
 | Continue after compaction or change tools | [Restore a session](#restore-after-compaction) · [Switch tools](#switch-tools) |
 | Let a terminal request specific updates | [Approved pulls](#approved-pulls) · [Codex](#codex) · [Claude Code](#claude-code) |
 | Find a missing session or usage record | [Usage](#usage) · [Directories and refresh](#directories-and-refresh) · [Troubleshooting](#storage-and-troubleshooting) |
+
+## Session history
+
+1. In a trusted local project, open **Sessions → Session history**. Choose Codex, Claude Code, Antigravity desktop or agy CLI. You can browse before creating a group and with usage tracking off.
+2. Find the chat by project and time. Nested folders use the deepest matching workspace root. Check the parent folder and session identifier for similar names. Switch to the matching project to preview. Conflicting or unverified entries stay locked.
+3. Review the messages, choose **Add to group**, select or create a group and check the role, topics and receiving mode. You can reuse an existing profile. Changing groups revokes grants from the old group. Rejoining requires fresh receipts.
+4. Choose **Review pending agreements** now or return later. You can receive agreements that were already in effect when you joined. Joining, browsing and copying do not create receipts. Terminal pairing and grants remain separate.
+
+**Share an excerpt.** With the linked group selected, reopen the chat. Select up to 800 characters from one message and choose **Draft selected text**. Remove sensitive information. Review the topic, business key, risk and prerequisites. Compare the draft with the current version before skipping, publishing or replacing it. Compare again if someone else updates the same agreement. The draft stays private on the current page.
+
+**Missing a chat?** Check the [source directories](#directories-and-refresh). Codex needs visible message events. Claude Code needs an identifiable root session. Antigravity desktop and agy CLI need a local transcript and independent evidence of its project. If only usage data is available or the format is unknown, use a [manual handoff](#first-handoff).
+
+Each page shows up to 20 conversations or 16 messages. Selections expire after 10 minutes. If the source changes, choose **Refresh list** and select the chat again. New messages stay private. Unlinking a profile leaves the original conversation and published agreements intact.
 
 ## First handoff
 
@@ -172,7 +186,7 @@ When you switch to another sidebar, a scan already in progress can finish. Timed
 
 The collaboration database lives at `plugin_data/extensor/collaboration/v1/<projectId>/state.sqlite` below the selected data root. Usage caches stay under each source's `plugin_data/extensor/`.
 
-**After the upgrade to v11**, older versions of Extensor that support only database formats up to v10 cannot open the upgraded database directly. Keep the verified pre-upgrade backup in the adjacent `backups/` directory.
+**After the upgrade to v12**, versions of Extensor that support only database formats up to v11 cannot open the upgraded database directly. Keep the verified pre-upgrade backup in the adjacent `backups/` directory.
 
 - To give collaboration its own location, set `extensor.collaborationDataDir` to an existing local directory using an absolute path, such as `D:\ExtensorData`. Switching leaves each database in place. Restore the previous setting and project to reopen the original database. An invalid directory stops the operation.
 - If the independent directory is empty, `extensor.antigravityDataDir` or `ANTIGRAVITY_APP_DATA_DIR` still selects the collaboration root when configured. To change only the usage location, set the collaboration root to the old data directory first.

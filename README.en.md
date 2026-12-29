@@ -56,6 +56,7 @@ Pulls require a [trusted local Windows x64 workspace](guides/en.md#approved-pull
 
 ## Everyday use
 
+- **Pick up an earlier conversation** in [Sessions → Session history](guides/en.md#session-history). Find a chat by tool and project, add it to a group and review outstanding agreements. Select, edit and confirm an excerpt to share it.
 - **When an API changes**, [search decisions, compare versions and trace dependencies](guides/en.md#find-and-verify-decisions) to find active decisions that depend on the new revision or the one it replaced, along with sessions to follow up with.
 - **After compaction**, [preview a restore](guides/en.md#restore-after-compaction) with saved responsibilities, current decisions, and open questions. Unrecorded chat history cannot be recovered.
 - **When switching tools**, [prepare context for the new session](guides/en.md#switch-tools). Private working notes stay out by default. Give a new target its own role.
