@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import type { ReceiveMode, RevisionStatus } from '../domain/types';
 import { isReceiveMode } from './validation';
 import type {
@@ -7,6 +7,15 @@ import type {
   StorageErrorCode,
   StorageResult
 } from './types';
+
+// Early Node 22 iterators can lose their statement to GC between rows.
+// Keep it alive for the iterator's lifetime without materializing the result.
+const statements = new WeakMap<object, StatementSync>();
+export function iterateRows(statement: StatementSync, ...args: SQLInputValue[]) {
+  const rows = statement.iterate(...args);
+  statements.set(rows, statement);
+  return rows;
+}
 
 export interface CommandInput {
   requestId: string;

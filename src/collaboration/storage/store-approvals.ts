@@ -5,7 +5,7 @@ import { formatHandoffPayload, sanitizeUntrustedSegment } from '../host/sanitize
 import { commandHash, resultRef } from './command';
 import { approvalBinding } from './store-bindings';
 import { readDeliverableBatch } from './store-revisions';
-import { changed, integer, invalidInput, mode, notAuthorized, prerequisiteColumn, prerequisiteFields, text, type StoreContext } from './store-helpers';
+import { changed, integer, invalidInput, iterateRows, mode, notAuthorized, prerequisiteColumn, prerequisiteFields, text, type StoreContext } from './store-helpers';
 import { isOpaqueId, isSequence, isTimestamp, limits, normalizeSequences } from './validation';
 import type { DeliverableRevision } from './types';
 
@@ -159,12 +159,12 @@ function approvalScope(actor: VerifiedTarget, pull?: PullSnapshot) {
 // so a missing prerequisite also excludes every dependent further down the chain.
 export function pullDependencyGroups(ctx: StoreContext, actor: VerifiedTarget, pull: PullSnapshot, deadline: number) {
   const { from, args } = approvalScope(actor, pull);
-  const rows = ctx.database.prepare(`
+  const rows = iterateRows(ctx.database.prepare(`
     SELECT a.seq, ${prerequisiteColumn} ${from}
       AND (EXISTS (SELECT 1 FROM revision_dependencies d WHERE d.group_id = a.group_id AND d.seq = a.seq)
         OR EXISTS (SELECT 1 FROM revision_dependencies d WHERE d.group_id = a.group_id AND d.required_seq = a.seq))
     ORDER BY a.seq
-  `).iterate(...args);
+  `), ...args);
   const links = new Map<number, number[]>();
   for (const row of rows) {
     if (Date.now() >= deadline) return;
@@ -217,7 +217,7 @@ export function readAuthorized(ctx: StoreContext, projectId: string, actor: Veri
   const { from, args } = approvalScope(actor, pull);
   const { bindingId } = actor;
   const limit = pull?.limit ?? limits.receipts;
-  const rows = ctx.database.prepare(`
+  const rows = iterateRows(ctx.database.prepare(`
     SELECT r.seq, r.subject, r.topic, r.title, r.body, r.critical, s.mode, a.digest, a.expires_ms, ${prerequisiteColumn}
     ${from}
       ${seqs.length ? 'AND a.seq IN (' + seqs.map(() => '?').join(',') + ')' : ''}
@@ -225,7 +225,7 @@ export function readAuthorized(ctx: StoreContext, projectId: string, actor: Veri
         WHERE d.group_id = a.group_id AND d.seq = a.seq)` : ''}
       ${pull?.exclude?.length ? 'AND a.seq NOT IN (SELECT value FROM json_each(?))' : ''}
     ORDER BY a.seq ${pull ? 'ASC' : 'DESC'}
-  `).iterate(...args, ...seqs, ...(pull?.exclude?.length ? [JSON.stringify(pull.exclude)] : []));
+  `), ...args, ...seqs, ...(pull?.exclude?.length ? [JSON.stringify(pull.exclude)] : []));
   const items: SharedItem[] = [];
   const included = new Set<number>();
   for (const row of rows) {

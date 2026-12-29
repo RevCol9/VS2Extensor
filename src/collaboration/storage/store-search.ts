@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { integer, invalidInput, revisionFields, storeFailure, text, type StoreContext } from './store-helpers';
+import { integer, invalidInput, iterateRows, revisionFields, storeFailure, text, type StoreContext } from './store-helpers';
 import type { RevisionSummary, StorageResult } from './types';
 import { isRevisionLabelFilter, revisionLabelPredicate, type RevisionLabelFilter } from './store-labels';
 import { isOpaqueId, isPageSize, isSequence, isText, isTimestamp, isTopic } from './validation';
@@ -60,7 +60,7 @@ function reuseIndex(db: DatabaseSync, groupId: string, revision: number, prior: 
   if (!isTimestamp(prior.revision) || prior.revision > revision || !isTimestamp(prior.command_id)) return false;
   const commands = db.prepare('SELECT rowid, operation, result_ref FROM commands WHERE rowid > ? ORDER BY rowid');
   let last = prior.command_id;
-  for (const row of commands.iterate(last)) {
+  for (const row of iterateRows(commands, last)) {
     if (row.rowid !== ++last) return false;
     const op = text(row.operation);
     if (metadataOnly.has(op)) continue;

@@ -450,7 +450,9 @@ test('M04-R1 session pages respect cursors, independent sessions and read failur
   assert.equal(independent.contextState.epoch, 0);
   db.exec('DROP TABLE restore_records');
   assert.equal(store.getSessionPage('ind').ok, false);
-  assert.equal(db.isTransaction, false);
+  // A dangling read transaction would reject a new BEGIN, including on
+  // Node 22 releases that do not yet expose DatabaseSync.isTransaction.
+  assert.doesNotThrow(() => db.exec('BEGIN; ROLLBACK'));
 });
 
 test('R2 initializes a shared storage directory concurrently without EEXIST', async t => {
