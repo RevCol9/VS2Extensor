@@ -114,7 +114,9 @@ seedCodexSessions(join(codexSmall, 'sessions'), 100, 100, rootS);
 seedCodexSessions(join(codexLarge, 'sessions'), 1000, 100, rootS);
 await seedCollabProject(rootS, scaleSamples[0]);
 await seedCollabProject(rootL, scaleSamples[1]);
-const history = seedHistory(claude, rootS);
+const history = seedHistory({
+  codex: join(sandbox, 'codex-history'), 'claude-code': claude, 'antigravity-app': desktop, agy: cli
+}, rootS);
 
 const wsFile = join(sandbox, 'vsix-bench.code-workspace');
 writeFileSync(wsFile, JSON.stringify({

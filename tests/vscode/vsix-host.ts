@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, normalize } from 'node:path';
 import { cpus, platform, release, totalmem } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -107,7 +107,8 @@ export async function run(): Promise<void> {
             rssMB: +(mem.rss / (1024 ** 2)).toFixed(2)
           };
         });
-        writeFileSync(replyPath, JSON.stringify({ id: cmd.id, ...reply }));
+        writeFileSync(replyPath + '.tmp', JSON.stringify({ id: cmd.id, ...reply }));
+        renameSync(replyPath + '.tmp', replyPath);
       }
       await delay(20);
     }

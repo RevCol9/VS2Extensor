@@ -29,6 +29,31 @@ async function wait(_label, probe) {
   return result;
 }
 
+test('M11 pre-install fixtures expose only the two visible messages from each selected tool', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'extensor-prior-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = join(root, 'workspace');
+  await mkdir(cwd);
+  const homes = {
+    codex: join(root, 'codex'), 'claude-code': join(root, 'claude'),
+    'antigravity-app': join(root, 'desktop'), agy: join(root, 'cli')
+  };
+  const originals = seedHistory(homes, cwd);
+  const signal = new AbortController().signal;
+  for (const tool of /** @type {const} */ (['codex', 'claude-code', 'antigravity-app', 'agy'])) {
+    const scope = { home: homes[tool], root: cwd, workspaceFolders: [{ path: cwd }] };
+    const { entries } = await discoverHistory(tool, scope, signal);
+    assert.equal(entries.length, 1, tool);
+    assert.equal(entries[0].issue, undefined, tool);
+    const page = await readHistory(entries[0], scope, 0, signal);
+    assert.deepEqual(page?.messages, [
+      { role: 'user', text: 'VSIX private question ' + tool },
+      { role: 'assistant', text: 'Review API limits. Private note.' }
+    ], tool);
+  }
+  originals.verifyOriginal();
+});
+
 test('P03 the real Sample S cache supplies 100 hits on scope refresh and none on the forced command', async t => {
   const root = await mkdtemp(join(tmpdir(), 'extensor-p03-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -55,14 +80,10 @@ test('P03 the real Sample S cache supplies 100 hits on scope refresh and none on
   }));
 
   const claudeDataDirectory = join(root, 'claude');
-  const source = seedHistory(claudeDataDirectory, cwd);
-  const scope = { home: claudeDataDirectory, root: cwd, workspaceFolders: [{ path: cwd, name: 'root-s' }] };
-  const signal = new AbortController().signal;
-  const { entries } = await discoverHistory('claude-code', scope, signal);
-  assert.equal(entries.length, 1);
-  assert.deepEqual((await readHistory(entries[0], scope, 0, signal))?.messages, [
-    { role: 'user', text: 'VSIX private question' }, { role: 'assistant', text: 'Review API limits. Private note.' }
-  ]);
+  const source = seedHistory({
+    codex: join(root, 'codex-history'), 'claude-code': claudeDataDirectory,
+    'antigravity-app': dataDirectory, agy: join(root, 'cli')
+  }, cwd);
   /** @type {ReturnType<typeof scanRecord>[]} */
   const scans = [];
   async function scan(/** @type {boolean} */ force) {

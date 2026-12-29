@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
-const { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
-const { join } = require('node:path');
+const { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
+const { dirname, join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
 /** @typedef {import('puppeteer-core').Page} Page */
@@ -47,7 +47,10 @@ function createHarness(puppeteer, root, child) {
     const id = 'cmd-' + (++cmdSeq);
     const replyPath = join(root, 'reply.json');
     if (existsSync(replyPath)) unlinkSync(replyPath);
-    writeFileSync(join(root, 'cmd.json'), JSON.stringify({ id, action, ...extra }));
+    // File existence signals readiness to the other process. Publish only complete JSON.
+    const commandPath = join(root, 'cmd.json');
+    writeFileSync(commandPath + '.tmp', JSON.stringify({ id, action, ...extra }));
+    renameSync(commandPath + '.tmp', commandPath);
     const reply = await wait('host reply ' + action, () => {
       if (!existsSync(replyPath)) return null;
       const parsed = JSON.parse(readFileSync(replyPath, 'utf8'));
@@ -203,23 +206,49 @@ async function measureSampleS(h, frame, codexSmall) {
 exports.waitForScan = waitForScan;
 exports.measureSampleS = measureSampleS;
 
-// Unbilled conversation that predates installation. Never touch the user's Claude directory.
-/** @param {string} home @param {string} cwd */
-exports.seedHistory = (home, cwd) => {
+// Unbilled conversations saved before installation, all inside the disposable profile.
+/** @param {Record<'codex' | 'claude-code' | 'antigravity-app' | 'agy', string>} homes @param {string} cwd */
+exports.seedHistory = (homes, cwd) => {
+  /** @type {Map<string, string>} */
+  const originals = new Map();
+  /** @param {string} file @param {object[]} rows */
+  function save(file, rows) {
+    const content = rows.map(row => JSON.stringify(row)).join('\n') + '\n';
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content, { flag: 'wx' });
+    originals.set(file, content);
+  }
   const sessionId = 'bf9f3502-1b41-4255-8049-14c026b9bd78';
-  const dir = join(home, 'projects', 'vsix-fixture');
-  mkdirSync(dir, { recursive: true });
-  const path = join(dir, sessionId + '.jsonl');
-  const base = { sessionId, cwd: realpathSync(cwd), isSidechain: false };
-  const original = [
+  const workspace = realpathSync(cwd);
+  const base = { sessionId, cwd: workspace, isSidechain: false };
+  const answer = 'Review API limits. Private note.';
+  save(join(homes['claude-code'], 'projects', 'vsix-fixture', sessionId + '.jsonl'), [
     { type: 'custom-title', sessionId, customTitle: 'VSIX prior conversation' },
-    { ...base, type: 'user', message: { role: 'user', content: 'VSIX private question' } },
+    { ...base, type: 'user', message: { role: 'user', content: 'VSIX private question claude-code' } },
     { ...base, type: 'assistant', message: { role: 'assistant', content: [
-      { type: 'thinking', thinking: 'not visible' }, { type: 'text', text: 'Review API limits. Private note.' }
+      { type: 'thinking', thinking: 'not visible' }, { type: 'text', text: answer }
     ] } }
-  ].map(row => JSON.stringify(row)).join('\n') + '\n';
-  writeFileSync(path, original, { flag: 'wx' });
-  return { verifyOriginal: () => assert.equal(readFileSync(path, 'utf8'), original, 'Original conversation changed') };
+  ]);
+  save(join(homes.codex, 'sessions', '2026', '11', '02', 'rollout-2026-11-02T09-30-00-' + sessionId + '.jsonl'), [
+    { type: 'session_meta', payload: { id: sessionId, session_id: sessionId, cwd: workspace,
+      source: 'exec', thread_source: 'user', history_mode: 'paginated' } },
+    { type: 'event_msg', payload: { type: 'item_completed', thread_id: sessionId,
+      item: { type: 'UserMessage', content: [{ type: 'text', text: 'VSIX private question codex' }] } } },
+    { type: 'event_msg', payload: { type: 'item_completed', thread_id: sessionId,
+      item: { type: 'AgentMessage', content: [{ type: 'Text', text: answer }] } } }
+  ]);
+  for (const tool of /** @type {const} */ (['antigravity-app', 'agy'])) {
+    const home = homes[tool];
+    save(join(home, 'history.jsonl'), [{ conversationId: sessionId, workspace }]);
+    save(join(home, 'brain', sessionId, '.system_generated', 'logs', 'transcript.jsonl'), [
+      { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+        content: '<USER_REQUEST>VSIX private question ' + tool + '</USER_REQUEST>\n<ADDITIONAL_METADATA>not visible</ADDITIONAL_METADATA>' },
+      { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', content: answer, thinking: 'not visible' }
+    ]);
+  }
+  return { verifyOriginal() {
+    for (const [file, content] of originals) assert.equal(readFileSync(file, 'utf8'), content, 'Original conversation changed');
+  } };
 };
 
 /** @param {Harness['wait']} wait @param {Frame} frame */
@@ -232,18 +261,24 @@ async function checkHistory(wait, frame) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   }, selector, value);
 
-  async function preview() {
-    await click('#btn-open-history');
-    await click('#history-agent-claude-code');
-    await waitText(wait, frame, 'VSIX prior conversation', 'pre-install history list');
+  /** @param {string} agent */
+  async function preview(agent) {
+    await click('#history-agent-' + agent);
+    await wait('pre-install history: ' + agent, () => frame.evaluate(() => !!document.querySelector('#history-item-0')));
     assert.equal(await frame.evaluate(() => !!document.querySelector('.history-message')), false);
+    assert.doesNotMatch(await frame.evaluate(() => document.body.innerText), /VSIX private question|Private note|not visible/);
     await click('#history-item-0');
     await wait('two visible chat messages', () => frame.evaluate(() => document.querySelectorAll('.history-message').length === 2));
     assert.deepEqual(await frame.$$eval('textarea.history-message', fields => fields.map(node => node.value)),
-      ['VSIX private question', 'Review API limits. Private note.']);
+      ['VSIX private question ' + agent, 'Review API limits. Private note.']);
   }
 
-  await preview();
+  await click('#btn-open-history');
+  for (const agent of ['codex', 'antigravity-app', 'agy']) {
+    await preview(agent);
+    await click('#btn-page-back');
+  }
+  await preview('claude-code');
   await click('#history-add');
   await field('#history-name', 'VSIX old chat');
   await field('#history-role', 'API reviewer');
@@ -255,7 +290,8 @@ async function checkHistory(wait, frame) {
   await click('#history-later');
   await waitText(wait, frame, '11 个成员', 'exactly one added member');
 
-  await preview();
+  await click('#btn-open-history');
+  await preview('claude-code');
   await frame.$eval('textarea#history-message-1', field => field.setSelectionRange(0, 'Review API limits.'.length));
   await click('#history-excerpt-1');
   assert.equal(await frame.$eval('textarea#history-draft-body', field => field.value), 'Review API limits.');
@@ -269,7 +305,7 @@ async function checkHistory(wait, frame) {
   await click('[id^="recent-rev-"]');
   await waitText(wait, frame, 'Review API limits.', 'published excerpt only');
   assert.doesNotMatch(await frame.evaluate(() => document.body.innerText), /Private note|VSIX private question|not visible/);
-  return { messages: 2, joined: 1, excerptPublished: true };
+  return { sources: 4, messagesPerConversation: 2, joined: 1, excerptPublished: true };
 }
 
 /** @param {string} selector */
@@ -536,11 +572,18 @@ exports.exerciseVsix = async (puppeteer, root, child, paths) => {
     assert.equal(scansAfterReveal, scansAfter60sHidden + 1, 'Expected exactly 1 catch-up scan on reveal');
 
     await waitText(h.wait, frame, '10 个成员', 'sample S after reveal');
+    // Keep the unbilled Codex fixture separate from the measured 100/1000-file scans.
+    await h.hostCall('updateSetting', { key: 'extensor.usageEnabled', value: false });
+    await h.wait('usage disabled', () => frame.evaluate(() => document.getElementById('usage-main')?.hidden));
+    const scansBeforeHistory = (await h.hostCall('metrics')).scanCount;
+    await h.hostCall('updateSetting', { key: 'extensor.codexDataDir', value: join(root, 'codex-history') });
     const history = await checkHistory(h.wait, frame);
+    const historyScans = (await h.hostCall('metrics')).scanCount - scansBeforeHistory;
+    assert.equal(historyScans, 0, 'History triggered a usage scan with usage disabled');
     assert.deepEqual(h.errors, [], 'Webview/page errors in installed VSIX: ' + JSON.stringify(h.errors));
 
     return {
-      history,
+      history: { ...history, usageScans: historyScans },
       p01: { coldInteractiveMs, totalColdWithListMs: p01TotalColdMs },
       p02: { warmOpen: stats(warmOpenSamples), tabClick: stats(tabClickSamples) },
       p03: {
