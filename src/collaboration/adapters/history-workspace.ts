@@ -15,20 +15,36 @@ type Projects = Map<string, string[]>;
 
 function workspacePath(bytes: Buffer | number | undefined) {
   if (!Buffer.isBuffer(bytes) || bytes.length > 4096) throw Error();
-  let value = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  // The usage decoder accepts remote URLs. They cannot prove ownership of a local history.
-  if (/^file:\/\//i.test(value)) {
-    if (/[?#]/.test(value) || /[\\/]\.\.?(?:[\\/]|$)/.test(decodeURIComponent(value))) throw Error();
-    value = fileURLToPath(value);
-  }
-  if (!local(value) || (process.platform === 'win32' && /[:*?"<>|]/.test(value.slice(2)))) throw Error();
-  return canonical(value);
+  const path = localWorkspace(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  if (!path) throw Error();
+  return path;
 }
 
-function decodePaths(data: Uint8Array) {
+// The prompt index and database must apply the same rules before URL parsing
+// can normalize away a traversal. A malformed row cannot poison other projects.
+export function localWorkspace(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 4096) return '';
+  let path = value;
+  if (/^file:\/\//i.test(value)) {
+    try {
+      if (/[?#\x00-\x1f]/.test(value) || /[\\/]\.\.?(?:[\\/]|$)/.test(decodeURIComponent(value))) return '';
+      path = fileURLToPath(value);
+    } catch { return ''; }
+  }
+  if (!local(path) || (process.platform === 'win32' && /[:*?"<>|]/.test(path.slice(2)))) return '';
+  return canonical(path);
+}
+
+function decodePaths(data: Uint8Array, id: string) {
   // Antigravity's trajectory_metadata_blob stores workspace folders in 1.1,
   // with a Git root in 1.2 and legacy workspace URIs in 7.
   const root = fields(data);
+  // In agy 1.6.4 field 6 is the root conversation ID. A child also has
+  // a parent (5), a spawn spec (8) and nesting depth (17). Legacy logs may
+  // omit the root ID, but a contradictory identity must never be ignored.
+  const roots = root.get(6);
+  if (roots && (roots.length !== 1 || !Buffer.isBuffer(roots[0]) || !roots[0].equals(Buffer.from(id)))) return [];
+  if (root.has(5) || root.has(8) || root.get(17)?.some(depth => depth !== 0)) return [];
   const folders = root.get(1);
   const paths = folders ?? root.get(7) ?? [];
   if (paths.length > 32) return [];
@@ -94,7 +110,7 @@ export async function readWorkspaceEvidence(request: unknown): Promise<Projects>
         let data;
         try { data = readMetadata(db); } finally { db.close(); }
         if (!data || await sidecars(file) !== prior) return [];
-        return decodePaths(data);
+        return decodePaths(data, id);
       });
       for (const path of paths) remaining -= Buffer.byteLength(path);
       if (remaining < 0) break;

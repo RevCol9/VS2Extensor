@@ -2,12 +2,11 @@ import { createHash } from 'node:crypto';
 import { lstat, opendir, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { isConversationId } from './antigravity-event';
 import { canonical, currentUser, rolloutScope } from './codex-file';
 import type { HistoryDirectory, HistoryEntry, HistoryPage, HistoryScope, HistoryTool } from './history';
 import { addMessage, checkedFile, displayTitle, group, local, owned, rows, stamp } from './history-jsonl';
-import { historyWorkspaces } from './history-workspace';
+import { historyWorkspaces, localWorkspace } from './history-workspace';
 import { ownedPaths } from './history-owners';
 
 type GoogleTool = 'antigravity-app' | 'agy';
@@ -39,9 +38,43 @@ async function resolveSource(tool: GoogleTool, scope: HistoryScope) {
   return { home: source.directory, root: source.project, installation };
 }
 
+async function optionalStat(file: string) {
+  return lstat(file, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+}
+
+// Both logs can be present for one conversation. Only an absent compact log
+// allows selecting the full log. Do not bypass invalid contents or ownership.
+async function transcript(logs: string) {
+  const compact = join(logs, 'transcript.jsonl');
+  const info = await optionalStat(compact);
+  if (info) return { file: compact, stat: info };
+  const file = join(logs, 'transcript_full.jsonl');
+  return { file, stat: await lstat(file, { bigint: true }) };
+}
+
+// Without a readable text log, report only the presence of local records.
+// No prompt, database, or filename is exposed to the sidebar.
+async function hasRecords(home: string, signal: AbortSignal) {
+  const index = await optionalStat(join(home, 'history.jsonl'));
+  if (index?.isFile() && index.size > 0n) return true;
+  const directory = join(home, 'conversations');
+  const info = await optionalStat(directory);
+  if (!info?.isDirectory() || !owned(info) || canonical(await realpath(directory)) !== directory) return false;
+  let remaining = 4096;
+  for await (const entry of await opendir(directory)) {
+    signal.throwIfAborted();
+    if (--remaining < 0) break;
+    if (entry.isFile() && /\.(?:db|pb)$/.test(entry.name) && isConversationId(entry.name.slice(0, -3))) return true;
+  }
+  return false;
+}
+
 async function transcripts(home: string, signal: AbortSignal) {
   const brain = join(home, 'brain');
-  const info = await lstat(brain, { bigint: true });
+  const info = await optionalStat(brain);
+  if (!info) return;
   if (!info.isDirectory() || !owned(info) || canonical(await realpath(brain)) !== brain) throw Error();
   const files: Candidate[] = [];
   let remaining = 4096;
@@ -50,9 +83,8 @@ async function transcripts(home: string, signal: AbortSignal) {
     signal.throwIfAborted();
     if (--remaining < 0) { incomplete = true; break; }
     if (!dir.isDirectory() || !isConversationId(dir.name)) continue;
-    const file = join(brain, dir.name, '.system_generated', 'logs', 'transcript.jsonl');
     try {
-      const stat = await lstat(file, { bigint: true });
+      const { file, stat } = await transcript(join(brain, dir.name, '.system_generated', 'logs'));
       if (canonical(await realpath(file)) !== file) throw Error();
       files.push({ id: dir.name, file, stamp: stamp(stat), modifiedMs: Number(stat.mtimeMs) });
     } catch {
@@ -63,12 +95,6 @@ async function transcripts(home: string, signal: AbortSignal) {
   return { files: files.slice(0, 512), incomplete: incomplete || files.length > 512 };
 }
 
-function pathOf(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  const path = value.startsWith('file:') ? fileURLToPath(value) : value;
-  return local(path) ? canonical(path) : '';
-}
-
 // The prompt index and the desktop database are independent evidence. Never use
 // the prompt's display text as a title or infer a workspace from the directory name.
 async function projects(home: string, files: Candidate[], workerPath: string | undefined, signal: AbortSignal) {
@@ -77,9 +103,7 @@ async function projects(home: string, files: Candidate[], workerPath: string | u
   const ids = files.map(item => item.id);
   const file = join(home, 'history.jsonl');
   const wanted = new Set(ids);
-  const info = await lstat(file, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error;
-  });
+  const info = await optionalStat(file);
   if (process.platform === 'win32') {
     const brain = join(home, 'brain');
     const paths = files.map(({ file, id }) => [join(brain, id), dirname(dirname(file)), dirname(file), file]);
@@ -96,7 +120,7 @@ async function projects(home: string, files: Candidate[], workerPath: string | u
         const id = row.conversationId;
         if (typeof id !== 'string' || !wanted.has(id)) continue;
         const paths = index.get(id) ?? new Set<string>();
-        paths.add(matches(row, id) ? pathOf(row.workspace) : '');
+        paths.add(matches(row, id) ? localWorkspace(row.workspace) : '');
         index.set(id, paths);
       }
     });
@@ -105,7 +129,7 @@ async function projects(home: string, files: Candidate[], workerPath: string | u
   for (const [id, paths] of database) {
     const found = index.get(id) ?? new Set<string>();
     if (!paths.length) found.add('');
-    for (const path of paths) found.add(pathOf(path));
+    for (const path of paths) found.add(path);
     index.set(id, found);
   }
   return index;
@@ -113,6 +137,15 @@ async function projects(home: string, files: Candidate[], workerPath: string | u
 
 function explicit(row: Record<string, unknown>) {
   return row.type === 'USER_INPUT' && row.source === 'USER_EXPLICIT';
+}
+
+// agy 1.6.4 wraps the prompt and appends workspace and model context to the same content.
+// Never fall back to displaying a truncated envelope as plain text.
+function visibleInput(content: string) {
+  const request = /^<USER_REQUEST>(?:\r?\n)?([\s\S]*?)(?:\r?\n)?<\/USER_REQUEST>/.exec(content);
+  const text = request ? request[1] : content;
+  if (/<\/?(?:USER_REQUEST|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)\b/.test(text)) return;
+  return text;
 }
 
 function matches(row: Record<string, unknown>, id: string) {
@@ -132,6 +165,10 @@ export async function discoverAntigravity(
     if (!source) throw Error();
     const { home, root, installation } = source;
     const result = await transcripts(home, signal);
+    if (!result?.files.length && await hasRecords(home, signal)) {
+      return { entries, incomplete: false, unavailable: 'metadata' };
+    }
+    if (!result) throw Error();
     const directory: HistoryDirectory = { entries, incomplete: result.incomplete };
     const describe = async (item: Candidate, paths: Set<string> | undefined, cancel: AbortSignal) => {
       const cwd = paths?.size === 1 ? paths.values().next().value : undefined;
@@ -146,13 +183,17 @@ export async function discoverAntigravity(
       else if (!cwd || !project) entry.issue = 'unverified';
       else if (project !== root) entry.issue = 'other-project';
       else {
-        const valid = await checkedFile(item, cancel, async (handle, size) => {
+        const issue = await checkedFile(item, cancel, async (handle, size) => {
           for await (const { row } of rows(handle, Math.min(size, 128 * 1024), 0, cancel, true)) {
-            return row.step_index === 0 && explicit(row) && matches(row, item.id);
+            if (row.step_index !== 0 || typeof row.type !== 'string' || typeof row.source !== 'string') {
+              return 'unsupported' as const;
+            }
+            if (!explicit(row) || !matches(row, item.id)) return 'unverified' as const;
+            return;
           }
-          return false;
-        }).catch(() => false);
-        if (!valid) entry.issue = 'unverified';
+          return 'unsupported' as const;
+        }).catch(() => 'unsupported' as const);
+        if (issue) entry.issue = issue;
         else evidence.set(entry, { ...item, tool, home, project, cwd });
       }
       return entry;
@@ -179,7 +220,7 @@ export async function discoverAntigravity(
 }
 
 export async function readAntigravity(
-  entry: HistoryEntry, scope: HistoryScope, offset: number, signal: AbortSignal
+  entry: HistoryEntry, scope: HistoryScope, offset: number, signal: AbortSignal, verify = false
 ): Promise<HistoryPage | undefined> {
   const item = evidence.get(entry);
   if (!item || entry.issue || signal.aborted || (offset !== 0 && item.next !== offset)) return;
@@ -189,6 +230,7 @@ export async function readAntigravity(
         entry.source.nativeSessionId !== item.id || entry.source.installationId !== source.installation ||
         entry.source.adapterId !== item.tool || entry.source.nativeAgentId !== null ||
         entry.source.environmentId !== 'local:' + process.platform || entry.project !== item.project) return;
+    if ((await transcript(dirname(item.file))).file !== item.file) return;
     const current = await projects(item.home, [item], scope.workerPath, signal);
     const paths = current.get(item.id);
     const cwd = item.cwd;
@@ -205,16 +247,24 @@ export async function readAntigravity(
             (expected !== undefined && expected !== step) || (step === 0 && !explicit(row))) throw Error();
         expected = step + 1;
         const role = explicit(row) ? 'user' : row.type === 'PLANNER_RESPONSE' && row.source === 'MODEL' ? 'assistant' : undefined;
-        if (!role || typeof row.content !== 'string' || !row.content.trim()) continue;
+        if (!role) continue;
         if (row.status !== 'DONE') { page.incomplete = true; continue; }
+        // A planner step can contain only tool calls or thinking.
+        if (typeof row.content !== 'string' || !row.content.trim()) {
+          if (role === 'user' || row.content != null && typeof row.content !== 'string') page.incomplete = true;
+          continue;
+        }
         if (Array.isArray(row.truncated_fields) && row.truncated_fields.includes('content')) page.incomplete = true;
+        const text = role === 'user' ? visibleInput(row.content) : row.content;
+        if (!text?.trim()) { page.incomplete = true; continue; }
         // The first read also validates the rest of this snapshot. Ignore tools, thoughts and all implicit prompts.
-        if (!addMessage(page, { role, text: row.content }, position) && offset !== 0) break;
+        if (!addMessage(page, { role, text }, position) && offset !== 0) break;
       }
       if (!page.messages.length) page.incomplete = true;
       return page;
     });
-    item.next = page.next;
+    if (signal.aborted) return;
+    if (!verify) item.next = page.next;
     return page;
   } catch { return; }
 }
@@ -222,5 +272,5 @@ export async function readAntigravity(
 export async function verifyAntigravity(
   entry: HistoryEntry, scope: HistoryScope, signal: AbortSignal
 ): Promise<boolean> {
-  return !!await readAntigravity(entry, scope, 0, signal);
+  return !!await readAntigravity(entry, scope, 0, signal, true);
 }

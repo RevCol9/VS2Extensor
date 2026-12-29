@@ -35,9 +35,8 @@ async function fixture(t) {
   const project = join(home, '中文 #1');
   /** @param {string} id */
   const path = id => join(conversations, id + '.db');
-  /** @param {Buffer} metadata */
-  function add(metadata) {
-    const id = randomUUID();
+  /** @param {Buffer} metadata @param {string} [id] */
+  function add(metadata, id = randomUUID().toString()) {
     const db = new DatabaseSync(path(id));
     try {
       db.exec('CREATE TABLE trajectory_metadata_blob(id PRIMARY KEY, data)');
@@ -113,6 +112,25 @@ test('directory aliases and cancellation never supply project evidence', async t
   const abort = new AbortController();
   abort.abort();
   assert.equal((await historyWorkspaces(home, [id], abort.signal, worker)).size, 0);
+});
+
+test('agy database identity rejects renamed roots and child metadata before a transcript can be trusted', async t => {
+  const { home, conversations, project, add } = await fixture(t);
+  await mkdir(conversations);
+  const id = randomUUID();
+  const workspace = field(1, field(1, project));
+  const root = Buffer.concat([workspace, field(6, id)]);
+  add(root, id);
+  const blocked = [
+    add(root), // An unchanged copy with a new filename still belongs to the original root.
+    add(Buffer.concat([workspace, field(5, id)])),
+    add(Buffer.concat([workspace, field(8, field(1, 'self'))])),
+    add(Buffer.concat([workspace, Buffer.from([0x88, 1, 1])])), // Field 17, depth 1.
+    add(Buffer.concat([workspace, field(6, id), field(6, randomUUID())]))
+  ];
+  const result = await historyWorkspaces(home, [id, ...blocked], signal, worker);
+  assert.deepEqual(result.get(id), [project]);
+  for (const child of blocked) assert.deepEqual(result.get(child), []);
 });
 
 test('a changed database cannot be read under an earlier check of its identity', async t => {

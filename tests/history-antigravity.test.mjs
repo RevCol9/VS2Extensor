@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { discoverHistory, readHistory, verifyHistory } from '../src/collaboration/adapters/history';
@@ -71,6 +72,33 @@ test('ambiguous projects, nested agents and foreign transcript references never 
   assert.equal((await list()).entries[0].issue, 'unverified');
 });
 
+test('agy 1.6.4 exposes only the user request from the native envelope, never its appended context', async t => {
+  const { scope, file, user, assistant } = await fixture(t);
+  const request = '<USER_REQUEST>\n  pagination?\nnext line  \n</USER_REQUEST>\n' +
+    '<ADDITIONAL_METADATA>private path</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>private model</USER_SETTINGS_CHANGE>';
+  await writeFile(file, jsonl([
+    { ...user, content: request },
+    { ...assistant, content: undefined },
+    { ...assistant, step_index: 2 },
+    { ...user, step_index: 3, content: '<USER_REQUEST>\r\nsecond\r\n</USER_REQUEST>' }
+  ]));
+  const list = () => discoverHistory('agy', scope, signal);
+  const page = await readHistory((await list()).entries[0], scope, 0, signal);
+  assert.deepEqual(page, { messages: [
+    { role: 'user', text: '  pagination?\nnext line  ' },
+    { role: 'assistant', text: 'use next' },
+    { role: 'user', text: 'second' }
+  ], incomplete: false });
+  await writeFile(file, jsonl([
+    { ...user, content: '<USER_REQUEST>\nmissing closing tag\n<ADDITIONAL_METADATA>private' },
+    { ...user, step_index: 1, content: '<USER_SETTINGS_CHANGE>private</USER_SETTINGS_CHANGE>' },
+    { ...assistant, step_index: 2 }
+  ]));
+  assert.deepEqual(await readHistory((await list()).entries[0], scope, 0, signal), {
+    messages: [{ role: 'assistant', text: 'use next' }], incomplete: true
+  });
+});
+
 test('Google conversation pages exclude implicit instructions, incomplete steps and later file replacements', async t => {
   const { scope, file, user, assistant } = await fixture(t);
   await writeFile(file, jsonl(Array.from({ length: 22 }, (_, i) => ({
@@ -87,6 +115,41 @@ test('Google conversation pages exclude implicit instructions, incomplete steps 
   assert.equal(second?.incomplete, true);
   await writeFile(file, 'bad data');
   assert.equal(await readHistory(item, scope, page.next, signal), undefined);
+});
+
+test('full-only Google logs are supported without double-counting or falling back around unsafe files', async t => {
+  const { scope, file, rows } = await fixture(t);
+  const full = join(dirname(file), 'transcript_full.jsonl');
+  await rename(file, full);
+  const list = () => discoverHistory('agy', scope, signal);
+  const directory = await list();
+  assert.equal(directory.entries.length, 1);
+  const entry = directory.entries[0];
+  assert.equal((await readHistory(entry, scope, 0, signal))?.messages.length, 2);
+  await writeFile(file, jsonl(rows));
+  assert.equal(await verifyHistory(entry, scope, signal), false);
+  assert.equal((await list()).entries.length, 1);
+  await writeFile(file, 'invalid\n');
+  const broken = (await list()).entries[0];
+  assert.equal(broken.issue, 'unsupported');
+  assert.equal(await verifyHistory(broken, scope, signal), false);
+});
+
+test('verifying a Google selection before joining keeps the next page and marks cleared turns incomplete', async t => {
+  const { scope, file, user, assistant } = await fixture(t);
+  const complete = Array.from({ length: 34 }, (_, i) => ({
+    ...(i % 2 ? assistant : user), step_index: i, content: 'turn ' + i
+  }));
+  await writeFile(file, jsonl([...complete, { ...user, step_index: 34, status: 'CLEARED', content: undefined }]));
+  const entry = (await discoverHistory('agy', scope, signal)).entries[0];
+  const first = await readHistory(entry, scope, 0, signal);
+  assert.ok(first?.next);
+  const second = await readHistory(entry, scope, first.next, signal);
+  assert.ok(second?.next);
+  assert.equal(await verifyHistory(entry, scope, signal), true);
+  const last = await readHistory(entry, scope, second.next, signal);
+  assert.deepEqual(last?.messages.map(msg => msg.text), ['turn 32', 'turn 33']);
+  assert.equal(last?.incomplete, true);
 });
 
 test('an Antigravity desktop conversation can prove its project without a prompt history index', async t => {
@@ -112,4 +175,45 @@ test('an Antigravity desktop conversation can prove its project without a prompt
   assert.deepEqual(await readFile(file), before);
   await writeFile(file + '-wal', 'uncommitted');
   assert.equal(await verifyHistory(item, scope, signal), false);
+});
+
+test('metadata-only Google histories explain the lack of transcripts without exposing the index', async t => {
+  const { scope, id, file, history } = await fixture(t);
+  await rm(file);
+  const empty = { entries: [], incomplete: false, unavailable: 'metadata' };
+  assert.deepEqual(await discoverHistory('agy', scope, signal), empty);
+  const conversations = join(scope.home, 'conversations');
+  await mkdir(conversations);
+  await Promise.all([
+    rm(history), rm(join(scope.home, 'brain'), { recursive: true }),
+    writeFile(join(conversations, id + '.db'), 'private conversation')
+  ]);
+  assert.deepEqual(await discoverHistory('antigravity-app', scope, signal), empty);
+  await rm(join(conversations, id + '.db'));
+  assert.equal((await discoverHistory('antigravity-app', scope, signal)).unavailable, 'unavailable');
+});
+
+test('malformed project URIs block only their own Google conversation and cannot hide traversal', async t => {
+  const { scope, id, file, history, prompt, rows } = await fixture(t);
+  const other = randomUUID();
+  const foreign = file.replace(id, other);
+  await mkdir(dirname(foreign), { recursive: true });
+  const workspace = pathToFileURL(scope.root).href;
+  await Promise.all([writeFile(foreign, jsonl(rows)), writeFile(history, jsonl([
+    { ...prompt, workspace }, { ...prompt, conversationId: other, workspace: 'file:///junk%ZZ' }
+  ]))]);
+  const list = () => discoverHistory('antigravity-app', scope, signal);
+  const first = await list();
+  assert.equal(first.entries.length, 2);
+  const selected = first.entries.find(item => item.source.nativeSessionId === id);
+  assert.ok(selected && !selected.issue);
+  assert.equal((await readHistory(selected, scope, 0, signal))?.messages[0]?.text, 'pagination?');
+  assert.equal(first.entries.find(item => item.source.nativeSessionId === other)?.issue, 'unverified');
+  await writeFile(history, jsonl([
+    { ...prompt, workspace: workspace + '/nested/%2e%2e' },
+    { ...prompt, conversationId: other, workspace: workspace + '?redirect' }
+  ]));
+  const second = await list();
+  assert.deepEqual(second.entries.map(item => item.issue), ['unverified', 'unverified']);
+  assert.equal(await verifyHistory(selected, scope, signal), false);
 });
