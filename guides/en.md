@@ -25,7 +25,7 @@ For English, set `extensor.language` to `en` in VS Code settings. The default is
 
 - Codex previews locally saved user and assistant messages, including those from non-interactive commands. A fork shows only the messages stored in its own file. Non-interactive sessions are ineligible for terminal pairing.
 - Claude Code profiles correspond to root sessions. Forks may include earlier turns. Check the identifier before adding a chat if several share a name.
-- Antigravity desktop and agy CLI use separate histories. Each needs a local transcript and a verifiable project. Messages may be unavailable if the tool has only usage records, is still writing to its database or lists multiple projects for a conversation.
+- Antigravity desktop and agy CLI use separate histories. Each needs a local transcript and a verifiable project. Messages may be unavailable if the tool has only usage records, is still writing to its database or lists multiple projects for a conversation. If the desktop app rewrites a step, the preview skips every version of that step and marks the conversation as incomplete.
 
 Each page shows up to 20 conversations or 16 messages. Selections expire after 10 minutes. If the source changes, choose **Refresh list** and select the chat again. New messages stay private. Unlinking a profile leaves the original conversation and published agreements intact.
 

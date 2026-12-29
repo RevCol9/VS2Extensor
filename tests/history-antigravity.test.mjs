@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { discoverHistory, readHistory, verifyHistory } from '../src/collaboration/adapters/history';
+import { ownWindowsFixture } from './fixtures/windows-owner.mjs';
 
 const signal = new AbortController().signal;
 
@@ -32,8 +33,9 @@ async function fixture(t) {
   const tool = { step_index: 2, source: 'SYSTEM', type: 'RUN_COMMAND', content: 'private result', status: 'DONE' };
   const rows = [user, assistant, tool];
   await Promise.all([writeFile(file, jsonl(rows)), writeFile(history, jsonl([prompt]))]);
+  await ownWindowsFixture(dir, [file, history]);
   const scope = { home, root, workspaceFolders: [{ path: root }], workerPath: resolve('dist/pairing-worker.cjs') };
-  return { scope, file, history, prompt, rows, user, assistant, id };
+  return { dir, scope, file, history, prompt, rows, user, assistant, id };
 }
 
 test('Antigravity and agy use separate identities and only show explicit user and visible model text', async t => {
@@ -118,7 +120,7 @@ test('Google conversation pages exclude implicit instructions, incomplete steps 
 });
 
 test('full-only Google logs are supported without double-counting or falling back around unsafe files', async t => {
-  const { scope, file, rows } = await fixture(t);
+  const { dir, scope, file, rows } = await fixture(t);
   const full = join(dirname(file), 'transcript_full.jsonl');
   await rename(file, full);
   const list = () => discoverHistory('agy', scope, signal);
@@ -127,6 +129,7 @@ test('full-only Google logs are supported without double-counting or falling bac
   const entry = directory.entries[0];
   assert.equal((await readHistory(entry, scope, 0, signal))?.messages.length, 2);
   await writeFile(file, jsonl(rows));
+  await ownWindowsFixture(dir, [file]);
   assert.equal(await verifyHistory(entry, scope, signal), false);
   assert.equal((await list()).entries.length, 1);
   await writeFile(file, 'invalid\n');
@@ -153,7 +156,7 @@ test('verifying a Google selection before joining keeps the next page and marks 
 });
 
 test('an Antigravity desktop conversation can prove its project without a prompt history index', async t => {
-  const { scope, history, id } = await fixture(t);
+  const { dir: base, scope, history, id } = await fixture(t);
   await rm(history);
   const dir = join(scope.home, 'conversations');
   await mkdir(dir);
@@ -166,6 +169,7 @@ test('an Antigravity desktop conversation can prove its project without a prompt
     db.exec('CREATE TABLE trajectory_metadata_blob(id TEXT PRIMARY KEY, data BLOB)');
     db.prepare("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)").run(Buffer.concat([Buffer.from([58, ...len]), path]));
   } finally { db.close(); }
+  await ownWindowsFixture(base, [file]);
   const before = await readFile(file);
   const result = await discoverHistory('antigravity-app', scope, signal);
   const item = result.entries[0];
@@ -194,7 +198,7 @@ test('metadata-only Google histories explain the lack of transcripts without exp
 });
 
 test('malformed project URIs block only their own Google conversation and cannot hide traversal', async t => {
-  const { scope, id, file, history, prompt, rows } = await fixture(t);
+  const { dir, scope, id, file, history, prompt, rows } = await fixture(t);
   const other = randomUUID();
   const foreign = file.replace(id, other);
   await mkdir(dirname(foreign), { recursive: true });
@@ -202,6 +206,7 @@ test('malformed project URIs block only their own Google conversation and cannot
   await Promise.all([writeFile(foreign, jsonl(rows)), writeFile(history, jsonl([
     { ...prompt, workspace }, { ...prompt, conversationId: other, workspace: 'file:///junk%ZZ' }
   ]))]);
+  await ownWindowsFixture(dir, [foreign]);
   const list = () => discoverHistory('antigravity-app', scope, signal);
   const first = await list();
   assert.equal(first.entries.length, 2);
@@ -216,4 +221,50 @@ test('malformed project URIs block only their own Google conversation and cannot
   const second = await list();
   assert.deepEqual(second.entries.map(item => item.issue), ['unverified', 'unverified']);
   assert.equal(await verifyHistory(selected, scope, signal), false);
+});
+
+test('desktop compact logs omit rewritten steps across pages and require refresh after append', async t => {
+  const { scope, file, user, assistant, rows } = await fixture(t);
+  const turns = Array.from({ length: 22 }, (_, i) => ({
+    ...(i % 2 ? assistant : user), step_index: i, content: 'turn ' + i
+  }));
+  await writeFile(file, jsonl([
+    ...turns, { ...user, step_index: 2, content: 'replacement' },
+    { ...rows[2], step_index: 18 }, { ...assistant, step_index: 19, status: 'CLEARED' },
+    { ...assistant, step_index: 22, content: 'after edits' }
+  ]));
+  const discover = async () => (await discoverHistory('antigravity-app', scope, signal)).entries[0];
+  const entry = await discover();
+  const page = await readHistory(entry, scope, 0, signal);
+  assert.ok(page?.incomplete && page.next);
+  assert.equal(page.messages.length, 16);
+  assert.equal(await verifyHistory(entry, scope, signal), true);
+  const tail = await readHistory(entry, scope, page.next, signal);
+  assert.ok(tail?.incomplete && tail.next === undefined);
+  assert.deepEqual([...page.messages, ...tail.messages].map(m => m.text),
+    [...turns.filter(row => ![2, 18, 19].includes(row.step_index)).map(row => row.content), 'after edits']);
+  await appendFile(file, jsonl([{ ...user, step_index: 23, content: 'new turn' }]));
+  assert.equal(await verifyHistory(entry, scope, signal), false);
+  assert.equal(await readHistory(entry, scope, 0, signal), undefined);
+  const updated = await discover();
+  assert.deepEqual(updated.source, entry.source);
+  const refreshed = await readHistory(updated, scope, 0, signal);
+  assert.ok(refreshed?.next);
+  const end = await readHistory(updated, scope, refreshed.next, signal);
+  assert.equal(end?.messages.at(-1)?.text, 'new turn');
+});
+
+test('desktop rewrites never excuse missing steps, root resets or conflicting identities', async t => {
+  const { scope, file, user, assistant, rows } = await fixture(t);
+  for (const bad of [
+    user, { ...assistant, step_index: -1 }, { ...assistant, step_index: 4 },
+    { ...assistant, rootConversationId: randomUUID() }, { ...assistant, parentConversationId: randomUUID() }
+  ]) {
+    await writeFile(file, jsonl([...rows, assistant, bad]));
+    const item = (await discoverHistory('antigravity-app', scope, signal)).entries[0];
+    assert.equal(await readHistory(item, scope, 0, signal), undefined);
+  }
+  await writeFile(file, jsonl([...rows, assistant]));
+  const cli = (await discoverHistory('agy', scope, signal)).entries[0];
+  assert.equal(await readHistory(cli, scope, 0, signal), undefined);
 });

@@ -23,6 +23,7 @@ interface Evidence extends Candidate {
   project: string;
   cwd: string;
   next?: number;
+  rewritten?: ReadonlySet<number>;
 }
 const evidence = new WeakMap<HistoryEntry, Evidence>();
 
@@ -237,34 +238,55 @@ export async function readAntigravity(
     if (paths?.size !== 1 || !paths.has(cwd) || group(cwd, scope) !== source.root ||
         canonical(await realpath(cwd)) !== cwd) return;
 
+    const rewritten = new Set<number>();
+    const desktopLog = item.tool === 'antigravity-app' && item.file === join(dirname(item.file), 'transcript.jsonl');
     const page = await checkedFile(item, signal, async (handle, size) => {
       if (size > 128 * 1024 * 1024) throw Error();
-      const page: HistoryPage = { messages: [], incomplete: false };
-      let expected = offset === 0 ? 0 : undefined;
-      for await (const { row, offset: position } of rows(handle, size, offset, signal)) {
-        const step = row.step_index;
-        if (!matches(row, item.id) || typeof step !== 'number' || !Number.isSafeInteger(step) ||
-            (expected !== undefined && expected !== step) || (step === 0 && !explicit(row))) throw Error();
-        expected = step + 1;
-        const role = explicit(row) ? 'user' : row.type === 'PLANNER_RESPONSE' && row.source === 'MODEL' ? 'assistant' : undefined;
-        if (!role) continue;
-        if (row.status !== 'DONE') { page.incomplete = true; continue; }
-        // A planner step can contain only tool calls or thinking.
-        if (typeof row.content !== 'string' || !row.content.trim()) {
-          if (role === 'user' || row.content != null && typeof row.content !== 'string') page.incomplete = true;
-          continue;
+      const collect = async (validate: boolean, omit?: ReadonlySet<number>): Promise<HistoryPage> => {
+        const page: HistoryPage = { messages: [], incomplete: !!omit?.size };
+        let expected = 0;
+        for await (const { row, offset: position } of rows(handle, size, offset, signal)) {
+          const step = row.step_index;
+          if (!matches(row, item.id) || typeof step !== 'number' || !Number.isSafeInteger(step) ||
+              step < 0 || (step === 0 && !explicit(row))) throw Error();
+          if (validate) {
+            // Desktop compact logs can rewrite earlier steps, even changing their role.
+            // Require contiguous first appearances and a single, unambiguous root.
+            if (step === expected) expected++;
+            else if (desktopLog && step > 0 && step < expected) {
+              rewritten.add(step);
+              if (rewritten.size > 4096) throw Error();
+              continue;
+            } else throw Error();
+          }
+          if (omit?.has(step)) continue;
+          const role = explicit(row) ? 'user' : row.type === 'PLANNER_RESPONSE' && row.source === 'MODEL' ? 'assistant' : undefined;
+          if (!role) continue;
+          if (row.status !== 'DONE') { page.incomplete = true; continue; }
+          // A planner step can contain only tool calls or thinking.
+          if (typeof row.content !== 'string' || !row.content.trim()) {
+            if (role === 'user' || row.content != null && typeof row.content !== 'string') page.incomplete = true;
+            continue;
+          }
+          if (Array.isArray(row.truncated_fields) && row.truncated_fields.includes('content')) page.incomplete = true;
+          const text = role === 'user' ? visibleInput(row.content) : row.content;
+          if (!text?.trim()) { page.incomplete = true; continue; }
+          if (!addMessage(page, { role, text }, position) && !validate) break;
         }
-        if (Array.isArray(row.truncated_fields) && row.truncated_fields.includes('content')) page.incomplete = true;
-        const text = role === 'user' ? visibleInput(row.content) : row.content;
-        if (!text?.trim()) { page.incomplete = true; continue; }
-        // The first read also validates the rest of this snapshot. Ignore tools, thoughts and all implicit prompts.
-        if (!addMessage(page, { role, text }, position) && offset !== 0) break;
-      }
-      if (!page.messages.length) page.incomplete = true;
-      return page;
+        if (!page.messages.length) page.incomplete = true;
+        return page;
+      };
+      if (offset !== 0) return collect(false, item.rewritten);
+      // An edit at EOF can invalidate a message on the first page. Rebuild only
+      // that page when necessary and carry step numbers, never text, to later pages.
+      const first = await collect(true);
+      return rewritten.size ? collect(false, rewritten) : first;
     });
     if (signal.aborted) return;
-    if (!verify) item.next = page.next;
+    if (!verify) {
+      item.next = page.next;
+      if (offset === 0) item.rewritten = rewritten.size ? rewritten : undefined;
+    }
     return page;
   } catch { return; }
 }
