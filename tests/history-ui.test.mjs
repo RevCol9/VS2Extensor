@@ -30,7 +30,7 @@ async function history(language = 'en', data = { context, groups: [], independen
     node(id).value = value;
     fire(id, event);
   }
-  /** @param {string} type @param {object} data @param {number} [rev] @param {string} [code] */
+  /** @param {string} type @param {object | null} data @param {number} [rev] @param {string} [code] */
   async function reply(type, data, rev = 12, code) {
     const request = ui.messages.at(-1);
     assert.equal(request?.type, 'collab.' + type);
@@ -144,6 +144,94 @@ const snapshot = {
     members: [{ ...linked, agent: 'Codex', counts }]
   }
 };
+
+const other = { ...item, agent: 'antigravity-app', ref: 'other', rootId: undefined,
+  projectLabel: 'Service · D:/work', unavailableReason: 'other-project' };
+
+test('Cross-project preview and joining the current group are separate, retryable decisions', async () => {
+  const ui = await history('zh-CN', snapshot);
+  ui.fire('history-agent-antigravity-app');
+  await ui.reply('listHistory', { items: [other] });
+  assert.equal(ui.node('history-item-0').tagName, 'button');
+  assert.match(ui.node('history-item-0').text, /跨项目预览/);
+  ui.fire('history-item-0');
+  assert.deepEqual(ui.messages.at(-1)?.payload, { ref: other.ref, crossProject: true });
+  await ui.reply('previewHistory', {}, 0, 'CANCELLED');
+  assert.equal(ui.node('history-item-0').disabled, false);
+  assert.doesNotMatch(ui.content(), /CANCELLED|历史消息/);
+  assert.ok(!ui.get('history-add'));
+  ui.fire('history-item-0');
+  await ui.reply('previewHistory', { messages: [{ role: 'user', text: 'secret sentence' }], nextCursor: 'p2' });
+  assert.match(ui.content(), /Service.*跨项目.*Library/);
+  ui.fire('btn-next-history-messages');
+  assert.deepEqual(ui.messages.at(-1)?.payload, { ref: other.ref, crossProject: true, cursor: 'p2' });
+  await ui.reply('previewHistory', { messages: [] });
+  ui.fire('history-add');
+  assert.match(ui.content(), /Library.*单独确认/);
+  assert.equal(ui.node('history-group').value, group.id);
+  ui.fill('history-role', '文档');
+  ui.fire('history-join-form', 'submit');
+  const request = ui.messages.at(-1);
+  assert.deepEqual(request?.payload, {
+    ref: other.ref, groupId: group.id, name: other.title, role: '文档', mode: 'confirm', topics: ['model', 'api']
+  });
+  await ui.reply('joinHistory', {}, 0, 'CANCELLED');
+  assert.match(ui.document.body.text, /已取消/);
+  assert.equal(ui.node('history-role').value, '文档');
+  assert.equal(ui.node('history-join').disabled, false);
+  ui.fire('history-join-form', 'submit');
+  assert.deepEqual(ui.messages.at(-1)?.payload, request?.payload);
+  assert.notEqual(ui.messages.at(-1)?.requestId, request?.requestId);
+  assert.doesNotMatch(JSON.stringify([ui.messages, ui.saved]), /secret sentence|D:\/work|collab\.publish|collab\.selectRoot/);
+});
+
+test('Cross-project preview retains the local profile and group actions for a linked session', async () => {
+  const ui = await history('en', snapshot);
+  ui.fire('history-agent-antigravity-app');
+  await ui.reply('listHistory', { items: [{ ...other, linked }] });
+  assert.ok(ui.node('history-item-0').text.includes(group.name));
+  ui.fire('history-item-0');
+  await ui.reply('previewHistory', { messages: [{ role: 'user', text: 'Private message' }] });
+  assert.equal(ui.node('history-add').text, 'Change group');
+  assert.ok(ui.get('history-profile'));
+  assert.ok(ui.get('history-excerpt-0'));
+  assert.doesNotMatch(JSON.stringify([ui.messages, ui.saved]), /Private message/);
+});
+
+test('An outside project has one separate open button, while an existing workspace root can be selected', async () => {
+  const roots = [{ id: 'root', label: 'Library' }, { id: 'api', label: 'API' }];
+  const ui = await history('en', { ...snapshot, context: { ...context, roots } });
+  ui.fire('history-agent-antigravity-app');
+  await ui.reply('listHistory', { items: [
+    other, { ...other, ref: 'second' }, { ...other, ref: 'third', rootId: 'api', projectLabel: 'API' },
+    { ...other, ref: 'unknown', unavailableReason: 'unverified' }
+  ] });
+  const button = ui.node('history-open-0');
+  assert.match(button.attrs.get('aria-label'), /Open original project.*Service/);
+  assert.equal(ui.node('history-item-0').contains(button), false);
+  assert.equal(ui.node('history-item-1').tagName, 'button');
+  assert.equal(ui.get('history-open-1'), undefined);
+  assert.equal(ui.get('history-open-2'), undefined);
+  assert.equal(ui.get('history-open-3'), undefined);
+  assert.equal(ui.get('history-item-3'), undefined);
+  ui.fire('history-open-0');
+  ui.fire('history-open-0');
+  assert.deepEqual(ui.messages.at(-1)?.payload, { ref: other.ref });
+  assert.equal(ui.messages.filter(m => m.type === 'collab.openHistoryProject').length, 1);
+  await ui.reply('openHistoryProject', null, 0, 'CANCELLED');
+  assert.doesNotMatch(ui.document.body.text, /CANCELLED|Could not open/);
+  assert.equal(button.disabled, false);
+  ui.fire('history-open-0');
+  await ui.reply('openHistoryProject', null, 0, 'INVALID_STATE');
+  assert.match(ui.document.body.text, /Refresh the list/);
+  ui.fire('history-open-0');
+  await ui.reply('openHistoryProject', null);
+  assert.doesNotMatch(ui.document.body.text, /Refresh the list/);
+  assert.equal(ui.messages.some(m => m.type === 'collab.previewHistory'), false);
+  ui.fire('history-switch-2');
+  assert.equal(ui.messages.at(-1)?.type, 'collab.selectRoot');
+  assert.deepEqual(ui.messages.at(-1)?.payload, { rootId: 'api' });
+});
 
 test('Creating a group with an old chat sends one scoped mutation, never a receipt or the original chat', async () => {
   const ui = await history('zh-CN');

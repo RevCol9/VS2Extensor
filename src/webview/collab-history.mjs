@@ -20,6 +20,10 @@ export const collabHistoryScript = localizedScript(t => `
       return state.stack.at(-1)?.page === page && state.context.status === 'ready';
     }
 
+    function otherHistoryProject(item) {
+      return item.unavailableReason === 'other-project';
+    }
+
     async function readHistoryPage(page, cursors, refresh = false) {
       const preview = page.kind === 'historyPreview';
       const cursor = cursors.at(-1);
@@ -27,7 +31,9 @@ export const collabHistoryScript = localizedScript(t => `
       page.data = page.error = undefined;
       page.cursors = cursors;
       renderWorkspace();
-      const payload = preview ? { ref: page.item.ref } : { agent: page.agent, ...(refresh ? { refresh } : {}) };
+      const payload = preview
+        ? { ref: page.item.ref, ...(otherHistoryProject(page.item) && { crossProject: true }) }
+        : { agent: page.agent, ...(refresh ? { refresh } : {}) };
       const res = await sendCollab(preview ? 'collab.previewHistory' : 'collab.listHistory',
         { ...payload, ...(cursor ? { cursor } : {}) });
       if (page.loading !== loading || !historyCurrent(page)) return;
@@ -37,6 +43,11 @@ export const collabHistoryScript = localizedScript(t => `
         if (page.loading !== loading || !historyCurrent(page)) return;
       }
       page.loading = undefined;
+      if (preview && !res.ok && res.error?.code === 'CANCELLED') {
+        popPage();
+        announce(${t('已取消预览。', 'Preview cancelled.')});
+        return;
+      }
       if (!res.ok || res.stateRevision !== state.stateRevision || (preview && page.version !== res.stateRevision)) {
         page.error = historyReadErrors[res.error?.code] || res.error?.message ||
           ${t('协作数据有变化，请更新目录后重试。', 'Collaboration data changed. Refresh the list and try again.')};
@@ -64,6 +75,34 @@ export const collabHistoryScript = localizedScript(t => `
       return true;
     }
 
+    function historyProjectButton(page, { item, index }) {
+      const inWorkspace = item.rootId && state.context.roots.some(r => r.id === item.rootId);
+      const label = inWorkspace ? ${t('切换到此项目', 'Switch to this project')} : ${t('打开原项目', 'Open original project')};
+      const button = inWorkspace
+        ? revisionButton('history-switch-' + index, label,
+          () => requestContextChange(() => refreshCollaboration({ rootId: item.rootId })), 'link-button')
+        : revisionButton('history-open-' + index, label, async trigger => {
+          trigger.disabled = true;
+          setNotice(null);
+          const res = await sendCollab('collab.openHistoryProject', { ref: item.ref });
+          if (!trigger.isConnected || !historyCurrent(page)) return;
+          trigger.disabled = false;
+          if (res.ok) {
+            setNotice('ok', ${t('已请求在新窗口打开原项目', 'Requested a new window for the original project')},
+              ${t('在新窗口打开「会话 → 历史会话」，选择相同来源即可查找对话。', 'In the new window, go to Sessions → Session history and select the same source.')});
+          } else if (res.error?.code === 'CANCELLED') {
+            trigger.focus();
+            announce(${t('已取消打开原项目。', 'Opening the project was cancelled.')});
+          } else {
+            setNotice('warn', ${t('无法打开原项目', 'Could not open the original project')},
+              historyReadErrors[res.error?.code] || ${t('请确认文件夹仍然存在，然后重试。', 'Check that the folder still exists and try again.')});
+          }
+        }, 'link-button');
+      button.setAttribute('aria-label', label + ' · ' + item.projectLabel);
+      if (!inWorkspace) button.title = ${t('在新的 VS Code 窗口打开', 'Open in a new VS Code window')};
+      return button;
+    }
+
     function renderHistory(page, focusHeading) {
       collabMain.append(pageHeader(${t('历史会话', 'Session history')}, focusHeading));
       const sources = element('div', 'btn-row');
@@ -89,17 +128,21 @@ export const collabHistoryScript = localizedScript(t => `
       if (!items.length && !notice) collabMain.append(element('p', 'empty-copy', ${t('没有找到本机会话。', 'No local sessions found.')}));
       const groups = new Map();
       for (const [index, item] of items.entries()) {
-        const key = item.unavailableReason && item.unavailableReason !== 'other-project' ? '' : item.projectLabel;
+        const key = item.unavailableReason && !otherHistoryProject(item) ? '' : item.projectLabel;
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push({ item, index });
       }
       for (const [project, rows] of groups) {
         const group = section(project || ${t('待核对', 'Needs verification')}, String(rows.length));
+        const external = rows.find(({ item }) => otherHistoryProject(item));
+        if (external) group.firstChild.append(historyProjectButton(page, external));
         const list = element('div', 'row-list');
         for (const { item, index } of rows) {
-          const blocked = item.unavailableReason;
-          const row = blocked ? element('div', 'list-row') : revisionButton('history-item-' + index, '', button => {
+          const crossProject = otherHistoryProject(item);
+          const blocked = !crossProject && item.unavailableReason;
+          const row = blocked ? element('div', 'static-row') : revisionButton('history-item-' + index, '', button => {
             const preview = { kind: 'historyPreview', item, version: page.version };
+            setNotice(null);
             pushPage(preview, button);
             return readHistoryPage(preview, []);
           }, 'list-row');
@@ -110,13 +153,12 @@ export const collabHistoryScript = localizedScript(t => `
             const link = item.linked;
             const status = link?.historyLinked ? link.groupName || ${t('独立档案', 'Independent profile')}
               : link ? ${t('可复用已有档案', 'Existing profile available')} : ${t('未关联', 'Not linked')};
-            row.append(element('span', 'field-hint', status));
-          } else if (blocked === 'other-project' && state.context.roots.some(r => r.id === item.rootId)) {
-            row.append(revisionButton('history-switch-' + index, ${t('切换到此项目', 'Switch to this project')},
-              () => requestContextChange(() => refreshCollaboration({ rootId: item.rootId }))));
+            const hint = element('span', 'row-sub');
+            hint.append(element('span', 'field-hint', status));
+            if (crossProject) hint.append(element('span', 'link-button', ${t('跨项目预览', 'Preview across projects')}));
+            row.append(hint);
           } else {
-            const reason = blocked === 'other-project' ? ${t('请先在受信任的工作区打开此项目。', 'Open this project in a trusted workspace first.')}
-              : blocked === 'unsupported' ? historyNotices.unsupported
+            const reason = blocked === 'unsupported' ? historyNotices.unsupported
               : blocked === 'conflict' ? ${t('会话身份或项目归属冲突，无法预览。请在原工具中核对。', 'Conflicting session identities or project folders. Check the session in the original tool.')}
                 : ${t('无法核实项目归属，无法预览。', 'Project could not be verified. Preview unavailable.')};
             row.append(element('span', 'field-hint', reason));
@@ -130,11 +172,15 @@ export const collabHistoryScript = localizedScript(t => `
         cursors => readHistoryPage(page, cursors)));
     }
 
-    function historyIdentity(item) {
+    function historyIdentity(item, joining = false) {
       const card = element('div', 'banner');
       card.append(element('div', 'banner-title', item.title),
         element('div', undefined, historyAgents.get(item.agent) + ' · ' + item.identityLabel),
         element('div', undefined, item.projectLabel));
+      if (!joining && otherHistoryProject(item)) {
+        card.append(element('div', 'banner-title', ${t('跨项目预览 · 当前项目 ', 'Cross-project preview · Current project ')} +
+          state.context.projectLabel));
+      }
       return card;
     }
 
@@ -342,8 +388,12 @@ export const collabHistoryScript = localizedScript(t => `
       const same = linked?.membershipId && linked.groupId === draft.groupId;
       const moving = linked?.membershipId && !same;
       const expired = page.expired || version !== state.stateRevision;
-      collabMain.append(pageHeader(${t('加入协作组', 'Add to group')}, focusHeading), historyIdentity(item),
+      collabMain.append(pageHeader(${t('加入协作组', 'Add to group')}, focusHeading), historyIdentity(item, true),
         element('p', 'empty-copy', ${t('原聊天保持私有。关联不会配对工具、授权读取或标记接收。', 'The chat stays private. Linking does not pair tools, grant access or mark updates as received.')}));
+      if (otherHistoryProject(item)) {
+        collabMain.append(element('div', 'banner warn', ${t('目标项目 ', 'Target project ')} + state.context.projectLabel +
+          ${t('。跨项目入组前，VS Code 会请你单独确认。', '. VS Code will ask you to confirm this cross-project link separately.')}));
+      }
 
       const card = element('section', 'card');
       const form = element('form', 'card-body');
@@ -444,6 +494,7 @@ export const collabHistoryScript = localizedScript(t => `
         if (!historyCurrent(page) || !form.isConnected || submit.disabled || page.saving ||
             state.stateRevision !== version || (moving && !confirmMove.checked)) return;
         page.saving = true;
+        setNotice(null);
         submit.disabled = true;
         for (const field of controls) field.disabled = true;
         page.requestId ??= nextRequestId('history');
@@ -457,6 +508,14 @@ export const collabHistoryScript = localizedScript(t => `
         if (!historyCurrent(page)) return;
         page.saving = false;
         if (!res.ok) {
+          if (res.error?.code === 'CANCELLED') {
+            page.requestId = undefined;
+            setNotice('warn', ${t('已取消入组', 'Joining cancelled')},
+              ${t('已保留填写的内容，可重新确认。', 'Your entries are still here. You can try again.')});
+            renderWorkspace();
+            document.getElementById(moving ? 'history-confirm-move' : 'history-join')?.focus();
+            return;
+          }
           page.expired = ['CONFLICT', 'INVALID_STATE', 'NOT_AUTHORIZED'].includes(res.error?.code);
           if (res.error?.outcome !== 'unknown') page.requestId = undefined;
           setNotice('warn', ${t('未能确认关联', 'Link could not be confirmed')}, res.error?.message || '');
