@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { probeAntigravityEvent, probeAntigravityMcp, probeSessionSeparation } from '../src/collaboration/adapters/probe';
 import { isConversationId } from '../src/collaboration/adapters/antigravity-event';
+import { discoverHistory, readHistory, verifyHistory } from '../src/collaboration/adapters/history';
 
 const exe = process.argv[2];
 if (process.platform !== 'win32' || process.arch !== 'x64' || !exe || !isAbsolute(exe)) {
@@ -230,6 +231,8 @@ async function run(dir: string, acp: boolean) {
       await prompt(a);
     } finally {
       proc.stdin.end();
+      // Give the client time to checkpoint its conversation WAL on EOF.
+      await Promise.race([closed, new Promise(r => setTimeout(r, 3000).unref())]);
       if (proc.exitCode === null) proc.kill();
       await closed;
     }
@@ -248,8 +251,27 @@ async function run(dir: string, acp: boolean) {
       await print(a);
     }
     check(probeSessionSeparation(target, [samples[0], samples[1], samples[2]]) === 'supported', 'A/B/A');
+    const workerPath = fileURLToPath(new URL('../dist/pairing-worker.cjs', import.meta.url));
+    const scope = { home: dataDir, root, workspaceFolders: [{ path: root }], workerPath };
+    const signal = new AbortController().signal;
+    const { entries } = await discoverHistory('agy', scope, signal);
+    const visible = entries.filter(entry => !entry.issue);
+    check(visible.length === 2, 'two history roots');
+    for (const sessionId of new Set(samples.map(s => s.sessionId))) {
+      const entry = visible.find(e => e.source.nativeSessionId === sessionId);
+      check(entry && entry.project === root && await verifyHistory(entry, scope, signal), 'history project');
+      const page = await readHistory(entry, scope, 0, signal);
+      check(page && !page.incomplete && !page.next && page.messages[0]?.role === 'user' &&
+        page.messages.at(-1)?.role === 'assistant' &&
+        page.messages.every(m => m.text === (m.role === 'user' ? 'Probe' : 'Done.')), 'visible history messages');
+    }
+    if (!acp) {
+      const child = entries.find(e => samples.some(s => s.agentId === e.source.nativeSessionId));
+      check(child?.issue && !await verifyHistory(child, scope, signal) &&
+        !await readHistory(child, scope, 0, signal), 'isolated child history');
+    }
     return { entry: acp ? 'acp' : 'print', version, roots: 2, child: !acp, mcpMatches: samples.length,
-      separation: 'observed', markerRevoked: true, extensorDelivery: 'disabled' };
+      separation: 'observed', markerRevoked: true, historyRoots: visible.length, extensorDelivery: 'disabled' };
   } finally {
     model.close();
     model.closeAllConnections();
