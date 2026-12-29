@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFile, lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { listFiles, PackageManager } from '@vscode/vsce';
 
 const allowed = [
+  'package.nls.json', 'package.nls.zh-cn.json',
   'package.json', 'README.md', 'CHANGELOG.md', 'SECURITY.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
   'vendor/agy-core/LICENSE', 'media/activity.svg', 'media/icon.png', 'dist/extension.cjs', 'dist/scan-worker.cjs',
   'dist/collaboration-worker.cjs', 'dist/pairing-worker.cjs', 'dist/context-mcp.cjs'
@@ -23,6 +24,24 @@ async function checkFiles(cwd) {
     assert.ok((await lstat(path)).isFile() && await realpath(path) === path, 'Unexpected link: ' + file);
   }
 }
+
+test('v0.6 module controls have safe defaults and every manifest label is translated', async () => {
+  const [manifest, en, zh] = await Promise.all(['package.json', 'package.nls.json', 'package.nls.zh-cn.json']
+    .map(async file => JSON.parse(await readFile(file, 'utf8'))));
+  const config = manifest.contributes.configuration.properties;
+  for (const key of ['usageEnabled', 'collaborationEnabled', 'includeAntigravity']) {
+    assert.equal(config['extensor.' + key].default, true);
+  }
+  assert.equal(config['extensor.collaborationDataDir'].default, '');
+  assert.equal(config['extensor.collaborationDataDir'].scope, 'machine');
+  assert.equal(config['extensor.language'].default, 'zh-CN');
+  const keys = [...JSON.stringify(manifest).matchAll(/%([\w.]+)%/g)].map(match => match[1]);
+  assert.ok(keys.includes('collaborationDataDir') && keys.includes('usageEnabled'));
+  for (const language of [en, zh]) {
+    assert.deepEqual(Object.keys(language).sort(), [...new Set(keys)].sort());
+    for (const key of keys) assert.ok(language[key].trim());
+  }
+});
 
 test('S01 local VSIX inputs match the release list', () => checkFiles(process.cwd()));
 

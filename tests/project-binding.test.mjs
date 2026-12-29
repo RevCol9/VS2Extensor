@@ -640,6 +640,8 @@ test('07 extension binding survives root reordering, drops removed root, isolate
     ];
     let isTrusted = false;
     let configuredDataDir = dataRoot1;
+    let collaborationDataDir = '';
+    let collaborationEnabled = true;
 
     const workspaceStateStore = new Map();
     // Seed legacy positional selection to verify it is NOT reused for path-based roots.
@@ -679,7 +681,9 @@ test('07 extension binding survives root reordering, drops removed root, isolate
         onDidGrantWorkspaceTrust: (/** @type {Function} */ fn) => { callbacks.trust = fn; return disposable; },
         getConfiguration: () => ({
           get: (/** @type {string} */ key, /** @type {unknown} */ fallback) =>
-            key === 'antigravityDataDir' ? configuredDataDir : fallback
+            key === 'antigravityDataDir' ? configuredDataDir :
+            key === 'collaborationDataDir' ? collaborationDataDir :
+            key === 'collaborationEnabled' ? collaborationEnabled : fallback
         }),
         createFileSystemWatcher: () => ({
           ...disposable,
@@ -867,6 +871,48 @@ test('07 extension binding survives root reordering, drops removed root, isolate
     assert.equal(badDataSnap.data.context.error?.code, 'STORAGE_UNAVAILABLE');
     const badDataCreate = await sendCollab(badDataInit.viewId, 'collab.createGroup', { name: 'ShouldNotWrite' });
     assert.equal(badDataCreate.ok, false);
+
+    // An explicit collaboration directory is independent of all usage directories.
+    const change = (/** @type {string} */ name) => callbacks.config({
+      affectsConfiguration: (/** @type {string} */ key) => key === 'extensor' || key === 'extensor.' + name
+    });
+    collaborationDataDir = dataRoot1;
+    change('collaborationDataDir');
+    const independent = posted.filter(m => m.type === 'collab.init').at(-1);
+    assert.notEqual(independent.viewId, badDataInit.viewId);
+    const original = await sendCollab(independent.viewId, 'collab.snapshot');
+    assert.equal(original.data.groups[0].name, 'RepoAGroup');
+    configuredDataDir = dataRoot2;
+    change('antigravityDataDir');
+    assert.equal(posted.filter(m => m.type === 'collab.init').at(-1).viewId, independent.viewId);
+    assert.equal((await sendCollab(independent.viewId, 'collab.snapshot')).data.groups[0].name, 'RepoAGroup');
+
+    collaborationDataDir = 'bad/relative';
+    change('collaborationDataDir');
+    const invalid = posted.filter(m => m.type === 'collab.init').at(-1);
+    assert.equal((await sendCollab(invalid.viewId, 'collab.snapshot')).data.context.status, 'unavailable');
+    assert.equal((await sendCollab(independent.viewId, 'collab.createGroup', { name: 'late' })).error.code, 'INVALID_VIEW');
+    collaborationDataDir = '';
+    change('collaborationDataDir');
+    const fallback = posted.filter(m => m.type === 'collab.init').at(-1);
+    assert.equal((await sendCollab(fallback.viewId, 'collab.snapshot')).data.groups[0].name, 'Data2Only');
+
+    const beforeDisable = providerRef.collab;
+    collaborationEnabled = false;
+    change('collaborationEnabled');
+    assert.equal(beforeDisable.viewId, undefined);
+    posted.length = 0;
+    callbacks.message({ type: 'ready' });
+    callbacks.message({ protocol: 1, type: 'collab.createGroup', viewId: fallback.viewId,
+      requestId: 'blocked', payload: { name: 'must-not-write' } });
+    await setImmediate();
+    assert.ok(!posted.some(m => m.type.startsWith('collab.')));
+    collaborationEnabled = true;
+    change('collaborationEnabled');
+    const reopened = await openPanel();
+    assert.notEqual(reopened.viewId, fallback.viewId);
+    const reopenedSnapshot = await sendCollab(reopened.viewId, 'collab.snapshot');
+    assert.deepEqual(reopenedSnapshot.data.groups.map((/** @type {any} */ g) => g.name), ['Data2Only']);
   } finally {
     await providerRef?.collab?.dispose?.();
     providerRef?.scanWorker?.dispose?.();

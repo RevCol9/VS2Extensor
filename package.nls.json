@@ -1,0 +1,22 @@
+{
+  "description": "Share project decisions across Codex, Claude Code and Antigravity sessions, verify handoffs, restore context and track local token usage.",
+  "trust": "In Restricted Mode you can view local usage. Project collaboration requires a trusted workspace.",
+  "overview": "Collaboration and usage",
+  "openDashboard": "Open collaboration and usage",
+  "refresh": "Refresh collaboration and usage",
+  "configureDataDirectory": "Configure Antigravity data directory",
+  "usageEnabled": "Scan local usage, monitor enabled sources and show totals in the status bar. Turn off to stop scanning and clear in-memory results.",
+  "collaborationEnabled": "Enable project groups, shared memory and handoffs in trusted workspaces. Turning this off closes the collaboration database and active connections. Save drafts before switching.",
+  "collaborationDataDir": "Existing local directory for collaboration databases. Use an absolute path. Leave empty to keep the existing storage location. Switching directories leaves the original databases in place.",
+  "language": "Choose the Extensor sidebar language. Auto follows the VS Code display language for English or Chinese. Save drafts before switching.",
+  "includeAntigravity": "Include Antigravity desktop usage. The agy CLI setting is independent.",
+  "antigravityDataDir": "Antigravity data directory. Leave empty to use ANTIGRAVITY_APP_DATA_DIR or ~/.gemini/antigravity.",
+  "usageScope": "Limit usage to the current workspace or show all local usage.",
+  "codexDataDir": "Codex data directory. Leave empty to use CODEX_HOME or ~/.codex.",
+  "includeCodex": "Include local Codex session usage records.",
+  "claudeExecutable": "Absolute path to the verified Windows x64 Claude Code CLI for explicit session pairing and pull. Defaults to ~/.local/bin/claude.exe. Independent of usage scanning.",
+  "claudeDataDir": "Claude Code data directory. Leave empty to use CLAUDE_CONFIG_DIR or ~/.claude.",
+  "includeClaude": "Include local Claude Code project session usage records.",
+  "includeCli": "Include local agy CLI usage when the CLI data directory exists.",
+  "refreshIntervalMinutes": "How often the visible dashboard refreshes."
+}

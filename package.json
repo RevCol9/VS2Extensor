@@ -1,7 +1,7 @@
 {
   "name": "extensor",
   "displayName": "Extensor",
-  "description": "在 Codex、Claude Code 和 Antigravity 会话间共享项目记忆、核对交接回执、恢复上下文，按项目查看 Token 用量。",
+  "description": "%description%",
   "version": "0.1.0",
   "publisher": "revcol",
   "repository": {
@@ -45,7 +45,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Local usage overview remains available in restricted mode; project collaboration and local collaboration storage require a trusted workspace."
+      "description": "%trust%"
     }
   },
   "activationEvents": [
@@ -69,7 +69,7 @@
         {
           "type": "webview",
           "id": "extensor.overview",
-          "name": "协作与用量",
+          "name": "%overview%",
           "icon": "media/activity.svg"
         }
       ]
@@ -77,19 +77,19 @@
     "commands": [
       {
         "command": "extensor.openDashboard",
-        "title": "打开协作与用量面板",
+        "title": "%openDashboard%",
         "category": "Extensor",
         "icon": "$(graph)"
       },
       {
         "command": "extensor.refresh",
-        "title": "刷新协作与用量数据",
+        "title": "%refresh%",
         "category": "Extensor",
         "icon": "$(refresh)"
       },
       {
         "command": "extensor.configureDataDirectory",
-        "title": "配置 Antigravity 数据目录",
+        "title": "%configureDataDirectory%",
         "category": "Extensor",
         "icon": "$(settings-gear)"
       }
@@ -106,11 +106,45 @@
     "configuration": {
       "title": "Extensor",
       "properties": {
+        "extensor.usageEnabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "%usageEnabled%"
+        },
+        "extensor.collaborationEnabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "%collaborationEnabled%"
+        },
+        "extensor.collaborationDataDir": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "%collaborationDataDir%"
+        },
+        "extensor.language": {
+          "type": "string",
+          "enum": [
+            "zh-CN",
+            "en",
+            "auto"
+          ],
+          "default": "zh-CN",
+          "scope": "application",
+          "description": "%language%"
+        },
+        "extensor.includeAntigravity": {
+          "type": "boolean",
+          "default": true,
+          "description": "%includeAntigravity%"
+        },
         "extensor.antigravityDataDir": {
           "type": "string",
           "default": "",
           "scope": "machine-overridable",
-          "description": "Antigravity data directory. Leave empty to use ANTIGRAVITY_APP_DATA_DIR or ~/.gemini/antigravity."
+          "description": "%antigravityDataDir%"
         },
         "extensor.usageScope": {
           "type": "string",
@@ -120,47 +154,47 @@
           ],
           "default": "current",
           "scope": "resource",
-          "description": "Limit usage to the current workspace or show all local usage."
+          "description": "%usageScope%"
         },
         "extensor.codexDataDir": {
           "type": "string",
           "default": "",
           "scope": "machine-overridable",
-          "description": "Codex data directory. Leave empty to use CODEX_HOME or ~/.codex."
+          "description": "%codexDataDir%"
         },
         "extensor.includeCodex": {
           "type": "boolean",
           "default": true,
-          "description": "Include local Codex session usage records."
+          "description": "%includeCodex%"
         },
         "extensor.claudeExecutable": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Absolute path to the verified Windows x64 Claude Code CLI for explicit session pairing and pull. Defaults to ~/.local/bin/claude.exe. Independent of usage scanning."
+          "description": "%claudeExecutable%"
         },
         "extensor.claudeDataDir": {
           "type": "string",
           "default": "",
           "scope": "machine-overridable",
-          "description": "Claude Code data directory. Leave empty to use CLAUDE_CONFIG_DIR or ~/.claude."
+          "description": "%claudeDataDir%"
         },
         "extensor.includeClaude": {
           "type": "boolean",
           "default": true,
-          "description": "Include local Claude Code project session usage records."
+          "description": "%includeClaude%"
         },
         "extensor.includeCli": {
           "type": "boolean",
           "default": true,
-          "description": "Include local agy CLI usage when the CLI data directory exists."
+          "description": "%includeCli%"
         },
         "extensor.refreshIntervalMinutes": {
           "type": "number",
           "default": 5,
           "minimum": 1,
           "maximum": 60,
-          "description": "How often the visible dashboard refreshes."
+          "description": "%refreshIntervalMinutes%"
         }
       }
     }

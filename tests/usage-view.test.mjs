@@ -15,8 +15,9 @@ const { outputFiles } = buildSync({
 /**
  * @param {import('node:test').TestContext} t
  * @param {{describeContextSync(): object, handleRawMessage(message: any): Promise<object>}} [collaboration]
+ * @param {Record<string, unknown>} [settings]
  */
-function host(t, collaboration) {
+function host(t, collaboration, settings = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const disposable = { dispose() {} };
   /** @type {Record<string, Function>} */
@@ -26,7 +27,9 @@ function host(t, collaboration) {
     callbacks[name] = fn;
     return disposable;
   };
-  const status = { ...disposable, text: '', tooltip: '', show() {} };
+  const watchers = new Set();
+  const status = { text: '', tooltip: '', visible: false, show() { this.visible = true; },
+    hide() { this.visible = false; }, dispose() { this.visible = false; } };
   const vscode = {
     StatusBarAlignment: {}, RelativePattern: class {},
     Uri: { file: String, joinPath: () => ({ fsPath: 'unused' }) },
@@ -36,7 +39,7 @@ function host(t, collaboration) {
       registerWebviewViewProvider: (/** @type {string} */ id, /** @type {any} */ p) => {
         callbacks.resolve = p.resolveWebviewView.bind(p);
         p.scanWorker.scan = scan;
-        if (collaboration) Object.assign(p.collab, collaboration);
+        if (collaboration && p.collab) Object.assign(p.collab, collaboration);
         return disposable;
       }
     },
@@ -50,11 +53,14 @@ function host(t, collaboration) {
         assert.equal(section, 'extensor');
         assert.equal(resource, null);
         return { get: (/** @type {string} */ key, /** @type {unknown} */ fallback) =>
-          key === 'usageScope' ? 'all' : fallback };
+          settings[key] ?? (key === 'usageScope' ? 'all' : fallback) };
       },
-      createFileSystemWatcher: () => ({
-        ...disposable, onDidChange: listen('change'), onDidCreate() {}, onDidDelete() {}
-      })
+      createFileSystemWatcher: () => {
+        const watcher = { dispose() { watchers.delete(watcher); },
+          onDidChange: listen('change'), onDidCreate() {}, onDidDelete() {} };
+        watchers.add(watcher);
+        return watcher;
+      }
     }
   };
   /** @type {string[]} */
@@ -96,8 +102,115 @@ function host(t, collaboration) {
   };
   callbacks.resolve(view);
   if (!collaboration) callbacks.message({ type: 'ready' });
-  return { callbacks, view, status, scans, snapshots, messages };
+  function configure(/** @type {string} */ name, /** @type {unknown} */ value) {
+    settings[name] = value;
+    callbacks.config({ affectsConfiguration: (/** @type {string} */ key) => key === 'extensor' || key === 'extensor.' + name });
+  }
+  return { callbacks, view, status, scans, snapshots, messages, watchers, configure };
 }
+
+for (const usageEnabled of [false, true]) {
+  for (const collaborationEnabled of [false, true]) {
+    test('v0.6 only enabled modules start or refresh, usage=' + usageEnabled + ', collaboration=' + collaborationEnabled, async t => {
+      const { callbacks, status, scans, messages, watchers } = host(t, undefined, { usageEnabled, collaborationEnabled });
+      assert.equal(status.visible, usageEnabled);
+      assert.equal(watchers.size > 0, usageEnabled);
+      assert.equal(messages.some(m => m.type === 'collab.init'), collaborationEnabled);
+      if (usageEnabled) { callbacks.finish(); await setImmediate(); }
+      void callbacks['extensor.refresh']();
+      assert.equal(messages.some(m => m.type === 'collab.refresh'), collaborationEnabled);
+      if (!usageEnabled) {
+        callbacks.message({ type: 'setScope', scope: 'current' });
+        callbacks.message({ type: 'refresh' });
+        callbacks.folders();
+        t.mock.timers.tick(310_000);
+      }
+      assert.deepEqual(scans, usageEnabled ? ['all', 'all!'] : []);
+      if (!collaborationEnabled) {
+        callbacks.message({ protocol: 1, type: 'collab.snapshot', viewId: 'closed', requestId: 'late', payload: {} });
+        await setImmediate();
+        assert.ok(!messages.some(m => m.type.startsWith('collab.')));
+      }
+    });
+  }
+}
+
+test('v0.6 disabling usage retires queued work and leaves the collaboration view intact', async t => {
+  const { callbacks, configure, view, status, scans, snapshots, watchers, messages } = host(t);
+  const page = view.webview.html;
+  const count = watchers.size;
+  callbacks.message({ type: 'refresh' });
+  configure('usageEnabled', false);
+  assert.equal(watchers.size, 0);
+  assert.equal(status.visible, false);
+  assert.equal(view.webview.html, page);
+  assert.ok(messages.some(m => m.type === 'usageEnabled' && !m.enabled));
+  callbacks.finish();
+  await setImmediate();
+  t.mock.timers.tick(310_000);
+  assert.deepEqual(scans, ['all']);
+  assert.deepEqual(snapshots, []);
+  configure('usageEnabled', true);
+  assert.ok(messages.some(m => m.type === 'usageEnabled' && m.enabled));
+  assert.equal(watchers.size, count);
+  assert.equal(status.visible, true);
+  assert.deepEqual(scans, ['all', 'all']);
+  assert.equal(messages.filter(m => m.type === 'collab.init').length, 1);
+  view.visible = false;
+  callbacks.visible();
+  assert.equal(watchers.size, 0);
+});
+
+test('v0.6 disabling all sources stops scans and enabling only Codex installs one watcher', t => {
+  const { configure, scans, watchers } = host(t, undefined,
+    { includeAntigravity: false, includeCli: false, includeClaude: false, includeCodex: false });
+  assert.deepEqual(scans, []);
+  assert.equal(watchers.size, 0);
+  configure('includeCodex', true);
+  assert.deepEqual(scans, ['all']);
+  assert.equal(watchers.size, 1);
+});
+
+for (const running of [false, true]) {
+  test('v0.6 a ' + (running ? 'running' : 'queued') + ' manual scan survives a sidebar reload', async t => {
+    const { configure, callbacks, scans, snapshots } = host(t);
+    if (running) { callbacks.finish(); await setImmediate(); }
+    callbacks.message({ type: 'refresh' });
+    if (running) configure('collaborationEnabled', false);
+    else configure('language', 'en');
+    callbacks.finish();
+    await setImmediate();
+    assert.deepEqual(scans, running ? ['all', 'all!'] : ['all']);
+    callbacks.message({ type: 'ready' });
+    assert.equal(scans.at(-1), 'all!');
+    callbacks.finish();
+    await setImmediate();
+    assert.deepEqual(snapshots, running ? ['all', 'all'] : ['all']);
+    t.mock.timers.tick(300_000);
+    assert.equal(scans.at(-1), 'all');
+  });
+}
+
+test('v0.6 disabling and immediately enabling usage drops queued manual scans', async t => {
+  const { callbacks, configure, scans } = host(t);
+  callbacks.message({ type: 'refresh' });
+  configure('usageEnabled', false);
+  configure('usageEnabled', true);
+  callbacks.finish();
+  await setImmediate();
+  assert.deepEqual(scans, ['all', 'all']);
+});
+
+test('v0.6 a disabled source directory change preserves the active scan and watchers', async t => {
+  const { callbacks, configure, watchers, scans, snapshots } = host(t, undefined, { includeClaude: false });
+  const active = [...watchers];
+  configure('claudeDataDir', 'unused');
+  callbacks.finish();
+  await setImmediate();
+  assert.deepEqual(scans, ['all']);
+  assert.deepEqual(snapshots, ['all']);
+  assert.deepEqual([...watchers], active);
+});
 
 // Run the complete sidebar script against the registered provider, including both message directions.
 function sidebar() {

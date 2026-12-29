@@ -6,6 +6,8 @@ expected = {
     "[Content_Types].xml",
     "extension.vsixmanifest",
     "extension/package.json",
+    "extension/package.nls.json",
+    "extension/package.nls.zh-cn.json",
     "extension/readme.md",
     "extension/changelog.md",
     "extension/SECURITY.md",

@@ -1,0 +1,22 @@
+{
+  "description": "在 Codex、Claude Code 和 Antigravity 会话间共享项目记忆、核对交接回执、恢复上下文，按项目查看 Token 用量。",
+  "trust": "受限模式下可查看本机用量。协作功能和项目协作库仅在受信任的工作区中启用。",
+  "overview": "协作与用量",
+  "openDashboard": "打开协作与用量面板",
+  "refresh": "刷新协作与用量数据",
+  "configureDataDirectory": "配置 Antigravity 数据目录",
+  "usageEnabled": "扫描本机用量、监听已启用的来源并在状态栏显示汇总。关闭后停止扫描并清除内存中的统计结果。",
+  "collaborationEnabled": "在受信任的工作区中使用协作组、共享记忆和交接。关闭后断开协作连接并关闭数据库。切换前请保存草稿。",
+  "collaborationDataDir": "指定已存在的本机目录作为协作数据根，填写绝对路径。留空沿用原有存储位置。切换目录会保留旧库。",
+  "language": "选择 Extensor 侧栏语言。auto 跟随 VS Code 的中文或英文界面。切换前请保存草稿。",
+  "includeAntigravity": "统计 Antigravity 桌面端用量。agy CLI 有独立开关。",
+  "antigravityDataDir": "Antigravity 桌面端数据目录。留空依次使用 ANTIGRAVITY_APP_DATA_DIR 或 ~/.gemini/antigravity。",
+  "usageScope": "仅查看当前工作区或本机的全部用量。",
+  "codexDataDir": "Codex 数据目录。留空依次使用 CODEX_HOME 或 ~/.codex。",
+  "includeCodex": "统计本机 Codex 会话的用量。",
+  "claudeExecutable": "已验证的 Windows x64 Claude Code CLI 绝对路径，用于显式配对和拉取。默认为 ~/.local/bin/claude.exe，与用量扫描独立。",
+  "claudeDataDir": "Claude Code 数据目录。留空依次使用 CLAUDE_CONFIG_DIR 或 ~/.claude。",
+  "includeClaude": "统计本机 Claude Code 项目会话的用量。",
+  "includeCli": "统计本机 agy CLI 的用量。",
+  "refreshIntervalMinutes": "侧栏可见时的用量刷新间隔（分钟）。"
+}
