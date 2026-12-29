@@ -4,7 +4,7 @@ import type {
   ContextOmission,
   InvalidationWarning
 } from '../context/types';
-import type { HistoryTool } from '../adapters/history';
+import type { HistoryDirectory, HistoryEntry, HistoryTool } from '../adapters/history';
 import type { ReceiveMode, Risk } from '../domain/types';
 import type { PendingPage } from '../storage/store-pending';
 import type { OperationData, QueryPayloads, MutationPayloads } from '../storage/worker-protocol';
@@ -239,7 +239,7 @@ export interface HistoryItem {
   updatedAt: number;
   projectLabel: string;
   rootId?: string;
-  unavailableReason?: 'unverified' | 'other-project' | 'conflict';
+  unavailableReason?: HistoryEntry['issue'];
   linked?: NonNullable<OperationData<'getHistoryProfiles'>[number]>;
 }
 
@@ -439,8 +439,8 @@ export type CollabRequest =
   });
 
 export type CollabResponseData =
-  | { items: HistoryItem[]; nextCursor?: string; notice?: 'unsupported' | 'unavailable' | 'incomplete' }
-  | { messages: { role: 'user' | 'assistant'; text: string }[]; nextCursor?: string; notice?: 'incomplete' }
+  | { items: HistoryItem[]; nextCursor?: string; notice?: HistoryDirectory['unavailable'] | 'incomplete' }
+  | { messages: { role: 'user' | 'assistant'; text: string }[]; nextCursor?: string; notice?: 'metadata' | 'incomplete' }
   | { sessionId: string; groupId: string; membershipId: string }
   | { head?: OperationData<'getRevisionHead'> }
   | CollabSnapshotData

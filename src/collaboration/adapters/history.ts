@@ -24,12 +24,12 @@ export interface HistoryEntry {
   title: string;
   modifiedMs: number;
   project: string;
-  issue?: 'unverified' | 'other-project' | 'conflict';
+  issue?: 'unverified' | 'other-project' | 'conflict' | 'unsupported';
 }
 export interface HistoryDirectory {
   entries: HistoryEntry[];
   incomplete: boolean;
-  unavailable?: 'unsupported' | 'unavailable';
+  unavailable?: 'unsupported' | 'unavailable' | 'metadata';
   loadThrough?: (end: number, signal: AbortSignal) => Promise<void>;
 }
 
@@ -164,10 +164,11 @@ export async function discoverHistory(tool: HistoryTool, scope: HistoryScope, si
           environmentId: 'local:' + process.platform, installationId: installation, adapterId: tool,
           nativeSessionId: item.id, nativeAgentId: null
         };
-        const title = header && !item.conflict ? titles?.get(item.id) ?? header.title : '';
+        const title = header && !header.issue && !item.conflict ? titles?.get(item.id) ?? header.title : '';
         const entry: HistoryEntry = { source, project, modifiedMs: item.modifiedMs,
           title: displayTitle(title, item.modifiedMs, codex ? 'Codex' : 'Claude Code') };
         if (item.conflict) entry.issue = 'conflict';
+        else if (header?.issue) entry.issue = header.issue;
         else if (!project || !header?.cwd) entry.issue = 'unverified';
         else if (root !== project) entry.issue = 'other-project';
         else evidence.set(entry, { ...item, home, codex, cwd: canonical(header.cwd) });

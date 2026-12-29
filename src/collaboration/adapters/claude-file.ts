@@ -7,7 +7,7 @@ import { canonical, currentUser } from './codex-file';
 import type { NativeSource } from '../storage/store-bindings';
 
 const transcript = /^([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\.jsonl$/;
-const conflicts = ['agentId', 'agent_id', 'agentType', 'agent_type', 'subagent', 'parentAgentId',
+const conflicts = ['agentId', 'agent_id', 'agentType', 'agent_type', 'subagent', 'subagentId', 'subagent_id', 'parentAgentId',
   'parent_agent_id', 'parentSessionId', 'parent_session_id', 'session_id', 'is_sidechain'];
 
 function local(path: unknown): path is string {

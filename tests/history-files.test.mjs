@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { discoverHistory, readHistory, verifyHistory } from '../src/collaboration/adapters/history';
 import { pairClaudeFile } from '../src/collaboration/adapters/claude-file';
+import { currentUser, verifyRollout } from '../src/collaboration/adapters/codex-file';
 import { ownedPaths } from '../src/collaboration/adapters/history-owners';
 
 const signal = new AbortController().signal;
@@ -66,6 +67,78 @@ test('Codex directory separates private, unbilled conversation text from the vis
   assert.equal(await readFile(file, 'utf8'), original);
 });
 
+/** @param {string} thread @param {object} item */
+const completed = (thread, item) => ({ type: 'event_msg', payload: { type: 'item_completed', thread_id: thread, item } });
+
+test('paginated Codex exec and VS Code roots display only their own completed messages without widening pairing', async t => {
+  const { home, root, scope } = await fixture(t);
+  const [origin, fork] = await Promise.all([codex(home, root), codex(home, root)]);
+  await Promise.all([origin, fork].map(({ id, file, header }) => {
+    const branch = id === fork.id;
+    const payload = { ...header.payload, session_id: id, thread_name: 'Same title', thread_source: 'user',
+      history_mode: 'paginated', source: branch ? 'vscode' : 'exec',
+      ...(branch && { forked_from_id: origin.id, history_base: { thread_id: origin.id, end_ordinal_exclusive: 21 } }) };
+    return writeFile(file, jsonl({ ...header, payload },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hidden' }] } },
+      { type: 'turn_context', payload: { cwd: root } },
+      { type: 'event_msg', payload: { type: 'item_started', item: { type: 'UserMessage', content: [] } } },
+      completed(id, { type: 'UserMessage', content: [
+        { type: 'text', text: branch ? 'fork' : 'origin', text_elements: [] },
+        { type: 'local_image', path: 'hidden' }, { type: 'text', text: ' question' }
+      ] }),
+      completed(id, { type: 'Reasoning', content: [{ type: 'Text', text: 'hidden' }] }),
+      completed(id, { type: 'AgentMessage', phase: 'analysis', content: [{ type: 'Text', text: 'hidden' }] }),
+      completed(id, { type: 'AgentMessage', moderation: { moderated: true },
+        content: [{ type: 'Text', text: 'hidden' }] }),
+      completed(id, { type: 'AgentMessage', content: [
+        { type: 'Text', text: 'reply\npass' }, { type: 'ToolResult', text: 'hidden' }, { type: 'Text', text: 'word=fake' }
+      ] }),
+      { type: 'event_msg', payload: { type: 'task_complete', last_agent_message: 'reply' } }
+    ));
+  }));
+  const { entries } = await discoverHistory('codex', scope, signal);
+  assert.equal(entries.length, 2);
+  for (const { file, id } of [origin, fork]) {
+    const entry = entries.find(e => e.source.nativeSessionId === id);
+    assert.ok(entry);
+    assert.equal(entry.issue, undefined);
+    assert.equal(entry.title, 'Same title');
+    assert.deepEqual((await readHistory(entry, scope, 0, signal))?.messages, [
+      { role: 'user', text: (id === fork.id ? 'fork' : 'origin') + ' question' },
+      { role: 'assistant', text: 'reply\npassword=[redacted:credential]' }
+    ]);
+    assert.equal(await verifyHistory(entry, scope, signal), true);
+    assert.equal(await verifyRollout({ file, root, home, user: currentUser(), nonce: 'test' }), id === fork.id);
+  }
+});
+
+test('only explicit user roots can own paginated Codex history, with one project and one unambiguous fork origin', async t => {
+  const { home, root, scope } = await fixture(t);
+  const parent = randomUUID();
+  const variants = [
+    { thread_source: 'subagent' }, { thread_source: 'guardian_review' }, { thread_source: 'memory_consolidation' },
+    { runtime_workspace_roots: [root, home] }, { runtime_workspace_roots: [home] },
+    { forked_from_id: parent, history_base: { thread_id: randomUUID() } },
+    { history_base: { thread_id: parent } }
+  ];
+  const items = await Promise.all(variants.map(async fields => {
+    const { file, header, id } = await codex(home, root);
+    const payload = { ...header.payload, session_id: id, runtime_workspace_roots: [root], thread_source: 'user', ...fields };
+    await writeFile(file, jsonl({ ...header, payload },
+      completed(id, { type: 'UserMessage', content: [{ type: 'text', text: 'ambiguous' }] })));
+    return id;
+  }));
+  const { entries } = await discoverHistory('codex', scope, signal);
+  const byId = new Map(entries.map(entry => [entry.source.nativeSessionId, entry]));
+  assert.deepEqual(items.map(id => byId.get(id)?.issue), [
+    'unverified', 'unverified', 'unverified', 'conflict', 'conflict', 'conflict', 'conflict'
+  ]);
+  for (const entry of entries) {
+    assert.equal(await readHistory(entry, scope, 0, signal), undefined);
+    assert.equal(await verifyHistory(entry, scope, signal), false);
+  }
+});
+
 test('Claude root ownership and metadata match pairing while messages omit tools and hidden reasoning', async t => {
   const { home, root, scope } = await fixture(t);
   const id = randomUUID();
@@ -104,6 +177,50 @@ test('Claude root ownership and metadata match pairing while messages omit tools
   assert.equal(await readHistory(newer, scope, 0, signal), undefined);
 });
 
+test('Claude forks keep their own identity and replayed turns, while child roots and conflicting copies stay locked', async t => {
+  const { home, root, scope } = await fixture(t);
+  const dir = join(home, 'projects', 'current');
+  const [original, fork, child, duplicate, invalid] = Array.from({ length: 5 }, () => randomUUID());
+  const nested = join(dir, original, 'subagents');
+  const copy = join(home, 'projects', 'copy');
+  await Promise.all([mkdir(nested, { recursive: true }), mkdir(copy, { recursive: true })]);
+  const question = randomUUID();
+  /** @param {string} id @param {object} [extra] */
+  const transcript = (id, extra) => {
+    const base = { sessionId: id, cwd: root, isSidechain: false, ...extra };
+    return jsonl({ type: 'custom-title', sessionId: id, customTitle: 'Same project' },
+      { ...base, type: 'user', uuid: question, message: { role: 'user', content: 'question' } },
+      { ...base, type: 'assistant', parentUuid: question, requestSessionId: original,
+        message: { role: 'assistant', content: [{ type: 'text', text: 'answer' }] } },
+      ...(id === fork ? [{ ...base, type: 'user', message: { role: 'user', content: 'branch' } }] : []));
+  };
+  await Promise.all([
+    writeFile(join(dir, original + '.jsonl'), transcript(original)),
+    writeFile(join(dir, fork + '.jsonl'), transcript(fork)),
+    writeFile(join(dir, child + '.jsonl'), transcript(child, { subagentId: 'child' })),
+    writeFile(join(nested, 'agent-child.jsonl'), transcript(original, { isSidechain: true })),
+    writeFile(join(dir, duplicate + '.jsonl'), transcript(duplicate)),
+    writeFile(join(copy, duplicate + '.jsonl'), transcript(duplicate)),
+    writeFile(join(dir, invalid + '.jsonl'), transcript(original))
+  ]);
+  const { entries } = await discoverHistory('claude-code', scope, signal);
+  const byId = new Map(entries.map(entry => [entry.source.nativeSessionId, entry]));
+  assert.equal(entries.length, 5);
+  assert.deepEqual([original, fork, child, duplicate, invalid].map(id => byId.get(id)?.issue),
+    [undefined, undefined, 'unverified', 'conflict', 'conflict']);
+  for (const entry of entries) {
+    const page = await readHistory(entry, scope, 0, signal);
+    if (entry.issue) {
+      assert.equal(page, undefined);
+      assert.notEqual(entry.title, 'Same project');
+      continue;
+    }
+    assert.equal(entry.title, 'Same project');
+    assert.deepEqual(page?.messages.map(m => m.text),
+      entry.source.nativeSessionId === fork ? ['question', 'answer', 'branch'] : ['question', 'answer']);
+  }
+});
+
 test('deepest verified workspace wins, duplicate roots and missing paths stay locked', async t => {
   const { home, root, scope } = await fixture(t);
   const child = join(root, 'project');
@@ -134,6 +251,33 @@ test('deepest verified workspace wins, duplicate roots and missing paths stay lo
   assert.equal((await readHistory(newEntry, active, 0, signal))?.messages[0].text, 'private');
   assert.equal(await readHistory(newEntry, scope, 0, signal), undefined);
   assert.equal(await readHistory({ ...newEntry }, active, 0, signal), undefined);
+});
+
+test('conflicting Codex root IDs, child markers and unsupported sources never authorize the named thread', async t => {
+  const { home, root, scope } = await fixture(t);
+  const other = randomUUID();
+  const variants = [
+    { thread_id: other }, { threadId: other }, { sessionId: other },
+    { agentPath: '/root/child' }, { subagentPath: '/root/child' },
+    { source: { subagent: { thread_spawn: { parent_thread_id: other } } } },
+    { source: 'unknown' }
+  ];
+  const cases = await Promise.all(variants.map(async fields => {
+    const { file, header, id } = await codex(home, root);
+    await writeFile(file, jsonl({ ...header, payload: { ...header.payload, ...fields, title: 'untrusted title' } },
+      event('user_message', 'do not reveal')));
+    return id;
+  }));
+  const { entries } = await discoverHistory('codex', scope, signal);
+  const byId = new Map(entries.map(entry => [entry.source.nativeSessionId, entry]));
+  assert.deepEqual(cases.map(id => byId.get(id)?.issue), [
+    'conflict', 'conflict', 'conflict', 'unverified', 'unverified', 'unverified', 'unsupported'
+  ]);
+  assert.doesNotMatch(JSON.stringify(entries), /untrusted|reveal/);
+  for (const entry of entries) {
+    assert.equal(await readHistory(entry, scope, 0, signal), undefined);
+    assert.equal(await verifyHistory(entry, scope, signal), false);
+  }
 });
 
 test('no paging leaks across a later project change, truncation, append or replaced file', async t => {
@@ -244,6 +388,24 @@ test('late duplicate identities and mismatched native message IDs cannot be join
   }
 });
 
+test('a late Codex item or turn belonging to a different thread invalidates the first page before release', async t => {
+  const { home, root, scope } = await fixture(t);
+  const { file, header, id } = await codex(home, root);
+  const foreign = randomUUID();
+  const message = { type: 'AgentMessage', content: [{ type: 'Text', text: 'private reply' }] };
+  const earlier = Array.from({ length: 17 }, () => completed(id, message));
+  for (const mixed of [
+    completed(foreign, message), completed(id, { ...message, agent_id: 'child' }),
+    { type: 'turn_context', payload: { cwd: root, thread_id: foreign } },
+    { type: 'session_meta', payload: { ...header.payload, id: foreign } }
+  ]) {
+    await writeFile(file, jsonl(header, ...earlier, mixed));
+    const { entries: [entry] } = await discoverHistory('codex', scope, signal);
+    assert.equal(await readHistory(entry, scope, 0, signal), undefined);
+    assert.equal(await verifyHistory(entry, scope, signal), false);
+  }
+});
+
 test('Codex transcript with no displayable events stays metadata-only', async t => {
   const { home, root, scope } = await fixture(t);
   const { file, header } = await codex(home, root);
@@ -267,6 +429,16 @@ test('escaped message pages stay bounded and earlier cursors expire when paging 
   const following = await readHistory(entry, scope, page.next, signal);
   assert.ok(following?.next);
   assert.equal(await readHistory(entry, scope, page.next, signal), undefined);
+});
+
+test('invisible entries cannot displace visible messages or turn metadata into a blank conversation', async t => {
+  const { home, root, scope } = await fixture(t);
+  const { file, header } = await codex(home, root);
+  const hidden = Array.from({ length: 16 }, () => event('agent_message', '\u0001\u200b'));
+  await writeFile(file, jsonl(header, ...hidden, event('user_message', 'after')));
+  const { entries: [entry] } = await discoverHistory('codex', scope, signal);
+  const page = await readHistory(entry, scope, 0, signal);
+  assert.deepEqual(page, { messages: [{ role: 'user', text: 'after' }], incomplete: true });
 });
 
 test('a changed project in an otherwise trusted directory stays locked after a root switch', async t => {
@@ -306,16 +478,19 @@ test('Windows verifies mixed owner batches with long Unicode paths and never int
 test('history redaction covers short command-line arguments, quoted values and authorization headers', async t => {
   const { home, root, scope } = await fixture(t);
   const { file, header } = await codex(home, root);
+  // Build a short, synthetic Basic header for both plain text and JSON.
+  const basic = Buffer.from('test:' + randomUUID().slice(-4)).toString('base64');
   const values = [
-    '--password toyvalueX', '--token toyvalueX', 'Authorization: Basic dG95OnRveQ==',
+    '--password toyvalueX', '--token toyvalueX', 'Authorization: Basic ' + basic,
     'authorization: Bearer toyvalueX', 'curl --api-key="toy value X"', "--access-token 'toy value X'",
-    '--client-secret toyvalueX', '{"Authorization":"Basic dG95OnRveQ=="}'
+    '--client-secret toyvalueX', JSON.stringify({ Authorization: 'Basic ' + basic })
   ];
   await writeFile(file, jsonl(header, ...values.map(text => event('user_message', text))));
   const { entries: [entry] } = await discoverHistory('codex', scope, signal);
   const page = await readHistory(entry, scope, 0, signal);
   assert.equal(page?.messages.length, values.length);
-  assert.doesNotMatch(JSON.stringify(page), /toy|dG95OnRveQ/i);
+  assert.doesNotMatch(JSON.stringify(page), /toy/i);
+  assert.equal(JSON.stringify(page).includes(basic), false);
 });
 
 test('directory expansion reads only requested headers and caches completed pages', async t => {

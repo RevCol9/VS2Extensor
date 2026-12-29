@@ -3,7 +3,7 @@ import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { findWorkspaceForPath } from '../../workspace/scope';
 import type { HistoryScope } from './history';
-import { canonical, rolloutIdentity } from './codex-file';
+import { canonical, codexIdentityIssue, rolloutIdentity } from './codex-file';
 import { claudeHeaderRow } from './claude-file';
 import { redactCredentials } from '../host/sanitize';
 
@@ -112,18 +112,27 @@ export async function* rows(handle: FileHandle, size: number, start: number, sig
   if (!header && carry.length) throw Error();
 }
 
-export async function historyHeader(handle: FileHandle, codex: boolean, id: string, signal: AbortSignal) {
+interface HistoryHeader {
+  cwd?: string;
+  title: string;
+  issue?: 'conflict' | 'unverified' | 'unsupported';
+}
+
+export async function historyHeader(handle: FileHandle, codex: boolean, id: string,
+  signal: AbortSignal): Promise<HistoryHeader | undefined> {
   let count = 0;
   let title = '';
   for await (const { row } of rows(handle, 128 * 1024, 0, signal, true)) {
     if (codex) {
       const identity = rolloutIdentity(row, id);
-      if (!identity || !object(row.payload)) return;
+      if (identity.issue || !object(row.payload)) return { title: '', issue: identity.issue };
       const name = row.payload.thread_name ?? row.payload.title;
       return { cwd: identity.cwd, title: typeof name === 'string' ? name : '' };
     }
     const cwd = claudeHeaderRow(row, id);
-    if (cwd === false) return;
+    if (cwd === false) {
+      return { title: '', issue: row.sessionId != null && row.sessionId !== id ? 'conflict' : 'unverified' };
+    }
     if (cwd) return { cwd, title };
     if (row.type === 'custom-title' && row.sessionId === id && typeof row.customTitle === 'string') {
       title = row.customTitle;
@@ -132,20 +141,41 @@ export async function historyHeader(handle: FileHandle, codex: boolean, id: stri
   }
 }
 
+function visibleCodexMessage({ phase, moderation }: Row) {
+  return (phase == null || phase === 'commentary' || phase === 'final_answer') &&
+    (moderation == null || (object(moderation) && moderation.moderated === false));
+}
+
 function codexMessage(row: Row, id: string, cwd: string, offset: number): HistoryMessage | undefined {
   // Response items also contain IDE-injected instructions, tools and duplicate
   // messages. Only the user-facing event stream is a preview source.
   if (row.type === 'session_meta' && offset !== 0) throw Error();
   const p = row.payload;
   if (!object(p)) return;
-  if (row.type === 'turn_context' && 'cwd' in p && (typeof p.cwd !== 'string' || !local(p.cwd) || canonical(p.cwd) !== cwd)) {
-    throw Error();
+  if (row.type === 'turn_context') {
+    if (codexIdentityIssue(p, id) ||
+        ('cwd' in p && (typeof p.cwd !== 'string' || !local(p.cwd) || canonical(p.cwd) !== cwd))) throw Error();
+    return;
   }
-  if (row.type !== 'event_msg' || typeof p.message !== 'string') return;
+  if (row.type !== 'event_msg') return;
+  if (p.type === 'item_completed') {
+    const item = p.item;
+    if (!object(item) || (item.type !== 'UserMessage' && item.type !== 'AgentMessage')) return;
+    if (p.thread_id !== id || codexIdentityIssue(p, id) || codexIdentityIssue(item, id)) throw Error();
+    if (!visibleCodexMessage(p) || !visibleCodexMessage(item) || !Array.isArray(item.content)) return;
+    const user = item.type === 'UserMessage';
+    const parts: string[] = [];
+    for (const part of item.content) {
+      if (object(part) && part.type === (user ? 'text' : 'Text') && typeof part.text === 'string') parts.push(part.text);
+    }
+    // Native text parts are contiguous. Reassemble before masking credentials.
+    if (parts.length) return { role: user ? 'user' : 'assistant', text: parts.join('') };
+    return;
+  }
+  if (typeof p.message !== 'string') return;
   if (p.type !== 'user_message' && p.type !== 'agent_message') return;
-  if (['thread_id', 'threadId', 'session_id', 'sessionId'].some(key => key in p && p[key] !== id) ||
-      ['agent_id', 'agentId', 'subagent', 'parent_thread_id', 'parentThreadId'].some(key => p[key] != null)) throw Error();
-  if (p.phase != null && p.phase !== 'commentary' && p.phase !== 'final_answer') return;
+  if (codexIdentityIssue(p, id)) throw Error();
+  if (!visibleCodexMessage(p)) return;
   if (p.type === 'user_message') return { role: 'user', text: p.message };
   return { role: 'assistant', text: p.message };
 }
@@ -183,6 +213,10 @@ export function addMessage(page: HistoryPage, msg: HistoryMessage, offset: numbe
   if (text.length > 8192) {
     text = text.slice(0, 8192).replace(/[\uD800-\uDBFF]$/, '') + '…';
     page.incomplete = true;
+  }
+  if (!text.trim()) {
+    page.incomplete = true;
+    return true;
   }
   const message = { role: msg.role, text };
   // The extension sends JSON. Control characters and quotes can otherwise

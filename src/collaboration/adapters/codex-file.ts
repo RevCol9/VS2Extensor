@@ -62,18 +62,42 @@ export interface Rollout {
   source: 'cli' | 'vscode';
 }
 
+const threadKeys = ['thread_id', 'threadId', 'session_id', 'sessionId'];
+const childKeys = ['parent_thread_id', 'parentThreadId', 'agent_id', 'agentId', 'agent_role', 'agentRole',
+  'agent_nickname', 'agentNickname', 'subagent', 'subagent_path', 'subagentPath', 'agent_path', 'agentPath'];
+
+export function codexIdentityIssue(p: Record<string, unknown>, id: string) {
+  if (threadKeys.some(key => key in p && p[key] !== id)) return 'conflict';
+  if (childKeys.some(key => p[key] != null) ||
+      (p.thread_source != null && p.thread_source !== 'user')) return 'unverified';
+}
+
 // History groups candidates before the user chooses a project. Pairing additionally
 // requires an exact match to the selected root, never just a containing workspace.
 export function rolloutIdentity(record: unknown, id: string) {
   if (!record || typeof record !== 'object' || !('type' in record) || record.type !== 'session_meta' ||
-      !('payload' in record) || !record.payload || typeof record.payload !== 'object') return;
+      !('payload' in record) || !record.payload || typeof record.payload !== 'object') return { issue: 'unsupported' } as const;
   const p = record.payload as Record<string, unknown>;
   const source = p.source;
-  if (p.id !== id || (source !== 'vscode' && source !== 'cli') ||
-      (p.session_id !== undefined && p.session_id !== id) ||
-      ['parent_thread_id', 'parentThreadId', 'agent_id', 'agentId', 'agent_role', 'agentRole',
-        'agent_nickname', 'agentNickname', 'subagent', 'subagent_path', 'agent_path'].some(key => p[key] != null)) return;
-  return { source, cwd: typeof p.cwd === 'string' && local(p.cwd) ? p.cwd : undefined } as const;
+  if (p.id !== id) return { issue: 'conflict' } as const;
+  const issue = codexIdentityIssue(p, id);
+  if (issue) return { issue } as const;
+  if (source !== 'vscode' && source !== 'cli' && source !== 'exec') {
+    return { issue: source && typeof source === 'object' && 'subagent' in source ? 'unverified' : 'unsupported' } as const;
+  }
+  // A fork is a new root. Never follow a history_base into its parent file.
+  const origin = p.forked_from_id;
+  const base = p.history_base;
+  if ((origin != null && (typeof origin !== 'string' || origin === id ||
+      !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(origin))) ||
+      (base != null && (!origin || typeof base !== 'object' || !('thread_id' in base) || base.thread_id !== origin))) {
+    return { issue: 'conflict' } as const;
+  }
+  const cwd = typeof p.cwd === 'string' && local(p.cwd) ? p.cwd : undefined;
+  const roots = p.runtime_workspace_roots;
+  if (cwd && roots != null && (!Array.isArray(roots) ||
+      roots.some(path => !local(path) || canonical(path) !== canonical(cwd)))) return { issue: 'conflict' } as const;
+  return { source, cwd } as const;
 }
 
 async function firstLine(handle: FileHandle) {
@@ -107,7 +131,8 @@ export async function readRollout({ project, directory }: RolloutScope, file: st
     if (!line) return;
     const id = threadId(name);
     const identity = id && rolloutIdentity(JSON.parse(line), id);
-    if (identity && identity.cwd && canonical(identity.cwd) === project) {
+    // Non-interactive exec sessions can be browsed, but cannot be paired for live delivery.
+    if (identity && identity.source !== 'exec' && identity.cwd && canonical(identity.cwd) === project) {
       return { name, modifiedMs: actual.mtimeMs, source: identity.source };
     }
   } finally {
