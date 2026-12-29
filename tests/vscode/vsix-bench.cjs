@@ -103,7 +103,13 @@ function createHarness(puppeteer, root, child) {
     const start = performance.now();
     await page.click(selector);
     const frame = await findExtensorFrame(page);
-    return { frame, ms: +(performance.now() - start).toFixed(2) };
+    const ms = +(performance.now() - start).toFixed(2);
+    const protectedView = await frame.evaluate(() => {
+      const policy = document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content');
+      return policy?.includes("default-src 'none'") && policy.includes("script-src 'nonce-");
+    });
+    assert.ok(protectedView, 'Missing sidebar content security policy');
+    return { frame, ms };
   }
 
   return { wait, hostCall, connect, findExtensorFrame, openSidebar, errors };

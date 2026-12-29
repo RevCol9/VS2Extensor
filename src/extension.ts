@@ -188,6 +188,9 @@ class UsageViewProvider implements vscode.Disposable {
         }
       })
     ];
+    // VS Code can render the current document when options change, before
+    // the full sidebar arrives. Keep this initial document inert as well.
+    view.webview.html = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'">`;
     view.webview.options = {
       enableScripts: true,
       localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')]

@@ -88,10 +88,15 @@ function host(t, collaboration, settings = {}) {
     get: () => scope,
     update: async (/** @type {string} */ key, /** @type {string} */ value) => { scope = value; }
   } });
+  let documentAtScriptEnable = '';
   const view = {
     visible: true, onDidChangeVisibility: listen('visible'), onDidDispose: listen('dispose'),
     webview: {
       html: '',
+      /** @param {{ enableScripts?: boolean }} value */
+      set options(value) {
+        if (value.enableScripts) documentAtScriptEnable = this.html;
+      },
       onDidReceiveMessage: listen('message'),
       postMessage(/** @type {{type:string,scope:string}} */ message) {
         messages.push(message);
@@ -106,8 +111,16 @@ function host(t, collaboration, settings = {}) {
     settings[name] = value;
     callbacks.config({ affectsConfiguration: (/** @type {string} */ key) => key === 'extensor' || key === 'extensor.' + name });
   }
-  return { callbacks, view, status, scans, snapshots, messages, watchers, configure };
+  return { callbacks, view, status, scans, snapshots, messages, watchers, configure, documentAtScriptEnable };
 }
+
+test('the sidebar has a restrictive CSP before VS Code enables scripts', t => {
+  const { documentAtScriptEnable, view } = host(t);
+  assert.match(documentAtScriptEnable, /http-equiv="Content-Security-Policy" content="default-src 'none'/);
+  assert.doesNotMatch(documentAtScriptEnable, /<script\b/);
+  const nonce = view.webview.html.match(/<script nonce="([^"]+)"/)?.[1];
+  assert.ok(nonce && view.webview.html.includes("script-src 'nonce-" + nonce + "'"));
+});
 
 for (const usageEnabled of [false, true]) {
   for (const collaborationEnabled of [false, true]) {
