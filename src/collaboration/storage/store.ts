@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
@@ -20,6 +21,7 @@ import * as approvals from './store-approvals';
 import { runPull, type PullCommand } from './store-pull';
 import * as bindings from './store-bindings';
 import * as history from './store-history';
+import * as proposals from './store-proposals';
 import * as contextStore from './store-context';
 import { savePreCompact, type SavePreCompactInput } from './store-precompact';
 import { isRestoreCommand, runNativeRestore, type RestoreCommand } from './store-native-restore';
@@ -184,6 +186,8 @@ export class CollaborationStore {
     readonly databasePath: string
   ) {
     this.ctx = {
+      // Reopening this database in any window requires a new live proposal grant.
+      storeId: randomUUID(),
       database,
       read: reader => this.read(reader),
       executeCommand: (input, operation, businessInput, action, actor) =>
@@ -247,6 +251,20 @@ export class CollaborationStore {
 
   getPullOwners(bindingIds: string[]) {
     return bindings.getPullOwners(this.ctx, bindingIds);
+  }
+
+  listProposals(sessionId: string, membershipId: string) {
+    return this.read(() => proposals.listProposals(this.ctx, sessionId, membershipId));
+  }
+
+  // Private writes share the transaction lock with membership and binding changes.
+  // Their event ledger is separate from commands and the shared state revision.
+  submitProposal(input: proposals.SubmitProposalInput) {
+    return this.read(() => proposals.submitProposal(this.ctx, input), true);
+  }
+
+  dismissProposal(input: proposals.DismissProposalInput) {
+    return this.read(revision => proposals.dismissProposal(this.ctx, revision, input), true);
   }
 
   bindSession(input: bindings.BindSessionInput) {

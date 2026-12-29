@@ -1,5 +1,6 @@
 import { parentPort } from 'node:worker_threads';
 import { isPullCommand } from '../collaboration/storage/store-pull';
+import { isProposalInput } from '../collaboration/domain/proposal';
 import { isRestoreCommand } from '../collaboration/storage/store-native-restore';
 import type { CommandTime } from '../collaboration/storage/command';
 import { isRevisionDiffQuery } from '../collaboration/storage/store-diff';
@@ -151,6 +152,9 @@ function handleQuery(
     case 'getPullOwners':
       if (!matches(payload, { bindingIds: strings })) break;
       return current.getPullOwners(payload.bindingIds);
+    case 'listProposals':
+      if (!matches(payload, { sessionId: string, membershipId: string })) break;
+      return current.listProposals(payload.sessionId, payload.membershipId);
     case 'hasCommand':
       if (!matches(payload, { commandId: string })) break;
       return current.hasCommand(payload.commandId);
@@ -289,6 +293,17 @@ function handleMutation(
       if (typeof requestId !== 'string' || !isPullCommand(command)) break;
       return current.pull(command);
     }
+    case 'submitProposal':
+      if (!matches(payload, {
+        requestId: string, bindingId: string, owner: string, membershipId: string,
+        eventId: string, expiresAtMs: integer, proposal: isProposalInput
+      })) break;
+      return current.submitProposal(payload);
+    case 'dismissProposal':
+      if (!matches(payload, {
+        requestId: string, sessionId: string, membershipId: string, id: string, expectedStateRevision: integer
+      })) break;
+      return current.dismissProposal(payload);
     case 'approveContext':
       if (!matches<ApproveContextInput>(payload, {
         ...member, expectedStateRevision: integer, bindingId: string, seqs, criticalSeqs: seqs,
@@ -434,6 +449,7 @@ function handleMutation(
 }
 
 const memoryOperations = new Set([
+  'listProposals', 'submitProposal', 'dismissProposal',
   'getHistoryProfiles', 'getRevisionHead', 'joinHistory', 'unlinkHistory',
   'searchRevisions', 'getRevisionDiff', 'getRevisionGraph', 'getRevisionImpact',
   'getRevisionLabels', 'saveRevisionLabels', 'previewMemoryTransfer', 'importMemory'

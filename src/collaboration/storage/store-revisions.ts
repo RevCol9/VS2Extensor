@@ -94,7 +94,7 @@ function prerequisiteClosure(seed: string) {
   )`;
 }
 
-const revisionPrerequisites = prerequisiteClosure(
+export const revisionPrerequisites = prerequisiteClosure(
   'SELECT group_id, required_seq FROM revision_dependencies WHERE group_id = r.group_id AND seq = r.seq'
 );
 
@@ -279,6 +279,20 @@ export function publishRevision(
   );
 }
 
+// Erase proposed text that could still quote a withdrawn source, including
+// indirect prerequisites. Retain event fingerprints to prevent resurrection.
+function clearRelatedProposals(ctx: StoreContext, groupId: string, seq: number) {
+  ctx.database.prepare(`
+    UPDATE private_proposals AS p SET payload = NULL
+    WHERE p.group_id = ? AND p.payload IS NOT NULL AND (
+      p.base_seq = ? OR EXISTS (
+        SELECT 1 FROM revisions r WHERE r.group_id = p.group_id AND r.seq = p.base_seq
+          AND EXISTS (${revisionPrerequisites} SELECT 1 FROM needed WHERE seq = ?)
+      )
+    )
+  `).run(groupId, seq, seq);
+}
+
 export function withdrawRevision(
   ctx: StoreContext,
   input: RevisionCommandInput
@@ -294,6 +308,7 @@ export function withdrawRevision(
         WHERE group_id = ? AND seq = ? AND status IN ('active', 'review')
       `).run(Date.now(), input.groupId, input.seq);
       if (Number(update.changes) !== 1) return notFound('Current revision not found.');
+      clearRelatedProposals(ctx, input.groupId, input.seq);
       revokeRevision(ctx, input.groupId, input.seq);
       return changed(resultRef([input.groupId, input.seq, 'withdrawn']));
     }
@@ -317,6 +332,7 @@ export function deleteRevisionContent(
         WHERE group_id = ? AND seq = ?
       `).run(tombstone, input.groupId, input.seq);
       if (Number(update.changes) !== 1) return notFound('Revision not found.');
+      clearRelatedProposals(ctx, input.groupId, input.seq);
       ctx.database.prepare('DELETE FROM revision_labels WHERE group_id = ? AND seq = ?').run(input.groupId, input.seq);
       revokeRevision(ctx, input.groupId, input.seq);
       return changed(resultRef([input.groupId, input.seq, 'deleted']));

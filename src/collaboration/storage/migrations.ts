@@ -413,6 +413,55 @@ export const MIGRATIONS = Object.freeze<Migration[]>([
       `);
       database.exec(historySourceIndex);
     }
+  },
+  {
+    version: 13,
+    schema: {
+      tables: {
+        proposal_grants: 'binding_id, store_id, group_id, member_id, expires_ms',
+        private_proposals: 'id, binding_id, group_id, member_id, base_seq, digest, payload, created_ms',
+        proposal_events: 'binding_id, event_key, proposal_id'
+      },
+      indexes: {
+        proposals_by_base: 'CREATE INDEX proposals_by_base ON private_proposals(group_id, base_seq)',
+        proposal_events_by_proposal: 'CREATE INDEX proposal_events_by_proposal ON proposal_events(proposal_id)'
+      }
+    },
+    up(database) {
+      // A proposal never occupies a subject head. NULL payloads remember a dismissal
+      // without keeping the text, until the binding or its membership is removed.
+      database.exec(`
+        CREATE TABLE proposal_grants (
+          binding_id TEXT PRIMARY KEY REFERENCES bindings(id) ON DELETE CASCADE,
+          store_id TEXT NOT NULL,
+          group_id TEXT NOT NULL,
+          member_id TEXT NOT NULL,
+          expires_ms INTEGER NOT NULL CHECK (expires_ms > 0),
+          FOREIGN KEY (group_id, member_id) REFERENCES memberships(group_id, id) ON DELETE CASCADE
+        ) STRICT;
+        CREATE TABLE private_proposals (
+          id TEXT PRIMARY KEY,
+          binding_id TEXT NOT NULL REFERENCES bindings(id) ON DELETE CASCADE,
+          group_id TEXT NOT NULL,
+          member_id TEXT NOT NULL,
+          base_seq INTEGER NOT NULL,
+          digest TEXT NOT NULL CHECK (length(digest) = 64),
+          payload TEXT CHECK (payload IS NULL OR json_valid(payload)),
+          created_ms INTEGER NOT NULL,
+          UNIQUE (binding_id, base_seq, digest),
+          FOREIGN KEY (group_id, member_id) REFERENCES memberships(group_id, id) ON DELETE CASCADE,
+          FOREIGN KEY (group_id, base_seq) REFERENCES revisions(group_id, seq) ON DELETE CASCADE
+        ) STRICT;
+        CREATE INDEX proposals_by_base ON private_proposals(group_id, base_seq);
+        CREATE TABLE proposal_events (
+          binding_id TEXT NOT NULL REFERENCES bindings(id) ON DELETE CASCADE,
+          event_key TEXT NOT NULL CHECK (length(event_key) = 64),
+          proposal_id TEXT NOT NULL REFERENCES private_proposals(id) ON DELETE CASCADE,
+          PRIMARY KEY (binding_id, event_key)
+        ) STRICT;
+        CREATE INDEX proposal_events_by_proposal ON proposal_events(proposal_id);
+      `);
+    }
   }
 ]);
 

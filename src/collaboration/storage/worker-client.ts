@@ -176,6 +176,19 @@ export class CollaborationWorkerClient {
     if (this.disposing) return Promise.resolve(closed());
     if (generation !== this.generation) return Promise.resolve(cancelled());
     if (!this.worker) return Promise.resolve(failed('Worker is unavailable.'));
+    if (command.type === 'mutate' && command.args[0] === 'pull' && command.args[1]?.action === 'disconnect') {
+      // A FIFO disconnect would otherwise let queued proposals commit after Stop.
+      // Keep the transaction already sent to SQLite and any successor's work.
+      const { bindingId, owner } = command.args[1];
+      for (const [id, { request }] of this.pending) {
+        if (id === this.active?.callId || request.generation !== generation ||
+            request.type !== 'mutate' || request.args[0] !== 'submitProposal') continue;
+        const proposal = request.args[1];
+        if (proposal?.bindingId === bindingId && proposal?.owner === owner) {
+          this.rejectCall(id, { ok: false, code: 'WORKER_CANCELLED', message: 'Proposal channel closed.' });
+        }
+      }
+    }
     const lifecycle = command.type === 'open' || command.type === 'close';
     if (!lifecycle && this.pending.size >= MAX_PENDING) {
       const busy: WorkerCallFailure = { ok: false, code: 'WORKER_BUSY', message: 'Worker queue is full.' };

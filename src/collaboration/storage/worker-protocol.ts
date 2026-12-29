@@ -19,6 +19,7 @@ export interface QueryPayloads {
   getHistoryProfiles: { sources: NativeSource[] };
   getRevisionHead: SessionTarget & { groupId: string; subject: string; membershipId: string; source: NativeSource };
   getPullOwners: { bindingIds: string[] };
+  listProposals: SessionTarget & { membershipId: string };
   hasCommand: { commandId: string };
   getOverviewPage: OverviewQuery & { expectedStateRevision?: number };
   listGroups: NamePage;
@@ -48,6 +49,8 @@ export interface QueryPayloads {
 export type CollaborationQueryOperation = keyof QueryPayloads;
 export type CollaborationMutationOperation =
   | 'pull'
+  | 'submitProposal'
+  | 'dismissProposal'
   | 'approveContext'
   | 'revokeApproval'
   | 'bindSession'

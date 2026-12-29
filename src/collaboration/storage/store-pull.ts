@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { buildContextPlan } from '../context/budget';
+import { proposalLifetimeMs } from '../domain/proposal';
 import { pullDependencyGroups, readAuthorized, type VerifiedTarget } from './store-approvals';
 import { localClaudeRoot } from './store-bindings';
 import { integer, mode, storeFailure, text, type StoreContext } from './store-helpers';
@@ -15,9 +16,16 @@ type Settlement = { planId: string; seqs: number[] } & (
   | { action: 'settle'; outcome: 'handedOff' | 'failed' | 'unknown' }
 );
 
+interface ProposalGrant {
+  membershipId: string;
+  expectedStateRevision: number;
+  expiresAtMs: number;
+}
+
 export type PullAction =
   | Settlement
-  | { action: 'connect'; adapterId?: 'claude-code' }
+  | { action: 'connect'; adapterId?: never; proposalGrant?: never }
+  | { action: 'connect'; adapterId: 'claude-code'; proposalGrant?: ProposalGrant }
   | { action: 'disconnect' }
   | { action: 'claim'; tokens: number; deadline: number }
   | { action: 'send'; tokens: number; deadline: number; planId: string };
@@ -27,7 +35,16 @@ export type PullCommand = Channel & PullAction;
 export function isPullCommand(value: Record<string, unknown>): value is PullCommand & Record<string, unknown> {
   if (!isOpaqueId(value.bindingId) || !isOpaqueId(value.owner)) return false;
   const size = Object.keys(value).length;
-  if (value.action === 'connect') return size === 3 || size === 4 && value.adapterId === 'claude-code';
+  if (value.action === 'connect') {
+    if (size === 3) return true;
+    if (value.adapterId !== 'claude-code') return false;
+    if (size === 4) return true;
+    const grant = value.proposalGrant;
+    return size === 5 && !!grant && typeof grant === 'object' && !Array.isArray(grant) &&
+      Object.keys(grant).length === 3 && 'membershipId' in grant && isOpaqueId(grant.membershipId) &&
+      'expectedStateRevision' in grant && isTimestamp(grant.expectedStateRevision) &&
+      'expiresAtMs' in grant && isTimestamp(grant.expiresAtMs);
+  }
   if (value.action === 'disconnect') return size === 3;
   if (value.action === 'ack' || value.action === 'settle') {
     if (!isOpaqueId(value.planId) || !Array.isArray(value.seqs) || !normalizeSequences(value.seqs)) return false;
@@ -146,7 +163,8 @@ export function runPull(ctx: StoreContext, projectId: string, revision: number, 
   const { bindingId, owner } = input;
   if (!isPullCommand({ ...input })) throw storeFailure('INVALID_INPUT', 'Invalid pull command.');
   if (input.action === 'disconnect') {
-    db.prepare('UPDATE bindings SET pull_owner = NULL WHERE id = ? AND pull_owner = ?').run(bindingId, owner);
+    const lost = db.prepare('UPDATE bindings SET pull_owner = NULL WHERE id = ? AND pull_owner = ?').run(bindingId, owner);
+    if (lost.changes === 1) db.prepare('DELETE FROM proposal_grants WHERE binding_id = ?').run(bindingId);
     return null;
   }
   const row = db.prepare(`
@@ -163,6 +181,17 @@ export function runPull(ctx: StoreContext, projectId: string, revision: number, 
   if (!row) return null;
   if (input.action === 'connect') {
     if (row.adapter_id !== (input.adapterId ?? 'codex')) return null;
+    const grant = input.proposalGrant;
+    const now = Date.now();
+    if (grant && (grant.membershipId !== row.member_id || grant.expectedStateRevision !== revision ||
+        grant.expiresAtMs <= now || grant.expiresAtMs - now > proposalLifetimeMs)) return null;
+    // Rotate the capability together with the owner. A later ordinary pull
+    // connection can never inherit its predecessor's proposal permission.
+    db.prepare('DELETE FROM proposal_grants WHERE binding_id = ?').run(bindingId);
+    if (grant) {
+      db.prepare('INSERT INTO proposal_grants (binding_id, store_id, group_id, member_id, expires_ms) VALUES (?, ?, ?, ?, ?)')
+        .run(bindingId, ctx.storeId, row.group_id, grant.membershipId, grant.expiresAtMs);
+    }
     db.prepare('UPDATE bindings SET pull_owner = ? WHERE id = ?').run(owner, bindingId);
     return true;
   }

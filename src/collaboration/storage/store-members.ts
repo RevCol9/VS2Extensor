@@ -329,6 +329,18 @@ export function insertSession(ctx: StoreContext, id: string, values: NonNullable
   `).run(id, values.agent, values.name, values.role, values.rules, values.workNote, values.mode);
 }
 
+// A later resume or resubscription cannot revive the previous launch's grant.
+// Ordinary pull-only connections (including naturally expired grants) stay open.
+function stopProposalChannel(ctx: StoreContext, sessionId: string) {
+  const lost = ctx.database.prepare(`
+    DELETE FROM proposal_grants WHERE binding_id = (SELECT id FROM bindings WHERE session_id = ?)
+    RETURNING binding_id, expires_ms
+  `).get(sessionId);
+  if (lost && integer(lost.expires_ms) > Date.now()) {
+    ctx.database.prepare('UPDATE bindings SET pull_owner = NULL WHERE id = ?').run(lost.binding_id);
+  }
+}
+
 export function saveProfile(ctx: StoreContext, input: SaveProfileInput): StorageResult<string> {
   const normalized = normalizeProfileInput(input);
   if (!normalized || !isOpaqueId(input.id)) return invalidInput('Invalid session profile.');
@@ -369,6 +381,7 @@ export function saveProfile(ctx: StoreContext, input: SaveProfileInput): Storage
       next.rules !== current.rules || (next.fileLabel ?? null) !== current.file_label ||
       next.workNote !== current.work_note || next.mode !== current.mode;
     if (profileChanged) {
+      if (next.mode === 'paused') stopProposalChannel(ctx, input.id);
       // Revocation must survive pause/resume and other changes back to earlier values.
       ctx.database.prepare(`
         DELETE FROM approvals WHERE binding_id = (SELECT id FROM bindings WHERE session_id = ?)
@@ -521,6 +534,9 @@ function replaceSubscriptions(
     WHERE group_id = ? AND member_id = ? ORDER BY topic
   `).all(groupId, membershipId).map(row => text(row.topic));
   if (sameStrings(current, topics)) return false;
+  const member = ctx.database.prepare('SELECT session_id FROM memberships WHERE group_id = ? AND id = ?')
+    .get(groupId, membershipId);
+  if (member) stopProposalChannel(ctx, text(member.session_id));
   ctx.database.prepare('DELETE FROM approvals WHERE group_id = ? AND member_id = ?').run(groupId, membershipId);
   ctx.database.prepare(
     'DELETE FROM subscriptions WHERE group_id = ? AND member_id = ?'

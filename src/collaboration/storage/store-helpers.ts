@@ -37,6 +37,7 @@ export type CommandFailure = {
 export type CommandStep = CommandAction | CommandFailure;
 
 export interface StoreContext {
+  readonly storeId: string;
   readonly database: DatabaseSync;
   read<T>(reader: (revision: number) => T): StorageResult<T>;
   executeCommand(
