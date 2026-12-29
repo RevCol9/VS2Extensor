@@ -1,3 +1,5 @@
+import { parentPort, workerData } from 'node:worker_threads';
+import { readWorkspaceEvidence } from '../collaboration/adapters/history-workspace';
 import { verifyRollout } from '../collaboration/adapters/codex-file';
 import { findRollouts } from '../collaboration/adapters/codex-discovery';
 
@@ -19,4 +21,8 @@ async function run() {
   }
 }
 
-void run().catch(() => { process.exitCode = 1; });
+const port = parentPort;
+const task = port
+  ? readWorkspaceEvidence(workerData).then(result => port.postMessage(result))
+  : run();
+void task.catch(() => { process.exitCode = 1; });

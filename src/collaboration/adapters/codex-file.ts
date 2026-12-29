@@ -62,6 +62,20 @@ export interface Rollout {
   source: 'cli' | 'vscode';
 }
 
+// History groups candidates before the user chooses a project. Pairing additionally
+// requires an exact match to the selected root, never just a containing workspace.
+export function rolloutIdentity(record: unknown, id: string) {
+  if (!record || typeof record !== 'object' || !('type' in record) || record.type !== 'session_meta' ||
+      !('payload' in record) || !record.payload || typeof record.payload !== 'object') return;
+  const p = record.payload as Record<string, unknown>;
+  const source = p.source;
+  if (p.id !== id || (source !== 'vscode' && source !== 'cli') ||
+      (p.session_id !== undefined && p.session_id !== id) ||
+      ['parent_thread_id', 'parentThreadId', 'agent_id', 'agentId', 'agent_role', 'agentRole',
+        'agent_nickname', 'agentNickname', 'subagent', 'subagent_path', 'agent_path'].some(key => p[key] != null)) return;
+  return { source, cwd: typeof p.cwd === 'string' && local(p.cwd) ? p.cwd : undefined } as const;
+}
+
 async function firstLine(handle: FileHandle) {
   const buffer = Buffer.alloc(128 * 1024);
   let length = 0;
@@ -91,15 +105,10 @@ export async function readRollout({ project, directory }: RolloutScope, file: st
         canonical(await realpath(file)) !== expected) return;
     const line = await firstLine(handle);
     if (!line) return;
-    const record = JSON.parse(line);
-    const p = record?.payload;
-    if (record?.type === 'session_meta' && p?.id === threadId(name) &&
-        (p.source === 'vscode' || p.source === 'cli') &&
-        (p.session_id === undefined || p.session_id === p.id) &&
-        ['parent_thread_id', 'parentThreadId', 'agent_id', 'agentId', 'agent_role', 'agentRole',
-          'agent_nickname', 'agentNickname', 'subagent', 'subagent_path', 'agent_path'].every(key => p[key] == null) &&
-        local(p.cwd) && canonical(p.cwd) === project) {
-      return { name, modifiedMs: actual.mtimeMs, source: p.source };
+    const id = threadId(name);
+    const identity = id && rolloutIdentity(JSON.parse(line), id);
+    if (identity && identity.cwd && canonical(identity.cwd) === project) {
+      return { name, modifiedMs: actual.mtimeMs, source: identity.source };
     }
   } finally {
     await handle.close();

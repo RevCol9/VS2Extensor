@@ -1,9 +1,8 @@
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, type BigIntStats } from 'node:fs';
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, sep, toNamespacedPath } from 'node:path';
-import { promisify } from 'node:util';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { ownedPaths } from './history-owners';
 import { canonical, currentUser } from './codex-file';
 import type { NativeSource } from '../storage/store-bindings';
 
@@ -25,27 +24,11 @@ async function realDirectory(path: string, checkOwner = true) {
   return info.isDirectory() && (!checkOwner || localOwner(info)) && canonical(await realpath(path)) === path;
 }
 
-// Windows stat has no owner SID. Compare owners in one call, with no paths interpolated into the script.
 async function installationId(directory: string, entries: string[] = [], signal?: AbortSignal) {
   if (process.platform === 'win32') {
-    const { SystemRoot, TEMP, TMP } = process.env;
-    if (!local(SystemRoot)) return;
-    const shell = join(SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    const check = `
-      $ErrorActionPreference = 'Stop'
-      $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-      foreach ($path in $env:EXTENSOR_PATHS.Split('|')) {
-        $acl = [IO.File]::GetAccessControl($path, [Security.AccessControl.AccessControlSections]::Owner)
-        if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $sid) { exit 1 }
-      }
-      [Console]::Write('ok')`;
-    const { stdout } = await promisify(execFile)(shell, ['-NoProfile', '-NonInteractive', '-Command', check], {
-      cwd: SystemRoot, windowsHide: true, timeout: 5000, maxBuffer: 1024, signal,
-      env: { SystemRoot, WINDIR: SystemRoot, TEMP, TMP, PSModuleAnalysisCachePath: 'NUL',
-        // Windows PowerShell's ACL API needs extended paths beyond MAX_PATH.
-        EXTENSOR_PATHS: [directory, ...entries].map(toNamespacedPath).join('|') }
-    });
-    if (stdout !== 'ok') return;
+    const paths = [directory, ...entries];
+    const owners = await ownedPaths(paths, signal);
+    if (!paths.every(path => owners.has(path))) return;
   }
   return createHash('sha256').update(JSON.stringify([currentUser(), directory])).digest('hex');
 }
@@ -58,6 +41,15 @@ export async function claudeInstallation(home: string): Promise<string | undefin
     return await installationId(directory);
   } catch {
     return;
+  }
+}
+
+export function claudeHeaderRow(row: Record<string, unknown>, id: string) {
+  if (!row || typeof row !== 'object' || Array.isArray(row) || conflicts.some(key => key in row) ||
+      ('sessionId' in row && row.sessionId !== id)) return false;
+  // Route and queue records can name the session before the first message. Never combine partial identities.
+  if ('cwd' in row || 'isSidechain' in row || row.type === 'user' || row.type === 'assistant') {
+    return row.sessionId === id && row.isSidechain === false && local(row.cwd) ? canonical(row.cwd) : false;
   }
 }
 
@@ -74,13 +66,8 @@ async function rootHeader(handle: FileHandle, project: string, id: string, signa
       if (buffer[offset] !== 10) continue;
       const row = JSON.parse(decoder.decode(buffer.subarray(start, offset)));
       start = offset + 1;
-      if (!row || typeof row !== 'object' || Array.isArray(row) || conflicts.some(key => key in row) ||
-          ('sessionId' in row && row.sessionId !== id)) return false;
-
-      // Route and queue records can name the session before the first message. Never combine partial identities.
-      if ('cwd' in row || 'isSidechain' in row || row.type === 'user' || row.type === 'assistant') {
-        return row.sessionId === id && row.isSidechain === false && local(row.cwd) && canonical(row.cwd) === project;
-      }
+      const cwd = claudeHeaderRow(row, id);
+      if (cwd !== undefined) return cwd === project;
       if (++lines >= 16) return false;
     }
   }
