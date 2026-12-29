@@ -34,12 +34,12 @@ code --install-extension extensor-0.1.0.vsix
 
 Open a trusted local folder and click **Extensor** in the Activity Bar. Pick a project first in a multi-root workspace. Manual handoffs work without a model API key or an Antigravity installation.
 
+For English, search settings for `@ext:revcol.extensor` and set `extensor.language` to `en`. The sidebar defaults to Simplified Chinese. For handoffs only, turn off `extensor.usageEnabled`. For usage only, turn off `extensor.collaborationEnabled`. [Choose sources, storage and language](guides/en.md#directories-and-refresh)
+
 ### Try a handoff
 
-The sidebar currently uses Simplified Chinese. The labels below match the controls in VS Code.
-
-1. **Assign roles.** In Sessions (`会话`), create a group and add a Model session and a Decoder session. They can use the same tool. Give each a role and keep the API contract topic (`接口协议`) selected.
-2. **Publish.** Go to Shared memory → Publish update (`共享记忆 → 发布更新`). Choose Model as the source and `接口协议` as the topic. Enter `model.box` as the key (`业务键`) and “Switch boxes to xyxy” as the title (`标题`). Paste the following into `变更正文与依据` and click `发布到协作组`.
+1. **Assign roles.** In Sessions, choose **Create group** and add a Model session and a Decoder session. They can use the same tool. Give each a role and keep **API contracts** selected.
+2. **Publish.** Go to **Shared memory → Publish update**. Choose Model as the source and API contracts as the topic. Enter `model.box` as the business key and “Switch boxes to xyxy” as the title. Paste the following into **Change and rationale** and click **Publish to group**.
 
    ```text
    The model returns [x1, y1, x2, y2].
@@ -47,10 +47,10 @@ The sidebar currently uses Simplified Chinese. The labels below match the contro
    [10, 20, 40, 60] should give 30 × 40.
    ```
 
-3. **Hand off.** Open `会话 → 预览同步清单`, select Decoder, and check the update. Generate the preview, review it, and paste the text into the target conversation.
-4. **Confirm.** Click `核实已收到` only after the target actually receives it. Copying the text leaves the receipt pending.
+3. **Hand off.** Open **Sessions → Preview handoff**, select Decoder, and check the update. Generate the preview, review it, and paste the text into the target conversation.
+4. **Confirm.** Click **Verify receipt** only after the target actually receives it. Copying the text leaves the receipt pending.
 
-The first update in a new group is v1. When the contract changes, open the original decision and choose `替代为新版本`. Existing receipts stay with the old version. Decisions that depend on it are [flagged for review](guides/en.md#revisions-and-dependencies).
+The first update in a new group is v1. When the contract changes, open the original decision and choose **Replace with new version**. Existing receipts stay with the old version. Decisions that depend on it are [flagged for review](guides/en.md#revisions-and-dependencies).
 
 ## Tool support
 

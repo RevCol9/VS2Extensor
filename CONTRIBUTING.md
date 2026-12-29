@@ -52,10 +52,12 @@ Run the checks that cover your change. Commands using `node scripts/...` expect 
 | --- | --- |
 | `npm run typecheck` or `npm run watch` | Check types or rebuild during development |
 | `node scripts/test-m04-host.mjs "<Code.exe>" --no-clipboard` | First use without providers, an untrusted folder, and an empty window |
+| `node scripts/test-m04-host.mjs "<Code.exe>" --modules-only` | Four module combinations, an English handoff and restore, a language change and a storage round trip in an isolated profile |
 | `npm run test:codex -- "<Code.exe>" "<codex.exe>" --compact` | [Codex handoff and explicit compaction](src/collaboration/adapters/README.md#如何复验) |
 | `npm run test:claude -- "<Code.exe>" "<claude.exe>" "<Git bash.exe>"` | [Claude Code root sessions and subagent boundaries](src/collaboration/adapters/README.md#如何复验-claude-code) |
 | `npm run test:agy -- "<agy.exe>"` | [Offline agy CLI and ACP identity checks](src/collaboration/adapters/README.md#antigravity-与-agy-cli-验收) |
 | `npm run bench:collaboration` | Synthetic SQLite workloads |
+| `npm run bench:collaboration -- --history` | Compare first and repeated operations on fixed histories, including permission and receipt checks |
 | `npm run verify:real` | Opt-in check using real local usage data. Keep the results private. |
 | `node --import tsx/esm scripts/test-vsix-install.mjs "<Code.exe>" . extensor-0.1.0.vsix` | Install the package in an isolated profile, exercise the sidebar and uninstall it |
 

@@ -34,6 +34,8 @@ code --install-extension extensor-0.1.0.vsix
 
 打开受信任的本地项目，点击活动栏的 **Extensor**，或执行命令 `Extensor: 打开协作与用量面板`。多根工作区先选择一个项目。手工交接无需模型密钥，也无需安装 Antigravity。
 
+默认同时开启协作和用量。在设置中搜索 `@ext:revcol.extensor`，只做交接可关闭 `extensor.usageEnabled`，只看统计可关闭 `extensor.collaborationEnabled`。侧栏默认简体中文，`extensor.language` 可选英文或跟随 VS Code。[选择来源、协作目录和界面语言](guides/zh-CN.md#目录与刷新)
+
 ### 试一次交接
 
 1. **分工。** 在「会话」新建协作组，添加「模型设计」和「后处理」两个会话，填写各自的职责。两者可以用同一个工具。保留「接口协议」订阅。
