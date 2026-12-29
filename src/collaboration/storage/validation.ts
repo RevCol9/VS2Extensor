@@ -1,12 +1,13 @@
 import type { CreateSessionInput, SaveProfileInput } from './store';
 import type { ReceiveMode, Risk } from '../domain/types';
+import { revisionFields, revisionTopics } from '../domain/revision-fields';
 
 export const limits = {
   group: 32, agent: 64, session: 36, role: 28, rules: 1200, fileLabel: 50,
-  workNote: 8000, subject: 128, title: 64, body: 800, receipts: 100
+  workNote: 8000, ...revisionFields, body: 800, receipts: 100
 } as const;
 
-const topics = new Set(['model', 'api', 'implementation', 'test', 'data']);
+const topics = new Set<string>(revisionTopics);
 
 export function isTopic(value: string): boolean {
   return topics.has(value);

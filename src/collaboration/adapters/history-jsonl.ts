@@ -6,7 +6,7 @@ import type { HistoryScope } from './history';
 import { canonical, codexIdentityIssue, rolloutIdentity } from './codex-file';
 import { claudeHeaderRow } from './claude-file';
 import { sameFileDevice } from './file-device';
-import { redactCredentials } from '../host/sanitize';
+import { privateText } from '../domain/redaction';
 
 export type HistoryMessage = { role: 'user' | 'assistant'; text: string };
 export interface HistoryPage {
@@ -64,17 +64,6 @@ export function group(cwd: string | undefined, scope: HistoryScope) {
   return canonical(folder?.path ?? cwd);
 }
 
-// A history excerpt may be published later. Mask even short assignments
-// (such as CLI passwords) beyond the shared high-confidence credential rules.
-const assignedSecret = /(\b(?:[\w-]{0,32}_)?(?:api[_-]?key|token|password|passwd|secret)|密码|密钥)(["']?[ \t]*[:=：][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)/gi;
-const argumentSecret = /(--(?:[\w-]{1,32}-)?(?:password|passwd|token|api[-_]?key|secret|auth)(?:[ \t]*=[ \t]*|[ \t]+))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)/gi;
-const authorization = /(\bauthorization["']?[ \t]*[:=][ \t]*["']?(?:(?:basic|bearer|token)[ \t]+)?)[^\s"',;]+/gi;
-function privateText(text: string) {
-  return redactCredentials(text).text
-    .replace(authorization, '$1[redacted:credential]')
-    .replace(argumentSecret, '$1[redacted:credential]')
-    .replace(assignedSecret, '$1$2[redacted:credential]');
-}
 
 export function displayTitle(title: string, modifiedMs: number, tool: string) {
   const clean = privateText(title.length <= 4096 ? title : '')
