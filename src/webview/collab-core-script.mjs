@@ -502,12 +502,17 @@ export const collabCoreScript = localizedScript((t, english) => `
         if (page?.kind === 'sessionDetail' && page.inbox && !page.restoreReload) void refreshSessionInbox(page);
         return;
       }
+      const historyReset = context.status === 'ready' && state.context.status === 'ready' &&
+        context.selectedRootId === state.context.selectedRootId &&
+        state.stack.some(({ page }) => page.kind === 'history' && page.agent);
       resetCollaboration(context);
       currentViewId = message.viewId;
       if (context.status !== 'ready') return renderWorkspace();
       state.activeGroupId = state.activeGroupByRoot[context.selectedRootId];
       renderContextBar();
-      renderNotice();
+      if (historyReset) setNotice('warn', ${t('历史会话已重置', 'Session history reset')},
+        ${t('已清除预览和未保存的草稿。请重新选择历史来源。', 'Previews and unsaved drafts were cleared. Select the history source again.')});
+      else renderNotice();
       renderCollabStats();
       void refreshCollaboration();
     }

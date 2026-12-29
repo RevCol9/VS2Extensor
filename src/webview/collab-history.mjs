@@ -5,9 +5,15 @@ export const collabHistoryScript = localizedScript(t => `
       ['codex', 'Codex'], ['claude-code', 'Claude Code'], ['antigravity-app', 'Antigravity'], ['agy', 'agy CLI']
     ]);
     const historyNotices = {
-      unsupported: ${t('此来源暂不支持历史消息预览。仍可手工创建档案。', 'History preview is unavailable for this source. You can still create a profile manually.')},
+      unsupported: ${t('暂不支持此记录格式，无法预览。仍可手工创建档案。', 'This history format is not supported. You can still create a profile manually.')},
       unavailable: ${t('无法读取此来源，请检查本机目录与访问权限。', 'Cannot read this source. Check the local folder and permissions.')},
+      metadata: ${t('仅读到会话信息，没有可预览的消息正文。请在原工具中查看对话。', 'Only session information is available. Open the original tool to read the messages.')},
       incomplete: ${t('仅显示可核实的记录，部分内容无法读取。', 'Some records could not be read. Only verified entries are shown.')}
+    };
+    const historyReadErrors = {
+      INVALID_STATE: ${t('历史记录已变化、无法核实或选择已过期。请刷新目录并重新选择。', 'The history changed, could not be verified or your selection expired. Refresh the list and select the session again.')},
+      NOT_AUTHORIZED: ${t('只能在受信任的本机项目中查看历史。', 'Open a trusted local project to view session history.')},
+      UNTRUSTED: ${t('请先确认工作区可信，再查看历史。', 'Check workspace trust before viewing history.')}
     };
 
     function historyCurrent(page) {
@@ -32,13 +38,15 @@ export const collabHistoryScript = localizedScript(t => `
       }
       page.loading = undefined;
       if (!res.ok || res.stateRevision !== state.stateRevision || (preview && page.version !== res.stateRevision)) {
-        page.error = res.error?.message || ${t('协作数据有变化，请更新目录后重试。', 'Collaboration data changed. Refresh the list and try again.')};
+        page.error = historyReadErrors[res.error?.code] || res.error?.message ||
+          ${t('协作数据有变化，请更新目录后重试。', 'Collaboration data changed. Refresh the list and try again.')};
       } else {
         page.data = res.data;
         page.version = res.stateRevision;
       }
       renderWorkspace(true);
-      announce(page.error || (preview ? ${t('已加载消息', 'Messages loaded')} : ${t('已加载历史会话', 'Session history loaded')}));
+      announce(page.error || historyNotices[page.data?.notice] ||
+        (preview ? ${t('已加载消息', 'Messages loaded')} : ${t('已加载历史会话', 'Session history loaded')}));
     }
 
     function historyStatus(page) {
@@ -81,7 +89,7 @@ export const collabHistoryScript = localizedScript(t => `
       if (!items.length && !notice) collabMain.append(element('p', 'empty-copy', ${t('没有找到本机会话。', 'No local sessions found.')}));
       const groups = new Map();
       for (const [index, item] of items.entries()) {
-        const key = ['conflict', 'unverified'].includes(item.unavailableReason) ? '' : item.projectLabel;
+        const key = item.unavailableReason && item.unavailableReason !== 'other-project' ? '' : item.projectLabel;
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push({ item, index });
       }
@@ -108,7 +116,8 @@ export const collabHistoryScript = localizedScript(t => `
               () => requestContextChange(() => refreshCollaboration({ rootId: item.rootId }))));
           } else {
             const reason = blocked === 'other-project' ? ${t('请先在受信任的工作区打开此项目。', 'Open this project in a trusted workspace first.')}
-              : blocked === 'conflict' ? ${t('会话身份冲突，无法预览。', 'Conflicting session identities. Preview unavailable.')}
+              : blocked === 'unsupported' ? historyNotices.unsupported
+              : blocked === 'conflict' ? ${t('会话身份或项目归属冲突，无法预览。请在原工具中核对。', 'Conflicting session identities or project folders. Check the session in the original tool.')}
                 : ${t('无法核实项目归属，无法预览。', 'Project could not be verified. Preview unavailable.')};
             row.append(element('span', 'field-hint', reason));
           }
@@ -135,7 +144,14 @@ export const collabHistoryScript = localizedScript(t => `
         collabMain.append(revisionButton('history-reopen', ${t('重新读取消息', 'Reload messages')}, () => readHistoryPage(page, [])));
         return;
       }
-      if (!historyStatus(page)) return;
+      if (!historyStatus(page)) {
+        if (page.error) collabMain.append(revisionButton('history-refresh', ${t('返回并刷新目录', 'Back and refresh list')}, () => {
+          popPage();
+          const list = state.stack.at(-1)?.page;
+          if (list?.kind === 'history') return readHistoryPage(list, [], true);
+        }));
+        return;
+      }
       const { messages, nextCursor, notice } = page.data;
       const { item, version } = page;
       const link = item.linked;
@@ -156,7 +172,7 @@ export const collabHistoryScript = localizedScript(t => `
       }
       if (excerpts && messages.length) collabMain.append(element('p', 'empty-copy',
         ${t('在一条消息中选中文字后可整理为私有草稿。请先删除敏感信息。', 'Select text in one message to start a private draft. Remove sensitive details before sharing.')}));
-      if (!messages.length && !notice) collabMain.append(element('div', 'banner', ${t('当前来源只能显示会话信息。', 'Only session information is available for this source.')}));
+      if (!messages.length && !notice) collabMain.append(element('div', 'banner', historyNotices.metadata));
       for (const [index, message] of messages.entries()) {
         const sender = message.role === 'user' ? ${t('用户', 'User')} : ${t('助手', 'Assistant')};
         const section = element('section', 'card');

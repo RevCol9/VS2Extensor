@@ -85,8 +85,47 @@ async function historyFixture(t) {
     assert.equal(item.rootId, 'root');
     return { ...item, version: result.stateRevision };
   };
-  return { list, send, file, workspace, controller, line, expire() { now += 610_000; }, changeHome() { directory = data; } };
+  return { list, send, file, home, workspace, controller, line, expire() { now += 610_000; }, changeHome() { directory = data; } };
 }
+
+test('equally titled sessions with the same ID suffix stay distinguishable without sending their full IDs', async t => {
+  const f = await historyFixture(t);
+  const [line] = (await readFile(f.file, 'utf8')).split('\n');
+  const header = JSON.parse(line);
+  const original = header.payload.id;
+  const suffix = original.slice(-12);
+  const other = randomUUID().slice(0, -12) + suffix;
+  const second = f.file.replace(original, other);
+  const index = join(f.home, 'session_index.jsonl');
+  await Promise.all([
+    writeFile(second, JSON.stringify({ ...header, payload: { ...header.payload, id: other } }) + '\n' + f.line),
+    writeFile(index, [original, other].map(id => JSON.stringify({ id, thread_name: 'Same name' })).join('\n') + '\n')
+  ]);
+  const result = await f.send('listHistory', { agent: 'codex' });
+  assert.ok(result.ok && result.data && 'items' in result.data);
+  const { items } = result.data;
+  assert.deepEqual(items.map(item => item.title), ['Same name', 'Same name']);
+  assert.notEqual(items[0].identityLabel, items[1].identityLabel);
+  assert.ok(items.every(item => item.identityLabel.includes(suffix)));
+  assert.ok([original, other].every(id => !JSON.stringify(result).includes(id)));
+});
+
+test('a verified session with no visible messages is distinct from a partial or unavailable history', async t => {
+  const f = await historyFixture(t);
+  const [header] = (await readFile(f.file, 'utf8')).split('\n');
+  const hidden = JSON.stringify({ type: 'response_item', payload: { type: 'message', text: 'private input' } });
+  await writeFile(f.file, header + '\n' + hidden + '\n');
+  const item = await f.list();
+  const result = await f.send('previewHistory', { ref: item.ref });
+  assert.ok(result.ok && result.data && 'messages' in result.data);
+  assert.deepEqual(result.data.messages, []);
+  assert.equal(result.data.notice, 'metadata');
+  assert.doesNotMatch(JSON.stringify(result), /private input/);
+  const other = await f.send('listHistory', { agent: 'claude-code' });
+  assert.ok(other.ok && other.data && 'items' in other.data);
+  assert.equal(other.data.notice, 'unavailable');
+  assert.equal((await f.send('previewHistory', { ref: item.ref })).ok, false);
+});
 
 test('a history reference expires on close, rotation, timeout, file change or replacement of a configured source', async t => {
   const f = await historyFixture(t);

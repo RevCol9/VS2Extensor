@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { basename, dirname } from 'node:path';
 import { isPathWithinWorkspace } from '../../workspace/scope';
 import { canonical } from '../adapters/codex-file';
@@ -157,10 +157,14 @@ export class HistoryBrowser {
           const linked = entry.issue ? null : profiles.data[profileIndex++];
           const root = entry.project && roots.find(r => canonical(r.fsPath) === canonical(entry.project));
           const available = !entry.issue && root && root.id === active.rootId;
+          const id = entry.source.nativeSessionId;
+          const suffix = id.slice(-12);
+          const identityLabel = entries.some(other => other !== entry && other.source.nativeSessionId.endsWith(suffix))
+            ? suffix + ' · ' + createHash('sha256').update(id).digest('hex').slice(0, 8) : suffix;
           if (available) this.selections.set(ref, entry);
           return {
             ref, agent: tool, title: entry.title, updatedAt: entry.modifiedMs,
-            identityLabel: entry.source.nativeSessionId.slice(-12), projectLabel: projectLabel(entry.project),
+            identityLabel, projectLabel: projectLabel(entry.project),
             ...(root && { rootId: root.id }),
             ...(!available && { unavailableReason: entry.issue ?? 'unverified' }),
             ...(available && linked && { linked })
@@ -190,7 +194,8 @@ export class HistoryBrowser {
         if (!await access.sameProject() || !valid(directory)) return stale();
         if (page.next !== undefined) this.next = { ref, cursor: randomUUID(), offset: page.next };
         return successResponse(requestId, viewId, state.stateRevision, {
-          messages: page.messages, nextCursor: this.next?.cursor, notice: page.incomplete ? 'incomplete' : undefined
+          messages: page.messages, nextCursor: this.next?.cursor,
+          notice: !page.messages.length ? 'metadata' : page.incomplete ? 'incomplete' : undefined
         });
       }
 

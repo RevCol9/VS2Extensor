@@ -80,6 +80,58 @@ test('History is opt-in without groups or usage, renders text only, pages and dr
   assert.doesNotMatch(JSON.stringify(ui.saved), /<img|late text|thread-old|ephemeral-id/);
 });
 
+test('History distinguishes unavailable, empty, metadata-only and unsupported sources when switching tools', async () => {
+  const ui = await history('zh-CN');
+  ui.fire('history-agent-codex');
+  const old = ui.messages.at(-1);
+  ui.fire('history-agent-claude-code');
+  await ui.reply('listHistory', { items: [], notice: 'unavailable' });
+  ui.receive({ protocol: 1, type: 'collab.response', viewId: 'view', requestId: old?.requestId,
+    ok: true, stateRevision: 12, data: { items: [item] } });
+  await setImmediate();
+  assert.match(ui.content(), /无法读取此来源/);
+  assert.doesNotMatch(ui.content(), /没有找到|<Demo>/);
+  ui.fire('history-agent-agy');
+  await ui.reply('listHistory', { items: [], notice: 'metadata' });
+  assert.match(ui.content(), /仅.*会话信息.*消息正文/);
+  assert.doesNotMatch(ui.content(), /没有找到|无法读取此来源/);
+  ui.fire('history-agent-antigravity-app');
+  await ui.reply('listHistory', { items: [] });
+  assert.match(ui.content(), /没有找到本机会话/);
+  ui.fire('history-agent-codex');
+  await ui.reply('listHistory', { items: [item,
+    { ...item, ref: 'unreadable', unavailableReason: 'unsupported' },
+    { ...item, ref: 'ambiguous', unavailableReason: 'conflict' }
+  ] });
+  assert.match(ui.content(), /格式.*无法预览/);
+  assert.match(ui.content(), /身份.*冲突/);
+  assert.equal(ui.get('history-item-1'), undefined);
+  assert.equal(ui.get('history-item-2'), undefined);
+  ui.fire('history-item-0');
+  await ui.reply('previewHistory', { messages: [], notice: 'metadata' });
+  assert.match(ui.content(), /会话信息.*消息正文/);
+  assert.equal(ui.get('history-excerpt-0'), undefined);
+  assert.ok(ui.get('history-add'));
+});
+
+test('An expired preview clears the old selection and lets the user refresh the same source', async () => {
+  const ui = await history();
+  ui.fire('history-agent-codex');
+  await ui.reply('listHistory', { items: [item] });
+  ui.fire('history-item-0');
+  await ui.reply('previewHistory', { messages: [{ role: 'assistant', text: 'Old message' }], nextCursor: 'next' });
+  ui.fire('btn-next-history-messages');
+  await ui.reply('previewHistory', {}, 0, 'INVALID_STATE');
+  assert.match(ui.content(), /Refresh the list/);
+  assert.doesNotMatch(ui.content(), /Old message|INVALID_STATE/);
+  assert.equal(ui.get('history-add'), undefined);
+  ui.fire('history-refresh');
+  assert.deepEqual(ui.messages.at(-1)?.payload, { agent: 'codex', refresh: true });
+  await ui.reply('listHistory', { items: [], notice: 'metadata' });
+  assert.match(ui.content(), /Only session information is available/);
+  assert.doesNotMatch(ui.content(), /Old message|<Demo>|No local sessions found/);
+});
+
 const group = { id: 'group', name: 'API' };
 const linked = {
   name: 'Engineer', role: 'Implement API', sessionId: 'session', membershipId: 'member',
@@ -241,6 +293,31 @@ test('Expired and relinked sources cannot approve an excerpt using a previous se
   assert.ok(ui.get('history-refresh'));
   assert.doesNotMatch(ui.content(), /Share this|Private note/);
   assert.equal(ui.messages.filter(m => m.type === 'collab.publish').length, 0);
+});
+
+test('A same-project history reset explains lost access and clears drafts without showing old details', async () => {
+  const ui = await excerpt();
+  const old = ui.messages.at(-1);
+  ui.receive({ protocol: 1, type: 'collab.init', viewId: 'rotated', context });
+  const pending = ui.messages.at(-1);
+  assert.equal(pending?.type, 'collab.snapshot');
+  ui.receive({ protocol: 1, type: 'collab.response', viewId: 'rotated', requestId: pending?.requestId,
+    ok: true, stateRevision: 12, data: snapshot });
+  ui.receive({ protocol: 1, type: 'collab.response', viewId: 'view', requestId: old?.requestId,
+    ok: true, stateRevision: 12, data: { head } });
+  await setImmediate();
+  assert.match(ui.document.body.text, /Select the history source again/);
+  assert.doesNotMatch(ui.document.body.text, /Share this|Private\.|Old rule|Timeouts|thread-old/);
+  assert.equal(ui.get('history-draft-body'), undefined);
+  assert.equal(ui.get('history-publish'), undefined);
+  assert.ok(ui.get('btn-open-history'));
+  ui.receive({ protocol: 1, type: 'collab.init', viewId: 'new-view', context });
+  assert.doesNotMatch(ui.document.body.text, /Select the history source again/);
+  const switched = await history();
+  switched.fire('history-agent-codex');
+  await switched.reply('listHistory', { items: [item] });
+  switched.receive({ protocol: 1, type: 'collab.init', viewId: 'other-project', context: { ...context, selectedRootId: 'next' } });
+  assert.doesNotMatch(switched.document.body.text, /Select the history source again|thread-old/);
 });
 
 test('Publication must still reference the conversation after a successful comparison', async () => {
