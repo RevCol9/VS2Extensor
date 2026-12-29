@@ -1,4 +1,6 @@
-export const USAGE_CHARTS_SCRIPT = `
+import { localizedScript } from './localized-script.mjs';
+
+export const usageChartsScript = localizedScript(t => `
     const SVG_NS = document.querySelector('#refresh svg')?.namespaceURI || '';
     let svgGradCounter = 0;
 
@@ -132,7 +134,7 @@ export const USAGE_CHARTS_SCRIPT = `
 
     function buildTrendCard(points, options) {
       const isHourly = Boolean(options.isHourly);
-      const unitLabel = isHourly ? '时' : '天';
+      const unitLabel = isHourly ? ${t('时', 'hour')} : ${t('天', 'day')};
       const primaryVals = points.map(p => (Number(p.inputTokens) || 0) + (Number(p.cacheReadTokens) || 0));
       const secondaryVals = points.map(p => Number(p.outputTokens) || 0);
       const totalVals = points.map(p => Number(p.tokens) || 0);
@@ -163,20 +165,20 @@ export const USAGE_CHARTS_SCRIPT = `
       const head = element('div', 'trend-head');
       const titleBox = element('div', 'trend-title-box');
       titleBox.append(
-        element('div', 'section-title', options.title || '用量趋势'),
-        element('div', 'section-note', '峰值 ' + compactNumber(peakTokens) + '/' + unitLabel + ' · ' + options.rangeLabel)
+        element('div', 'section-title', options.title || ${t('用量趋势', 'Usage trend')}),
+        element('div', 'section-note', ${t('峰值 ', 'Peak ')} + compactNumber(peakTokens) + '/' + unitLabel + ' · ' + options.rangeLabel)
       );
 
       const legend = element('div', 'trend-legend');
       const legA = element('span', 'legend-item');
       legA.append(
         element('span', 'legend-dot primary'),
-        element('span', undefined, (hasSplit ? '输入+缓存 ' : 'Token ') + compactNumber(hasSplit ? totalInCache : totalTokens))
+        element('span', undefined, (hasSplit ? ${t('输入+缓存 ', 'Input + cache ')} : 'Token ') + compactNumber(hasSplit ? totalInCache : totalTokens))
       );
       const legB = element('span', 'legend-item');
       legB.append(
         element('span', 'legend-dot secondary'),
-        element('span', undefined, (hasSplit ? '输出 ' : '请求 ') + compactNumber(hasSplit ? totalOut : totalReqs))
+        element('span', undefined, (hasSplit ? ${t('输出 ', 'Output ')} : ${t('请求 ', 'Requests ')}) + compactNumber(hasSplit ? totalOut : totalReqs))
       );
       legend.append(legA, legB);
       head.append(titleBox, legend);
@@ -184,7 +186,7 @@ export const USAGE_CHARTS_SCRIPT = `
 
       const body = element('div', 'trend-body');
       if (points.length === 0) {
-        body.append(element('div', 'field-hint', '当前时间范围暂无用量记录（已按时间桶聚合，无磁盘重扫）。'));
+        body.append(element('div', 'field-hint', ${t('当前时间范围暂无用量记录（已按时间桶聚合，无磁盘重扫）。', 'No usage in this date range. Switching dates uses existing totals without rescanning.')}));
         card.append(body);
         return card;
       }
@@ -198,7 +200,7 @@ export const USAGE_CHARTS_SCRIPT = `
         viewBox: '0 0 ' + width + ' ' + height,
         preserveAspectRatio: 'none',
         role: 'img',
-        'aria-label': '用量趋势曲线图'
+        'aria-label': ${t('用量趋势曲线图', 'Usage trend chart')}
       });
 
       const gradAId = 'ext-tr-a-' + (++svgGradCounter);
@@ -280,7 +282,8 @@ export const USAGE_CHARTS_SCRIPT = `
       for (const pt of points) {
         const btn = element('button', 'trend-hit-btn' + (options.selectedKey === pt.key ? ' active' : ''));
         btn.type = 'button';
-        const tip = pt.key + '：' + compactNumber(pt.tokens) + ' Token / ' + pt.requests + ' 次请求';
+        const tip = pt.key + ${t('：', ' · ')} + countWithUnit(compactNumber(pt.tokens), ${t(' Token', ' token')}) +
+          ' / ' + countWithUnit(pt.requests, ${t(' 次请求', ' request')});
         btn.title = tip;
         btn.setAttribute('aria-label', tip);
         btn.addEventListener('click', () => options.onSelectPoint(pt.key));
@@ -307,8 +310,9 @@ export const USAGE_CHARTS_SCRIPT = `
           element(
             'span',
             undefined,
-            selectedPt.key + ' · ' + compactNumber(selectedPt.tokens) + ' Token · ' + selectedPt.requests + ' 次请求' +
-              (hasSplit ? '（输入+缓存 ' + compactNumber((selectedPt.inputTokens || 0) + (selectedPt.cacheReadTokens || 0)) + ' / 输出 ' + compactNumber(selectedPt.outputTokens || 0) + '）' : '')
+            selectedPt.key + ' · ' + countWithUnit(compactNumber(selectedPt.tokens), ${t(' Token', ' token')}) +
+            ' · ' + countWithUnit(selectedPt.requests, ${t(' 次请求', ' request')}) +
+              (hasSplit ? ${t('（输入+缓存 ', ' (input + cache ')} + compactNumber((selectedPt.inputTokens || 0) + (selectedPt.cacheReadTokens || 0)) + ${t(' / 输出 ', ' / output ')} + compactNumber(selectedPt.outputTokens || 0) + ${t('）', ')')} : '')
           )
         );
         body.append(detailBar);
@@ -317,18 +321,18 @@ export const USAGE_CHARTS_SCRIPT = `
       const footerRow = element('div', 'trend-footer');
       const f1 = element('div', 'trend-stat');
       f1.append(
-        element('span', 'trend-stat-label', hasSplit ? '输入+缓存' : '累计 Token'),
+        element('span', 'trend-stat-label', hasSplit ? ${t('输入+缓存', 'Input + cache')} : ${t('累计 Token', 'Total tokens')}),
         element('span', 'trend-stat-val', compactNumber(hasSplit ? totalInCache : totalTokens))
       );
       const f2 = element('div', 'trend-stat');
       f2.append(
-        element('span', 'trend-stat-label', hasSplit ? '输出 Token' : '累计请求'),
+        element('span', 'trend-stat-label', hasSplit ? ${t('输出 Token', 'Output tokens')} : ${t('累计请求', 'Total requests')}),
         element('span', 'trend-stat-val', compactNumber(hasSplit ? totalOut : totalReqs))
       );
       const f3 = element('div', 'trend-stat');
       f3.append(
-        element('span', 'trend-stat-label', '窗口均值'),
-        element('span', 'trend-stat-val', compactNumber(avgTokens) + '/' + unitLabel + ' · ' + avgReqs + '次')
+        element('span', 'trend-stat-label', ${t('窗口均值', 'Average')}),
+        element('span', 'trend-stat-val', compactNumber(avgTokens) + '/' + unitLabel + ' · ' + countWithUnit(avgReqs, ${t('次', ' request')}))
       );
       footerRow.append(f1, f2, f3);
       body.append(footerRow);
@@ -336,4 +340,6 @@ export const USAGE_CHARTS_SCRIPT = `
       card.append(body);
       return card;
     }
-`;
+`);
+
+export const USAGE_CHARTS_SCRIPT = /* @__PURE__ */ usageChartsScript();

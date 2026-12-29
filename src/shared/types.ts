@@ -87,6 +87,7 @@ export interface LoadingMessage {
 export type SnapshotMessage = UsageSnapshot & { type: 'snapshot' };
 
 export type ExtensionToWebviewMessage =
+  | { type: 'usageEnabled'; enabled: boolean }
   | { type: 'usageReset' }
   | LoadingMessage
   | SnapshotMessage

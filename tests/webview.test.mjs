@@ -774,7 +774,8 @@ test('an uncertain record write warns that the clipboard already changed', async
   assert.equal(clicks.has('btn-confirm-restore'), false);
 });
 
-function scopeUi(api = {}) {
+/** @param {object} [api] @param {Parameters<typeof getWebviewHtml>[1]} [options] */
+function scopeUi(api = {}, options) {
   const events = new Map();
   const elements = new Map();
   const labels = new Map();
@@ -808,7 +809,7 @@ function scopeUi(api = {}) {
   const renders = { count: 0 };
   /** @type {object | undefined} */
   let persisted;
-  const client = getWebviewHtml('nonce').match(/<script\b[^>]*>([\s\S]*?)<\/script>/)?.[1];
+  const client = getWebviewHtml('nonce', options).match(/<script\b[^>]*>([\s\S]*?)<\/script>/)?.[1];
   assert.ok(client);
   const ui = new Script(client + `
     currentViewId = 'view';
@@ -1608,8 +1609,9 @@ function pullDetail(pullStatus = 'bound', pullVersion = 0, revision = 7) {
   } };
 }
 
-function pullUi() {
-  const ui = scopeUi();
+/** @param {Parameters<typeof getWebviewHtml>[1]} [options] */
+function pullUi(options) {
+  const ui = scopeUi({}, options);
   const push = (/** @type {string} */ pullStatus, /** @type {unknown} */ pullVersion, extra = {}) =>
     ui.receive({ type: 'collab.pullStatus', protocol: 1, viewId: 'view', sessionId: 's1', pullStatus, pullVersion, ...extra });
   const open = (response = pullDetail()) => {
@@ -1889,6 +1891,21 @@ test('R05 a committed session survives two busy joins and is the only profile af
   assert.equal(ui.state.activeGroup.members[0].sessionId, created.data.sessionId);
   assert.equal(ui.state.independentSessions.length, 0);
   assert.equal(ui.pendingRequests.size, 0);
+});
+
+test('Cross-tool handoff suggests a complete localized name within the 36 UTF-16 unit limit', async () => {
+  for (const language of /** @type {const} */ (['zh-CN', 'en'])) {
+    const suffix = language === 'en' ? ' (continuation)' : ' (接续)';
+    const exact = '📦' + 'A'.repeat(34 - suffix.length);
+    for (const name of [exact, exact + '文', '📦'.repeat(18)]) {
+      const ui = pullUi({ language });
+      const response = pullDetail();
+      response.data.detail.session.name = name;
+      await ui.open(response);
+      ui.events.get('btn-open-handoff')();
+      assert.equal(ui.elements.get('input-handoff-name').value, name === exact ? name + suffix : name);
+    }
+  }
 });
 
 test('M08-07 creation and cross-tool handoff keep distinct desktop and CLI profile names', async () => {

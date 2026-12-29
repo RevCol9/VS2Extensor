@@ -82,9 +82,9 @@ export const WEBVIEW_STYLES = `
       font-size: 11px;
       font-weight: 500;
       cursor: pointer;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      min-width: 0;
+      overflow-wrap: anywhere;
+      line-height: 1.3;
     }
     .tab-button:hover { background: var(--vscode-toolbar-hoverBackground); color: var(--vscode-foreground); }
     .tab-button[aria-selected="true"] {
@@ -94,8 +94,13 @@ export const WEBVIEW_STYLES = `
       background: var(--vscode-editor-background);
     }
     .tab-button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
-    .content { display: grid; gap: 10px; }
-    .hidden { display: none !important; }
+    .content { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+    .hidden, [hidden], body[data-usage="false"] .usage-only { display: none !important; }
+    .btn-row > button, .empty-actions > button, .page-header > h2, .scope-controls, .segmented {
+      min-width: 0;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
     .banner {
       padding: 8px 10px;
       border: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border));
@@ -309,6 +314,10 @@ export const WEBVIEW_STYLES = `
       gap: 6px;
     }
     .metric {
+      padding: 0;
+      cursor: pointer;
+      text-align: left;
+      color: inherit;
       min-width: 0;
       display: flex;
       flex-direction: column;
@@ -318,6 +327,24 @@ export const WEBVIEW_STYLES = `
       background: var(--vscode-editor-background);
       overflow: hidden;
     }
+    .metric:hover, .metric[aria-expanded="true"] {
+      border-color: var(--vscode-contrastActiveBorder, var(--metric-color));
+      background: var(--vscode-list-hoverBackground, var(--vscode-editor-background));
+    }
+    .metric:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+    .metric-head::after {
+      content: "";
+      width: 5px;
+      height: 5px;
+      flex: 0 0 auto;
+      margin: 0 2px 2px auto;
+      border-right: 1px solid currentColor;
+      border-bottom: 1px solid currentColor;
+      transform: rotate(45deg);
+      color: var(--vscode-descriptionForeground);
+    }
+    .metric[aria-expanded="true"] .metric-head::after { transform: rotate(225deg); margin-bottom: -2px; }
+    .metric-value, .metric-detail { display: block; }
     .metric-top { padding: 7px 8px 3px; min-width: 0; }
     .metric-head { display: flex; align-items: center; gap: 5px; min-width: 0; }
     .metric-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; }
@@ -338,6 +365,26 @@ export const WEBVIEW_STYLES = `
     .metric-meta > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
     .metric-spark { height: 28px; width: 100%; line-height: 0; margin-top: 2px; }
     .metric-spark-svg { display: block; width: 100%; height: 28px; }
+    .metric-panel { border-top: 2px solid var(--vscode-contrastActiveBorder, var(--metric-color)); font-variant-numeric: tabular-nums; }
+    .metric-intro { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; padding: 8px 10px; }
+    .metric-exact { font-size: 18px; font-weight: 600; }
+    .metric-caption { width: 100%; font-size: 11px; line-height: 1.5; }
+    .metric-groups { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 2px 9px 8px; }
+    .metric-groups > button { min-width: 0; white-space: normal; padding: 3px; border: 0; border-radius: 4px; font-size: 11px; }
+    .metric-rows { list-style: none; padding: 0; margin: 0; }
+    .metric-line { padding: 7px 10px; border-top: 1px solid var(--vscode-widget-border); }
+    .metric-line .metric-caption { color: var(--vscode-descriptionForeground); font-size: 10.5px; }
+    .metric-pair { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 3px 8px; font-size: 11px; }
+    .metric-pair strong { font-weight: 600; margin-left: auto; }
+    .metric-track { border-radius: 2px; margin: 5px 0; height: 3px; background: var(--vscode-textCodeBlock-background); }
+    .metric-track > div { height: 100%; border-radius: inherit; background: var(--metric-color); }
+    .metric-pages { display: flex; gap: 4px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 6px 9px; }
+    .metric-pages button:disabled { opacity: .5; cursor: default; }
+    .metric-failures { margin: 0 10px 7px; font-size: 11px; }
+    .metric-failures summary { color: var(--vscode-textLink-foreground); cursor: pointer; padding: 4px 0; }
+    .metric-failures .metric-line { padding-inline: 0; }
+    .metric-rows:focus-visible, .metric-failures summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+    @media (max-width: 275px) { .metric-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
     /* Dual-series smooth area curve card */
     .trend-head {
@@ -459,6 +506,9 @@ export const WEBVIEW_STYLES = `
     @media (max-width: 270px) {
       body { padding: 8px; }
       .toolbar { gap: 6px; }
+      .tabs { gap: 2px; }
+      .tab-button, .scope-button { padding-inline: 3px; white-space: normal; }
+      .empty-actions > button { width: 100%; }
       .row-head, .row-sub { flex-direction: column; align-items: flex-start; gap: 3px; }
       .btn-row > button { flex: 1 1 auto; }
       .trend-footer { grid-template-columns: minmax(0, 1fr); }
