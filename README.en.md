@@ -20,11 +20,14 @@ The [revision timeline](media/readme/timeline.png) for this sample project shows
 
 ## Quick start
 
-Use **VS Code 1.101 or later**. In the Extensions view, choose **… → Install from VSIX** and select `extensor-0.1.0.vsix`.
+Use **VS Code 1.101 or later**. Open the Extensions view and choose either installation method.
 
-Open a trusted local folder and click **Extensor** in the Activity Bar. Pick a project first in a multi-root workspace. Manual handoffs work without a model API key or an Antigravity installation.
+- **Marketplace** — Once the extension is published, search for `@id:revcol.extensor`, select **Extensor**, and click **Install**.
+- **Local VSIX** — If you have the package, choose **… → Install from VSIX** and select `extensor-0.1.0.vsix`.
 
-For English, search settings for `@ext:revcol.extensor` and set `extensor.language` to `en`. The sidebar defaults to Simplified Chinese. For handoffs only, turn off `extensor.usageEnabled`. For usage only, turn off `extensor.collaborationEnabled`. [Choose sources, storage and language](guides/en.md#directories-and-refresh)
+Open a trusted local folder and click **Extensor** in the Activity Bar or run `Extensor: Open collaboration and usage`. Pick a project first in a multi-root workspace. Manual handoffs work without a model API key or an Antigravity installation.
+
+Collaboration and usage tracking are both on by default. Search Settings for `@ext:revcol.extensor`. For handoffs only, turn off `extensor.usageEnabled`. For usage only, turn off `extensor.collaborationEnabled`. The sidebar defaults to Simplified Chinese. Set `extensor.language` to `en` for English or `auto` to follow VS Code. [Choose sources, storage and language](guides/en.md#directories-and-refresh)
 
 ### Try a handoff
 
