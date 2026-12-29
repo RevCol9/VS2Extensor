@@ -181,15 +181,17 @@ export function getSessionPage(
     const inbox = member && readInbox(ctx, member.groupId, member.membershipId, beforeSeq, limit, pendingOnly);
     if (member && inbox && !pendingOnly) inbox.pendingCounts = readPendingCounts(ctx, member);
     const binding = ctx.database.prepare(`
-      SELECT b.id, substr(b.native_session_id, -8) AS suffix, b.pull_owner
-      FROM bindings b JOIN sessions s ON s.id = b.session_id
-      WHERE b.session_id = ? AND ${approvalBinding}
+      SELECT b.id, substr(b.native_session_id, -8) AS suffix, b.pull_owner, h.session_id AS linked
+      FROM sessions s LEFT JOIN bindings b ON b.session_id = s.id AND ${approvalBinding}
+      LEFT JOIN history_links h ON h.session_id = s.id
+      WHERE s.id = ?
     `).get(sessionId);
     const page: SessionPage = {
       detail, ...(inbox ? { inbox } : {}), contextState: readContextStateInternal(ctx, sessionId),
-      ...(binding ? { bindingSuffix: text(binding.suffix) } : {})
+      ...(binding?.linked ? { historyLinked: true } : {}),
+      ...(binding?.id ? { bindingSuffix: text(binding.suffix) } : {})
     };
-    if (binding && !beforeSeq && !pendingOnly) {
+    if (binding?.id && !beforeSeq && !pendingOnly) {
       const owner = text(binding.pull_owner);
       page.pullBinding = { id: text(binding.id), ...(owner ? { owner } : {}) };
     }

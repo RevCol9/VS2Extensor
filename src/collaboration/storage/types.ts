@@ -120,6 +120,7 @@ export interface SessionDetail {
 }
 
 export interface SessionPage {
+  historyLinked?: true;
   bindingSuffix?: string;
   /** Worker to Host only. The Host checks liveness separately and strips this before replying. */
   pullBinding?: { id: string; owner?: string };

@@ -19,6 +19,7 @@ import {
 import * as approvals from './store-approvals';
 import { runPull, type PullCommand } from './store-pull';
 import * as bindings from './store-bindings';
+import * as history from './store-history';
 import * as contextStore from './store-context';
 import { savePreCompact, type SavePreCompactInput } from './store-precompact';
 import { isRestoreCommand, runNativeRestore, type RestoreCommand } from './store-native-restore';
@@ -226,6 +227,22 @@ export class CollaborationStore {
 
   getBinding(sessionId: string) {
     return bindings.getBinding(this.ctx, sessionId);
+  }
+
+  getHistoryProfiles(sources: bindings.NativeSource[]) {
+    return history.getHistoryProfiles(this.ctx, sources);
+  }
+
+  joinHistory(input: history.JoinHistoryInput) {
+    return history.joinHistory(this.ctx, input);
+  }
+
+  unlinkHistory(input: history.UnlinkHistoryInput) {
+    return history.unlinkHistory(this.ctx, input);
+  }
+
+  getRevisionHead(groupId: string, subject: string, sessionId: string, membershipId: string, source: bindings.NativeSource) {
+    return revisions.getRevisionHead(this.ctx, groupId, subject, sessionId, membershipId, source);
   }
 
   getPullOwners(bindingIds: string[]) {

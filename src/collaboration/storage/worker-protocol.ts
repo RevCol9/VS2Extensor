@@ -1,4 +1,5 @@
 import type { CollaborationStore } from './store';
+import type { NativeSource } from './store-bindings';
 import type { RevisionDiffQuery } from './store-diff';
 import type { RevisionGraphQuery, RevisionImpactQuery } from './store-graph';
 import type { RevisionLabelsQuery } from './store-labels';
@@ -15,6 +16,8 @@ type SessionTarget = { sessionId: string };
 export interface QueryPayloads {
   getStateRevision: Record<string, never>;
   getBinding: SessionTarget;
+  getHistoryProfiles: { sources: NativeSource[] };
+  getRevisionHead: SessionTarget & { groupId: string; subject: string; membershipId: string; source: NativeSource };
   getPullOwners: { bindingIds: string[] };
   hasCommand: { commandId: string };
   getOverviewPage: OverviewQuery & { expectedStateRevision?: number };
@@ -49,6 +52,8 @@ export type CollaborationMutationOperation =
   | 'revokeApproval'
   | 'bindSession'
   | 'revokeBinding'
+  | 'joinHistory'
+  | 'unlinkHistory'
   | 'createGroup'
   | 'renameGroup'
   | 'deleteGroup'

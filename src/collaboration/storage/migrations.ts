@@ -56,6 +56,7 @@ const revisionReferenceIndexes = {
 const claimsIndex = 'CREATE INDEX claims_plan ON context_claims(plan_id)';
 const dependenciesIndex = 'CREATE INDEX dependencies_by_required ON revision_dependencies(group_id, required_seq)';
 const pagedDependenciesIndex = 'CREATE INDEX dependencies_by_required ON revision_dependencies(group_id, required_seq, seq)';
+const historySourceIndex = 'CREATE UNIQUE INDEX history_source ON history_links(source_key)';
 const bindingColumns = 'session_id, id, environment_id, adapter_id, installation_id, native_session_id, native_agent_id';
 const claimColumns = 'group_id, member_id, seq, binding_id, plan_id, owner, digest, lease_until_ms';
 
@@ -394,6 +395,23 @@ export const MIGRATIONS = Object.freeze<Migration[]>([
           FOREIGN KEY (group_id, seq) REFERENCES revision_labels(group_id, seq) ON DELETE CASCADE
         ) STRICT;
       `);
+    }
+  },
+  {
+    version: 12,
+    schema: {
+      tables: { history_links: 'session_id, source_key' },
+      indexes: { history_source: historySourceIndex }
+    },
+    up(database) {
+      // A binding authorizes a different workflow. It never implies a history link.
+      database.exec(`
+        CREATE TABLE history_links (
+          session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+          source_key TEXT NOT NULL CHECK (length(source_key) = 64)
+        ) STRICT;
+      `);
+      database.exec(historySourceIndex);
     }
   }
 ]);

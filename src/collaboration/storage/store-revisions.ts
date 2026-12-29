@@ -1,7 +1,7 @@
 import { validateRevisionIntent } from '../domain/revisions';
 import type { Risk } from '../domain/types';
 import { commandTime, resultRef, type CommandTime } from './command';
-import { approvalBinding } from './store-bindings';
+import { approvalBinding, historyKey, isNativeSource, type NativeSource } from './store-bindings';
 import {
   changed,
   inboxState,
@@ -677,6 +677,32 @@ export function listRevisions(
         ORDER BY seq DESC LIMIT ?
       `).all(groupId, limit);
     return rows.map(revisionSummary);
+  });
+}
+
+export function getRevisionHead(
+  ctx: StoreContext, groupId: string, subject: string, sessionId: string, membershipId: string, source: NativeSource
+): StorageResult<(RevisionSummary & { body: string }) | undefined> {
+  const key = normalizeLabel(subject, limits.subject);
+  if (!isOpaqueId(groupId) || !isOpaqueId(sessionId) || !isOpaqueId(membershipId) || !key ||
+      !isNativeSource(source) || source.nativeAgentId !== null) {
+    return invalidInput('Invalid revision target.');
+  }
+  return ctx.read(() => {
+    if (!ctx.database.prepare(`
+      SELECT 1 FROM memberships m JOIN history_links h ON h.session_id = m.session_id
+      WHERE m.group_id = ? AND m.session_id = ? AND m.id = ? AND m.left_ms IS NULL AND h.source_key = ?
+    `).get(groupId, sessionId, membershipId, historyKey(source))) {
+      throw storeFailure('NOT_AUTHORIZED', 'History membership or source changed.');
+    }
+    const row = ctx.database.prepare(`
+      SELECT r.group_id, r.seq, r.subject, r.topic, r.title, r.body, r.critical, r.status, r.published_ms,
+        ${managerPrerequisites}
+      FROM revisions r WHERE r.group_id = ? AND r.subject = ? AND r.status IN ('active', 'review')
+    `).get(groupId, key);
+    if (!row) return undefined;
+    if (row.status !== 'active') throw storeFailure('NOT_AUTHORIZED', 'Revision cannot be replaced.');
+    return { ...revisionSummary(row), body: text(row.body) };
   });
 }
 

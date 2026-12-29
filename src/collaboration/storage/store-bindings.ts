@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { resultRef } from './command';
+import { commandHash, resultRef } from './command';
 import { changed, invalidInput, invalidState, notAuthorized, text, type StoreContext } from './store-helpers';
 import { isOpaqueId, isPageSize, isTimestamp } from './validation';
 
@@ -21,6 +21,15 @@ export interface NativeSource {
   nativeSessionId: string;
   // null means a verified root. Missing or ambiguous identity is invalid.
   nativeAgentId: string | null;
+}
+
+export function sourceAgent(source: NativeSource) {
+  return agents[source.adapterId as keyof typeof agents];
+}
+
+// Reuse the host-verified native identity without storing paths, titles or conversation IDs.
+export function historyKey(source: NativeSource) {
+  return commandHash('history', { ...source });
 }
 
 interface BindingCommand {
@@ -74,7 +83,12 @@ export function bindSession(ctx: StoreContext, input: BindSessionInput) {
   }
   return ctx.executeCommand(input, 'bindSession', { sessionId, source }, () => {
     const session = ctx.database.prepare('SELECT agent FROM sessions WHERE id = ?').get(sessionId);
-    if (session?.agent !== agents[source.adapterId as keyof typeof agents]) return invalidState('Incompatible agent.');
+    if (session?.agent !== sourceAgent(source)) return invalidState('Incompatible agent.');
+    const key = historyKey(source);
+    if (ctx.database.prepare(`
+      SELECT 1 FROM history_links WHERE (session_id = ? AND source_key <> ?)
+        OR (source_key = ? AND session_id <> ?)
+    `).get(sessionId, key, key, sessionId)) return invalidState('Unlink the conflicting history source first.');
     // A fresh generation invalidates even an identical re-pair. Never reuse an ID on ABA.
     const id = randomUUID();
     ctx.database.prepare('DELETE FROM bindings WHERE session_id = ?').run(sessionId);

@@ -9,6 +9,7 @@ import { isMemoryTransferQuery, isImportMemoryInput } from '../collaboration/sto
 import { isNameCursor, isPendingQuery, isReceiptCursor } from '../collaboration/storage/validation';
 import { isRevisionSearchQuery } from '../collaboration/storage/store-search';
 import { isNativeSource, type BindSessionInput, type RevokeBindingInput } from '../collaboration/storage/store-bindings';
+import { isHistoryPage, type JoinHistoryInput, type UnlinkHistoryInput } from '../collaboration/storage/store-history';
 import type { ApproveContextInput, RevokeApprovalInput } from '../collaboration/storage/store-approvals';
 import {
   openCollaborationStore,
@@ -139,6 +140,14 @@ function handleQuery(
     case 'getBinding':
       if (!matches(payload, { sessionId: string })) break;
       return current.getBinding(payload.sessionId);
+    case 'getHistoryProfiles':
+      if (!matches(payload, { sources: isHistoryPage })) break;
+      return current.getHistoryProfiles(payload.sources);
+    case 'getRevisionHead':
+      if (!matches(payload, {
+        groupId: string, subject: string, sessionId: string, membershipId: string, source: isNativeSource
+      })) break;
+      return current.getRevisionHead(payload.groupId, payload.subject, payload.sessionId, payload.membershipId, payload.source);
     case 'getPullOwners':
       if (!matches(payload, { bindingIds: strings })) break;
       return current.getPullOwners(payload.bindingIds);
@@ -295,6 +304,16 @@ function handleMutation(
         requestId: string, sessionId: string, expectedStateRevision: integer, source: isNativeSource
       })) break;
       return current.bindSession(payload);
+    case 'joinHistory':
+      if (!matches<JoinHistoryInput>(payload, {
+        ...member, expectedStateRevision: integer, source: isNativeSource, sessionId: string, topics: strings,
+        newGroupName: optional(string), name: optional(string), role: optional(string), mode,
+        reuse: optional((value): value is true => value === true), switchFrom: optional(string)
+      })) break;
+      return current.joinHistory(payload);
+    case 'unlinkHistory':
+      if (!matches<UnlinkHistoryInput>(payload, { requestId: string, expectedStateRevision: integer, sessionId: string })) break;
+      return current.unlinkHistory(payload);
     case 'revokeBinding':
       if (!matches<RevokeBindingInput>(payload, {
         requestId: string, sessionId: string, expectedStateRevision: integer, bindingId: string
@@ -415,6 +434,7 @@ function handleMutation(
 }
 
 const memoryOperations = new Set([
+  'getHistoryProfiles', 'getRevisionHead', 'joinHistory', 'unlinkHistory',
   'searchRevisions', 'getRevisionDiff', 'getRevisionGraph', 'getRevisionImpact',
   'getRevisionLabels', 'saveRevisionLabels', 'previewMemoryTransfer', 'importMemory'
 ]);

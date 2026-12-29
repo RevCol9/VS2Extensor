@@ -317,12 +317,16 @@ export function createSession(ctx: StoreContext, input: CreateSessionInput): Sto
   const values = normalizeSessionInput(input);
   if (!values || !isOpaqueId(input.id)) return invalidInput('Invalid session data.');
   return ctx.executeCommand(input, 'createSession', { id: input.id, ...values }, () => {
-    ctx.database.prepare(`
-      INSERT INTO sessions (id, agent, name, role, rules, work_note, mode)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(input.id, values.agent, values.name, values.role, values.rules, values.workNote, values.mode);
+    insertSession(ctx, input.id, values);
     return changed(resultRef([input.id]));
   });
+}
+
+export function insertSession(ctx: StoreContext, id: string, values: NonNullable<ReturnType<typeof normalizeSessionInput>>) {
+  ctx.database.prepare(`
+    INSERT INTO sessions (id, agent, name, role, rules, work_note, mode)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(id, values.agent, values.name, values.role, values.rules, values.workNote, values.mode);
 }
 
 export function saveProfile(ctx: StoreContext, input: SaveProfileInput): StorageResult<string> {
@@ -381,6 +385,33 @@ export function saveProfile(ctx: StoreContext, input: SaveProfileInput): Storage
   });
 }
 
+export function insertMembership(
+  ctx: StoreContext, groupId: string, membershipId: string, sessionId: string, joinedAtMs: number,
+  topics: readonly string[]
+) {
+  if (ctx.database.prepare('SELECT 1 FROM memberships WHERE id = ?').get(membershipId)) {
+    return invalidState('Membership id is already in use.');
+  }
+  ctx.database.prepare(`
+    INSERT INTO memberships (group_id, id, session_id, joined_ms)
+    VALUES (?, ?, ?, ?)
+  `).run(groupId, membershipId, sessionId, joinedAtMs);
+  ctx.insertSubscriptions(groupId, membershipId, topics);
+}
+
+export function endMembership(
+  ctx: StoreContext, groupId: string, membershipId: string, sessionId: string, leftAtMs: number
+) {
+  ctx.database.prepare('DELETE FROM bindings WHERE session_id = ?').run(sessionId);
+  ctx.database.prepare(`
+    UPDATE memberships SET left_ms = ?
+    WHERE group_id = ? AND id = ? AND left_ms IS NULL
+  `).run(leftAtMs, groupId, membershipId);
+  ctx.database.prepare(
+    'DELETE FROM subscriptions WHERE group_id = ? AND member_id = ?'
+  ).run(groupId, membershipId);
+}
+
 export function joinGroup(ctx: StoreContext, input: JoinGroupInput): StorageResult<string> {
   const topics = normalizeTopics(input.topics);
   if (!topics) return invalidInput('Invalid or duplicate subscription topic.');
@@ -406,17 +437,8 @@ export function joinGroup(ctx: StoreContext, input: JoinGroupInput): StorageResu
       ).get(input.sessionId)) {
         return invalidState('Session already belongs to a group.');
       }
-      if (ctx.database.prepare(
-        'SELECT 1 AS found FROM memberships WHERE id = ?'
-      ).get(input.membershipId)) {
-        return invalidState('Membership id is already in use.');
-      }
-
-      ctx.database.prepare(`
-        INSERT INTO memberships (group_id, id, session_id, joined_ms)
-        VALUES (?, ?, ?, ?)
-      `).run(input.groupId, input.membershipId, input.sessionId, joinedAtMs);
-      ctx.insertSubscriptions(input.groupId, input.membershipId, topics);
+      const failure = insertMembership(ctx, input.groupId, input.membershipId, input.sessionId, joinedAtMs, topics);
+      if (failure) return failure;
       return changed(resultRef([input.groupId, input.membershipId]));
     }
   );
@@ -456,25 +478,10 @@ export function switchGroup(ctx: StoreContext, input: SwitchGroupInput): Storage
       }, { targetGroupId: input.targetGroupId, leftAtMs, joinedAtMs });
       if (error === 'SAME_GROUP') return invalidState('Session is already in this group.');
       if (error === 'INVALID_TIME') return invalidInput('Invalid group switch times.');
-      if (ctx.database.prepare(
-        'SELECT 1 AS found FROM memberships WHERE id = ?'
-      ).get(input.newMembershipId)) {
-        return invalidState('New membership id is already in use.');
-      }
-
-      ctx.database.prepare('DELETE FROM bindings WHERE session_id = ?').run(text(current.session_id));
-      ctx.database.prepare(`
-        UPDATE memberships SET left_ms = ?
-        WHERE group_id = ? AND id = ? AND left_ms IS NULL
-      `).run(leftAtMs, input.groupId, input.membershipId);
-      ctx.database.prepare(
-        'DELETE FROM subscriptions WHERE group_id = ? AND member_id = ?'
-      ).run(input.groupId, input.membershipId);
-      ctx.database.prepare(`
-        INSERT INTO memberships (group_id, id, session_id, joined_ms)
-        VALUES (?, ?, ?, ?)
-      `).run(input.targetGroupId, input.newMembershipId, text(current.session_id), joinedAtMs);
-      ctx.insertSubscriptions(input.targetGroupId, input.newMembershipId, topics);
+      const sessionId = text(current.session_id);
+      endMembership(ctx, input.groupId, input.membershipId, sessionId, leftAtMs);
+      const failure = insertMembership(ctx, input.targetGroupId, input.newMembershipId, sessionId, joinedAtMs, topics);
+      if (failure) return failure;
       return changed(resultRef([input.targetGroupId, input.newMembershipId]));
     }
   );
@@ -499,14 +506,7 @@ export function leaveGroup(
       if (leftAtMs < integer(current.joined_ms)) {
         return invalidInput('Leave time precedes join time.');
       }
-      ctx.database.prepare('DELETE FROM bindings WHERE session_id = ?').run(text(current.session_id));
-      ctx.database.prepare(`
-        UPDATE memberships SET left_ms = ?
-        WHERE group_id = ? AND id = ? AND left_ms IS NULL
-      `).run(leftAtMs, input.groupId, input.membershipId);
-      ctx.database.prepare(
-        'DELETE FROM subscriptions WHERE group_id = ? AND member_id = ?'
-      ).run(input.groupId, input.membershipId);
+      endMembership(ctx, input.groupId, input.membershipId, text(current.session_id), leftAtMs);
       return changed(resultRef([input.groupId, input.membershipId]));
     }
   );
