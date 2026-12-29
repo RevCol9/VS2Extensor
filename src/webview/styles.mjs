@@ -229,6 +229,15 @@ export const WEBVIEW_STYLES = `
       border-bottom: 1px solid var(--line);
     }
     .static-row:last-child { border-bottom: 0; }
+    .proposal summary { padding: 8px 10px; cursor: pointer; overflow-wrap: anywhere; }
+    .proposal summary:hover { background: var(--vscode-list-hoverBackground); }
+    .proposal summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+    .proposal summary .tag { margin-inline-start: 6px; vertical-align: middle; }
+    .proposal summary .field-hint { display: block; margin-top: 3px; }
+    .proposal[open] summary { border-bottom: 1px solid var(--line); }
+    .proposal .pre-box, .proposal .field-hint { overflow-wrap: anywhere; }
+    .proposal .proposal-before { border-inline-start: 3px solid var(--subtle); }
+    .proposal .proposal-after { border-inline-start: 3px solid var(--accent); }
     .row-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 8px; min-width: 0; }
     .row-title { font-size: var(--label); font-weight: 600; min-width: 0; word-break: break-word; overflow-wrap: anywhere; }
     .row-sub { color: var(--subtle); font-size: var(--caption); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; min-width: 0; }

@@ -4,6 +4,7 @@ import { collabHandoffPagesScript } from './webview/collab-handoff-pages.mjs';
 import { collabHistoryScript } from './webview/collab-history.mjs';
 import { collabHomeScript } from './webview/collab-home-script.mjs';
 import { collabInsightsPagesScript } from './webview/collab-insights-pages.mjs';
+import { collabProposalsScript } from './webview/collab-proposals.mjs';
 import { collabSessionPagesScript } from './webview/collab-session-pages.mjs';
 import { collabTransferPageScript } from './webview/collab-transfer-page.mjs';
 import { WEBVIEW_STYLES } from './webview/styles.mjs';
@@ -115,7 +116,8 @@ export function getWebviewHtml(nonce, options = {}) {
 
     ${collabCoreScript(en)}
     ${collaboration ? [collabHomeScript(en), collabSessionPagesScript(en), collabHandoffPagesScript(en),
-      collabInsightsPagesScript(en), collabTransferPageScript(en), collabContextPagesScript(en), collabHistoryScript(en)].join('\n') : ''}
+      collabInsightsPagesScript(en), collabTransferPageScript(en), collabContextPagesScript(en),
+      collabHistoryScript(en), collabProposalsScript(en)].join('\n') : ''}
     ${usageChartsScript(en)}
     ${usageClientScript(en)}
 

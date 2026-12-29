@@ -355,11 +355,13 @@ export const collabSessionPagesScript = localizedScript(t => `
     ]);
 
     // Channel events can overtake a detail read without changing the profile revision.
-    function mergePullStatus(target, { pullStatus, pullVersion }) {
+    function mergePullStatus(target, { pullStatus, pullVersion, proposalExpiresAtMs }) {
       if (!PULL_LABELS.has(pullStatus) || !Number.isSafeInteger(pullVersion) ||
           pullVersion < 0 || pullVersion <= (target.pullVersion ?? -1)) return false;
       target.pullStatus = pullStatus;
       target.pullVersion = pullVersion;
+      target.proposalExpiresAtMs = pullStatus === 'connected' && Number.isSafeInteger(proposalExpiresAtMs)
+        ? proposalExpiresAtMs : undefined;
       return true;
     }
 
@@ -377,7 +379,11 @@ export const collabSessionPagesScript = localizedScript(t => `
         entry.page.detail.session.id === sessionId)?.page;
       if (!page?.bindingSuffix && !page?.bindingChange) return;
       if (page.bindingChange?.revoked || !mergePullStatus(page, message)) return;
-      if (page.bindingChange || state.stack.at(-1)?.page !== page) return;
+      const current = state.stack.at(-1)?.page;
+      if (current?.kind === 'privateProposals' && current.sessionId === sessionId && page.pullStatus === 'unknown') {
+        return renderWorkspace();
+      }
+      if (page.bindingChange || current !== page) return;
       const badge = document.getElementById('session-pull-status');
       if (badge) paintPullStatus(badge, page.pullStatus);
       page.updateBinding?.();
@@ -422,6 +428,7 @@ export const collabSessionPagesScript = localizedScript(t => `
         historyLinked: res.data.historyLinked,
         bindingChange: undefined,
         pullStatus: bindingSuffix ? 'unknown' : undefined,
+        proposalExpiresAtMs: undefined,
         pullVersion: undefined
       };
       if (bindingSuffix) {
@@ -431,6 +438,7 @@ export const collabSessionPagesScript = localizedScript(t => `
         if (mergePullStatus(page, previous) && previous.bindingSuffix && previous.bindingSuffix !== bindingSuffix) {
           // Retain the version floor, never the previous binding's channel.
           page.pullStatus = 'unknown';
+          page.proposalExpiresAtMs = undefined;
         }
       }
       return page;
@@ -643,6 +651,7 @@ export const collabSessionPagesScript = localizedScript(t => `
               page.pullAvailable = undefined;
               page.compactAvailable = undefined;
               page.pullStatus = 'unknown';
+              page.proposalExpiresAtMs = undefined;
               page.pullAction = undefined;
               if (state.stack.at(-1)?.page === page) {
                 document.getElementById('session-binding')?.replaceWith(renderSessionBinding(page));
@@ -668,6 +677,15 @@ export const collabSessionPagesScript = localizedScript(t => `
         }
         // Pausing receipt or losing the launcher must not strand a live channel.
         const open = canStart && element('button', 'link-button', ${t('启动 ', 'Start ')} + session.agent + ${t(' 拉取', ' pull')});
+        const canReview = claude && page.bindingSuffix && membership?.topics?.length && !sessionPaused(page) &&
+          membership.groupId === state.activeGroupId && membership.membershipId;
+        const propose = canReview && canStart && element('button', 'link-button', ${t('启动并允许提案', 'Start with proposals')});
+        const review = canReview && revisionButton('btn-view-proposals', ${t('查看私有候选', 'View private proposals')}, button => {
+          if (state.stack.at(-1)?.page !== page || page.bindingChange || page.revision !== state.stateRevision || sessionPaused(page)) return;
+          pushPage({ kind: 'privateProposals', version: page.revision, groupId: membership.groupId,
+            membershipId: membership.membershipId, sessionId: session.id, name: session.name, groupName: membership.groupName }, button);
+        }, 'link-button');
+        const grant = claude && page.bindingSuffix && element('div', 'field-hint');
         const stop = page.bindingSuffix && (claude || canStart || page.pullStatus === 'connected' || page.pullAction) &&
           element('button', 'link-button', ${t('停止拉取', 'Stop pull')});
         const compact = codex && page.compactAvailable === true && page.bindingSuffix && session.mode !== 'paused' &&
@@ -678,6 +696,15 @@ export const collabSessionPagesScript = localizedScript(t => `
           const locked = Boolean(page.pairing || page.pullAction || busy);
           for (const button of pairing) button.disabled = locked;
           if (open) open.disabled = locked;
+          const changed = page.revision !== state.stateRevision || sessionPaused(page);
+          if (review) review.disabled = locked || changed;
+          if (propose) propose.disabled = review.disabled;
+          if (grant) {
+            const until = !changed && page.pullStatus === 'connected' && page.proposalExpiresAtMs;
+            grant.hidden = !until;
+            grant.textContent = !until ? '' : until <= Date.now() ? ${t('本窗口提案授权已到期。', 'Proposal access expired in this window.')}
+              : ${t('本窗口提案授权截止时间 ', 'Proposal access in this window ends at ')} + formatTime(until, true);
+          }
           if (stop) stop.disabled = page.pullAction?.start === false || (busy && page.pullStatus !== 'connected');
           if (compact) {
             compact.hidden = page.pullStatus !== 'bound' && page.pullStatus !== 'interrupted';
@@ -687,27 +714,35 @@ export const collabSessionPagesScript = localizedScript(t => `
         };
         page.updateBinding();
         if (stop) {
-          for (const button of open ? [open, stop] : [stop]) {
-            const start = button === open;
+          for (const button of [open, stop, propose].filter(Boolean)) {
+            const start = button !== stop;
+            const withProposals = button === propose;
             button.type = 'button';
-            button.id = start ? 'btn-open-pull' : 'btn-stop-pull';
+            button.id = withProposals ? 'btn-open-proposal-pull' : start ? 'btn-open-pull' : 'btn-stop-pull';
             button.addEventListener('click', async () => {
               if (!button.isConnected || state.stack.at(-1)?.page !== page || page.bindingChange || button.disabled) return;
+              if (withProposals && (hasDraft() || page.revision !== state.stateRevision || sessionPaused(page))) {
+                return setNotice('warn', ${t('请核对会话设置', 'Check your session settings')},
+                  ${t('请保留草稿，重新核对接收模式和主题后再允许提案。', 'Keep your draft and check the receipt mode and topics before enabling proposals.')}, session.id);
+              }
               const action = page.pullAction = { start };
               page.updateBinding();
               if (start) setNotice('warn', ${t('等待 ', 'Waiting for ')} + session.agent + ${t(' 连接', ' connection')}, ${t('请检查终端提示。连接后仍需主动读取和确认。', 'Check the terminal prompt. Read and acknowledge items manually after connecting.')}, session.id);
-              const res = await sendCollab(start ? 'collab.openPull' : 'collab.stopPull',
-                { sessionId: session.id }, { expectedStateRevision: page.revision });
+              const res = await sendCollab(withProposals ? 'collab.openProposalPull' : start ? 'collab.openPull' : 'collab.stopPull',
+                { sessionId: session.id, ...(withProposals && { membershipId: membership.membershipId }) },
+                { expectedStateRevision: page.revision });
               if (page.pullAction !== action) return;
               page.pullAction = undefined;
               page.updateBinding();
               if (state.stack.at(-1)?.page !== page) return;
               if (!res.ok) return setNotice('warn', ${t('请使用手工交接', 'Use a manual handoff')}, res.error.message, session.id);
+              if (withProposals) return setNotice('ok', ${t('已处理提案启动请求', 'Proposal launch processed')},
+                ${t('让 Claude Code 根会话用 propose_update 提交已确认的约定变更，再点「查看私有候选」核对。', 'Ask the Claude Code root session to submit a confirmed change with propose_update. Select View private proposals to check it.')}, session.id);
               setNotice('ok', start ? ${t('已处理启动请求', 'Start request processed')} : ${t('已处理停止请求', 'Stop request processed')},
                 start ? ${t('连接后请在 ', 'After connecting, use the ')} + session.agent + ${t(' 根会话中调用 get_context，核对后用 acknowledge 逐项确认。', ' root session to call get_context, then review and acknowledge each item with acknowledge.')}
-                  : ${t('保留授权与手工交接。', 'Permissions and manual handoffs remain available.')}, session.id);
+                  : ${t('保留读取许可与手工交接。', 'Read approvals and manual handoffs remain available.')}, session.id);
             });
-            controls.append(button);
+            if (!withProposals) controls.append(button);
           }
         }
         if (compact) {
@@ -719,6 +754,21 @@ export const collabSessionPagesScript = localizedScript(t => `
           controls.append(compact);
         }
         idBanner.append(controls);
+        if (grant) idBanner.append(grant);
+        if (review) {
+          const actions = element('div', 'btn-row');
+          if (propose) {
+            idBanner.append(element('div', 'field-hint',
+              ${t('提案默认关闭。单独确认后仅本次终端可提交，最长 15 分钟。停止拉取即关闭。', 'Proposals are off by default. Confirm separately for this terminal only, up to 15 minutes. Stop pull ends access.')}));
+            actions.append(propose);
+          }
+          actions.append(review);
+          idBanner.append(actions);
+        }
+        if (grant && membership) {
+          idBanner.append(element('div', 'field-hint',
+            ${t('候选不会自动发布。更改订阅或暂停后需重新授权。换绑、解绑或退组会清除候选。', 'Proposals stay private. Changing topics or pausing requires fresh consent. Unpairing, changing pairings or leaving the group clears proposals.')}));
+        }
       }
       return idBanner;
     }
@@ -850,6 +900,7 @@ export const collabSessionPagesScript = localizedScript(t => `
           if (page.revision === revision && res.stateRevision === revision + 1) page.revision = res.stateRevision;
           if (refreshed?.revision === page.revision) {
             Object.assign(page, refreshed);
+            if (session.agent === 'Claude Code') document.getElementById('session-binding')?.replaceWith(renderSessionBinding(page));
             if (page.inbox) replaceSessionInbox(page);
           }
           state.draftDirty = true;
@@ -1037,6 +1088,7 @@ export const collabSessionPagesScript = localizedScript(t => `
         page.inboxRevision = state.stateRevision = res.stateRevision;
       }
       replaceSessionInbox(page);
+      if (session.agent === 'Claude Code') page.updateBinding?.();
     }
 
     async function refreshReceiptParent(parent, member) {

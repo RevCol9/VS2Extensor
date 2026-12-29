@@ -396,7 +396,7 @@ export const collabCoreScript = localizedScript((t, english) => `
     }
 
     function versionedRevisionPage(page) {
-      return ['revisionDetail', 'revisionTimeline', 'revisionInsights', 'memoryTransfer', 'revisionLabels'].includes(page.kind) ||
+      return ['revisionDetail', 'revisionTimeline', 'revisionInsights', 'memoryTransfer', 'revisionLabels', 'privateProposals'].includes(page.kind) ||
         (page.kind === 'publish' && page.baseSeq !== undefined);
     }
 
@@ -499,6 +499,7 @@ export const collabCoreScript = localizedScript((t, english) => `
         const page = state.stack.at(-1)?.page;
         if (page?.kind === 'pending') void loadPendingPage(page, page.version === state.stateRevision ? page.cursors : []);
         if (page?.kind === 'syncChecklist') refreshChecklist(page);
+        if (page?.kind === 'privateProposals') renderWorkspace();
         if (page?.kind === 'sessionDetail' && page.inbox && !page.restoreReload) void refreshSessionInbox(page);
         return;
       }
@@ -1051,6 +1052,7 @@ export const collabCoreScript = localizedScript((t, english) => `
       if (page.kind === 'manageGroup') return renderManageGroupPage(page, focusHeading);
       if (page.kind === 'createSession') return renderCreateSessionPage(page, focusHeading);
       if (page.kind === 'sessionDetail') return renderSessionDetailPage(page, focusHeading);
+      if (page.kind === 'privateProposals') return renderProposalsPage(page, focusHeading);
       if (page.kind === 'pending') return renderPendingPage(page, focusHeading);
       if (page.kind === 'publish') return renderPublishPage(page, focusHeading);
       if (page.kind === 'syncChecklist') return renderSyncChecklistPage(page, focusHeading);
