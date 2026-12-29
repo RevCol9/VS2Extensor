@@ -1,26 +1,27 @@
-import { COLLAB_LABELS_SCRIPT } from './collab-labels.mjs';
+import { collabLabelsScript } from './collab-labels.mjs';
+import { localizedScript } from './localized-script.mjs';
 
-export const COLLAB_HOME_SCRIPT = `
-    ${COLLAB_LABELS_SCRIPT}
+export const collabHomeScript = localizedScript((t, english) => `
+    ${collabLabelsScript(english)}
 
     function renderSessionsHome() {
       if (!state.activeGroup) {
         const card = element('section', 'section');
         const empty = element('div', 'empty');
         empty.append(
-          element('h2', 'empty-title', '尚未创建协作组'),
-          element('p', 'empty-copy', '无需配置 Hook 或模型接口即可离线创建协作组、添加会话档案、发布更新并预览手工交接。')
+          element('h2', 'empty-title', ${t('尚未创建协作组', 'No groups yet')}),
+          element('p', 'empty-copy', ${t('先建立协作组，再添加会话。手工交接可离线使用，无需模型密钥。', 'Create a group, then add sessions. Manual handoffs work offline without an API key.')})
         );
         const actions = element('div', 'empty-actions');
-        const createGroupBtn = element('button', 'primary-button', '新建协作组');
+        const createGroupBtn = element('button', 'primary-button', ${t('新建协作组', 'Create group')});
         createGroupBtn.id = 'btn-empty-create-group';
         createGroupBtn.type = 'button';
         createGroupBtn.addEventListener('click', () => pushPage({ kind: 'createGroup' }, createGroupBtn));
-        const createSessionBtn = element('button', 'secondary-button', '添加独立会话');
+        const createSessionBtn = element('button', 'secondary-button', ${t('添加独立会话', 'Add independent session')});
         createSessionBtn.id = 'btn-empty-create-session';
         createSessionBtn.type = 'button';
         createSessionBtn.addEventListener('click', () => pushPage({ kind: 'createSession', groupId: null }, createSessionBtn));
-        const viewStatsBtn = element('button', 'link-button', '查看用量统计 →');
+        const viewStatsBtn = element('button', 'link-button usage-only', ${t('查看用量统计 →', 'View usage →')});
         viewStatsBtn.id = 'btn-empty-view-stats';
         viewStatsBtn.type = 'button';
         viewStatsBtn.addEventListener('click', () => switchTab('stats'));
@@ -39,28 +40,34 @@ export const COLLAB_HOME_SCRIPT = `
         const heroHead = element('div', 'row-head');
         heroHead.append(
           element('div', 'row-title', latestActive?.title ||
-            (overview.activeRevisionCount ? '仍有 ' + overview.activeRevisionCount + ' 条生效更新' : '当前组尚无生效更新')),
+            (overview.activeRevisionCount ? ${t('仍有 ', 'Remaining · ')} + countWithUnit(overview.activeRevisionCount, ${t(' 条生效更新', ' active update')}) : ${t('当前组尚无生效更新', 'No active updates in this group')})),
           element('span', 'tag' + (latestActive?.risk === 'critical' ? ' critical' : ''), latestActive ? 'v' + latestActive.seq : overview.group.name)
         );
         const summaryParts = [];
-        if (counts.approval > 0) summaryParts.push(counts.approval + ' 项待确认');
-        if (counts.ready > 0) summaryParts.push(counts.ready + ' 项可手工领取');
-        if (counts.blocked) summaryParts.push(counts.blocked + ' 项前置失效');
-        if (counts.paused > 0) summaryParts.push(counts.paused + ' 项已暂停');
-        if (summaryParts.length === 0) summaryParts.push(counts.total > 0 ? '当前无待收项' : '发布变更后会按订阅生成交接清单');
+        if (counts.approval > 0) summaryParts.push(counts.approval + ${t(' 项待确认', ' to confirm')});
+        if (counts.ready > 0) summaryParts.push(counts.ready + ${t(' 项可手工领取', ' ready for handoff')});
+        if (counts.blocked) summaryParts.push(counts.blocked + ${t(' 项前置失效', ' blocked by prerequisites')});
+        if (counts.paused > 0) summaryParts.push(counts.paused + ${t(' 项已暂停', ' paused')});
+        if (summaryParts.length === 0) summaryParts.push(counts.total > 0 ? ${t('当前无待收项', 'Nothing pending')} : ${t('发布变更后会按订阅生成交接清单', 'Publish an update to build a handoff list from subscriptions.')});
         heroBody.append(heroHead, element('div', 'field-hint', summaryParts.join(' · ')));
+        if (!overview.activeRevisionCount && !counts.total) {
+          const hint = overview.memberCount < 2
+            ? ${t('先添加两个会话并选择订阅主题，一个发布更新，另一个接收。', 'Add two sessions and select their topics. One can publish an update for the other to receive.')}
+            : ${t('发布一条更新，选择接收会话并预览交接。复制后请核实接收情况，再手工签收。', 'Publish an update, choose a recipient and preview the handoff. Confirm receipt only after verifying delivery.')};
+          heroBody.append(element('p', 'empty-copy', hint));
+        }
 
         const heroActions = element('div', 'btn-row');
         if (pendingActionable > 0) {
-          const syncBtn = element('button', 'primary-button full', '预览同步清单 · ' + pendingActionable + ' 项');
+          const syncBtn = element('button', 'primary-button full', ${t('预览同步清单 · ', 'Preview handoff · ')} + pendingActionable + ${t(' 项', ' pending')});
           syncBtn.id = 'btn-open-sync';
           syncBtn.type = 'button';
           syncBtn.addEventListener('click', () => pushPage({ kind: 'syncChecklist', groupId: overview.group.id }, syncBtn));
           heroActions.append(syncBtn);
         }
-        heroActions.append(revisionButton('btn-open-pending', '组内待办',
+        heroActions.append(revisionButton('btn-open-pending', ${t('组内待办', 'Group tasks')},
           button => pushPage({ kind: 'pending', groupId: overview.group.id }, button)));
-        const pubBtn = element('button', pendingActionable > 0 ? 'secondary-button' : 'primary-button', '发布更新');
+        const pubBtn = element('button', pendingActionable > 0 ? 'secondary-button' : 'primary-button', ${t('发布更新', 'Publish update')});
         pubBtn.id = 'btn-hero-publish';
         pubBtn.type = 'button';
         pubBtn.addEventListener('click', () => pushPage({ kind: 'publish', groupId: overview.group.id }, pubBtn));
@@ -69,8 +76,8 @@ export const COLLAB_HOME_SCRIPT = `
         hero.append(heroBody);
         collabMain.append(hero);
 
-        const membersSec = section('组内会话', overview.memberCount + ' 个成员');
-        const addBtn = element('button', 'link-button', '+ 添加会话');
+        const membersSec = section(${t('组内会话', 'Group sessions')}, countWithUnit(overview.memberCount, ${t(' 个成员', ' member')}));
+        const addBtn = element('button', 'link-button', ${t('+ 添加会话', '+ Add session')});
         addBtn.id = 'btn-add-member';
         addBtn.type = 'button';
         addBtn.addEventListener('click', () => pushPage({ kind: 'createSession', groupId: overview.group.id }, addBtn));
@@ -84,7 +91,7 @@ export const COLLAB_HOME_SCRIPT = `
         const list = element('div', 'row-list');
         if (overview.members.length === 0) {
           const emptyNote = element('div', 'card-body');
-          emptyNote.append(element('div', 'field-hint', '组内还没有会话。可新建会话档案或将独立会话加入本组。'));
+          emptyNote.append(element('div', 'field-hint', ${t('组内还没有会话。可新建会话档案或将独立会话加入本组。', 'Add a session or move an independent session to this group.')}));
           list.append(emptyNote);
         } else {
           for (const member of overview.members) {
@@ -99,14 +106,14 @@ export const COLLAB_HOME_SCRIPT = `
             head.append(element('span', 'row-title', displayName), element('span', 'tag', member.agent));
             const sub = element('div', 'row-sub');
             const stateBits = [];
-            if (member.mode === 'paused') stateBits.push('暂停接收');
+            if (member.mode === 'paused') stateBits.push(${t('暂停接收', 'Paused')});
             else {
-              if (member.counts.approval > 0) stateBits.push(member.counts.approval + ' 待确认');
-              if (member.counts.ready > 0) stateBits.push(member.counts.ready + ' 可领取');
-              if (member.counts.blocked) stateBits.push(member.counts.blocked + ' 前置失效');
-              if (stateBits.length === 0) stateBits.push('暂无待收');
+              if (member.counts.approval > 0) stateBits.push(member.counts.approval + ${t(' 待确认', ' to confirm')});
+              if (member.counts.ready > 0) stateBits.push(member.counts.ready + ${t(' 可领取', ' ready')});
+              if (member.counts.blocked) stateBits.push(member.counts.blocked + ${t(' 前置失效', ' blocked')});
+              if (stateBits.length === 0) stateBits.push(${t('暂无待收', 'Nothing pending')});
             }
-            if (member.hasGap) stateBits.push('存在更早缺口');
+            if (member.hasGap) stateBits.push(${t('存在更早缺口', 'Earlier gaps')});
             sub.append(element('span', undefined, member.role), element('span', undefined, stateBits.join(' · ')));
             row.append(head, sub);
             list.append(row);
@@ -120,15 +127,15 @@ export const COLLAB_HOME_SCRIPT = `
         }
         collabMain.append(membersSec);
 
-        const recentSec = section('最近变更', '');
-        const allBtn = element('button', 'link-button', '全部');
+        const recentSec = section(${t('最近变更', 'Recent changes')}, '');
+        const allBtn = element('button', 'link-button', ${t('全部', 'All')});
         allBtn.type = 'button';
         allBtn.addEventListener('click', () => switchTab('memory'));
         recentSec.firstChild.append(allBtn);
         const revList = element('div', 'row-list');
         if (overview.recentRevisions.length === 0) {
           const emptyNote = element('div', 'card-body');
-          emptyNote.append(element('div', 'field-hint', '暂无发布记录。'));
+          emptyNote.append(element('div', 'field-hint', ${t('暂无发布记录。', 'No updates yet.')}));
           revList.append(emptyNote);
         } else {
           for (const rev of overview.recentRevisions) {
@@ -150,8 +157,8 @@ export const COLLAB_HOME_SCRIPT = `
       }
 
       if (state.independentSessions.length > 0 || state.activeGroup) {
-        const indSec = section('独立会话', (state.nextIndependentCursor ? '已加载 ' : '') + state.independentSessions.length + ' 个');
-        const addInd = element('button', 'link-button', '+ 独立档案');
+        const indSec = section(${t('独立会话', 'Independent sessions')}, (state.nextIndependentCursor ? ${t('已加载 ', 'Loaded · ')} : '') + countWithUnit(state.independentSessions.length, ${t(' 个', ' session')}));
+        const addInd = element('button', 'link-button', ${t('+ 独立档案', '+ Independent session')});
         addInd.id = 'btn-add-independent';
         addInd.type = 'button';
         addInd.addEventListener('click', () => pushPage({ kind: 'createSession', groupId: null }, addInd));
@@ -159,7 +166,7 @@ export const COLLAB_HOME_SCRIPT = `
         const list = element('div', 'row-list');
         if (state.independentSessions.length === 0) {
           const emptyNote = element('div', 'card-body');
-          emptyNote.append(element('div', 'field-hint', '暂无独立会话。独立会话仅维护私有进度，入组前不接收组内变更。'));
+          emptyNote.append(element('div', 'field-hint', ${t('暂无独立会话。独立会话仅维护私有进度，入组前不接收组内变更。', 'Independent sessions keep private notes and receive group updates only after joining a group.')}));
           list.append(emptyNote);
         } else {
           for (const sess of state.independentSessions) {
@@ -169,7 +176,7 @@ export const COLLAB_HOME_SCRIPT = `
             row.addEventListener('click', () => openSessionDetail(sess.id, row));
             const head = element('div', 'row-head');
             head.append(element('span', 'row-title', sess.name + ' #' + shortId(sess.id)), element('span', 'tag', sess.agent));
-            row.append(head, element('div', 'row-sub', sess.role + ' · 未入组'));
+            row.append(head, element('div', 'row-sub', sess.role + ${t(' · 未入组', ' · Independent')}));
             list.append(row);
           }
         }
@@ -183,15 +190,15 @@ export const COLLAB_HOME_SCRIPT = `
       }
     }
 
-    const pendingKinds = { all: '全部', approval: '待批准', verify: '待核实', blocked: '前置失效' };
+    const pendingKinds = { all: ${t('全部', 'All')}, approval: ${t('待批准', 'Awaiting approval')}, verify: ${t('待核实', 'Needs verification')}, blocked: ${t('前置失效', 'Invalid prerequisite')} };
     const pendingReasons = {
-      unavailable: '前置不可用', overflow: '前置超限', handedOff: '已交给通道',
-      unknown: '发送结果未知', failed: '发送失败'
+      unavailable: ${t('前置不可用', 'Prerequisite unavailable')}, overflow: ${t('前置超限', 'Too many prerequisites')}, handedOff: ${t('已交给通道', 'Handed off')},
+      unknown: ${t('发送结果未知', 'Delivery unknown')}, failed: ${t('发送失败', 'Delivery failed')}
     };
 
     function invalidatePending(page, conflict) {
       page.cursors = [];
-      page.pending = { error: '待办已变化或不可用，请更新后重试。' };
+      page.pending = { error: ${t('待办已变化或不可用，请更新后重试。', 'Tasks changed or are unavailable. Refresh and try again.')} };
       renderWorkspace();
       // Recover a stale baseline once. Repeated conflicts must not cause a refresh loop.
       if (conflict && !page.recovering) {
@@ -230,21 +237,21 @@ export const COLLAB_HOME_SCRIPT = `
     }
 
     function renderPendingPage(page, focusHeading) {
-      const header = pageHeader('待办事项', focusHeading);
+      const header = pageHeader(${t('待办事项', 'Tasks')}, focusHeading);
       collabMain.append(header);
       if (page.groupId !== state.activeGroupId) {
         page.pending = undefined;
-        collabMain.append(element('div', 'banner warn', '协作组已切换，请返回。'));
+        collabMain.append(element('div', 'banner warn', ${t('协作组已切换，请返回。', 'The group changed. Go back to continue.')}));
         return;
       }
       if (page.version !== state.stateRevision) page.pending = undefined;
       if (!page.pending) void loadPendingPage(page, page.version === state.stateRevision ? page.cursors : []);
       const { data, error } = page.pending;
-      header.append(revisionButton('btn-refresh-pending', '更新', () => {
+      header.append(revisionButton('btn-refresh-pending', ${t('更新', 'Refresh')}, () => {
         page.recovering = false;
         return error ? refreshCollaboration() : loadPendingPage(page);
       }, 'link-button'));
-      const scope = page.membershipId ? page.name + ' #' + shortId(page.sessionId) : '全组';
+      const scope = page.membershipId ? page.name + ' #' + shortId(page.sessionId) : ${t('全组', 'Entire group')};
       const list = section(scope, state.activeGroup.group.name);
       const filters = element('div', 'pending-filters');
       for (const [filter, label] of Object.entries(pendingKinds)) {
@@ -257,12 +264,12 @@ export const COLLAB_HOME_SCRIPT = `
       list.append(filters);
       collabMain.append(list);
       if (!data) {
-        list.append(element('div', error ? 'banner warn' : 'loading', error || '正在读取待办…'));
+        list.append(element('div', error ? 'banner warn' : 'loading', error || ${t('正在读取待办…', 'Loading tasks…')}));
         return;
       }
       if (!data.items.length) {
         list.append(element('div', 'card-body field-hint', page.cursors.length
-          ? '本页已无待办，可返回上一页。' : page.filter === 'all' ? '当前范围暂无待办。' : '这一类暂无待办。'));
+          ? ${t('本页已无待办，可返回上一页。', 'No tasks left here. Return to the previous page.')} : page.filter === 'all' ? ${t('当前范围暂无待办。', 'No tasks in this scope.')} : ${t('这一类暂无待办。', 'No tasks in this category.')}));
       }
       for (const item of data.items) {
         const { seq, membershipId, sessionId, kind } = item;
@@ -278,13 +285,13 @@ export const COLLAB_HOME_SCRIPT = `
         actions.append(revisionButton('pending-session-' + id, revisionSessionLabel(item),
           button => openSessionDetail(sessionId, button, membershipId), 'link-button'));
         if (kind !== 'blocked') {
-          actions.append(revisionButton('pending-handoff-' + id, kind === 'approval' ? '去交接' : '去核实',
+          actions.append(revisionButton('pending-handoff-' + id, kind === 'approval' ? ${t('去交接', 'Hand off')} : ${t('去核实', 'Verify')},
             button => openMemberChecklist(page.groupId, item, button, seq)));
         }
         row.append(head);
         if (item.reason) {
           const reason = item.reason === 'authorized' ? approvalStateLabel(item.agent) : pendingReasons[item.reason];
-          row.append(element('div', 'row-sub', reason + (item.received ? ' · 已接收 · 回执保留' : '')));
+          row.append(element('div', 'row-sub', reason + (item.received ? ${t(' · 已接收 · 回执保留', ' · Received · Receipt retained')} : '')));
         }
         row.append(actions);
         list.append(row);
@@ -302,8 +309,8 @@ export const COLLAB_HOME_SCRIPT = `
     }
 
     function revisionQueryError(query) {
-      if (/[\\x00-\\x1f\\x7f-\\x9f]/.test(state.revisionsQuery)) return '搜索词不能包含控制字符。';
-      if (query.length > 128 || query.split(/\\s+/).length > 8) return '请缩短搜索词，最多 128 个字符、8 个词。';
+      if (/[\\x00-\\x1f\\x7f-\\x9f]/.test(state.revisionsQuery)) return ${t('搜索词不能包含控制字符。', 'Remove control characters from your search.')};
+      if (query.length > 128 || query.split(/\\s+/).length > 8) return ${t('请缩短搜索词，最多 128 个字符、8 个词。', 'Use up to 128 characters and 8 terms.')};
     }
 
     async function searchRevisionPage(params, search) {
@@ -320,7 +327,7 @@ export const COLLAB_HOME_SCRIPT = `
             (params.topic && item.topic !== params.topic) || (params.status === 'active' && item.status !== 'active'))) {
         const expired = res.ok || revisionAccessLost(res);
         return { expired, error: expired
-          ? '搜索结果已失效，请刷新后重试。' : '搜索失败，请重试或缩小搜索范围。' };
+          ? ${t('搜索结果已失效，请刷新后重试。', 'Search results are out of date. Refresh and try again.')} : ${t('搜索失败，请重试或缩小搜索范围。', 'Search failed. Try again or narrow your query.')} };
       }
       return data;
     }
@@ -350,10 +357,10 @@ export const COLLAB_HOME_SCRIPT = `
         const card = element('section', 'section');
         const empty = element('div', 'empty');
         empty.append(
-          element('h2', 'empty-title', '请先创建协作组'),
-          element('p', 'empty-copy', '共享记忆按协作组隔离管理。创建协作组后即可发布和追踪修订。')
+          element('h2', 'empty-title', ${t('请先创建协作组', 'Create a group first')}),
+          element('p', 'empty-copy', ${t('共享记忆按协作组隔离管理。创建协作组后即可发布和追踪修订。', 'Each group has its own shared memory. Create a group to publish and track revisions.')})
         );
-        const btn = element('button', 'primary-button', '新建协作组');
+        const btn = element('button', 'primary-button', ${t('新建协作组', 'Create group')});
         btn.type = 'button';
         btn.addEventListener('click', () => pushPage({ kind: 'createGroup' }, btn));
         empty.append(btn);
@@ -364,8 +371,8 @@ export const COLLAB_HOME_SCRIPT = `
 
       const bar = element('div', 'filter-bar');
       const statusSel = element('select', 'select-input');
-      statusSel.setAttribute('aria-label', '按状态筛选');
-      for (const opt of [{ v: 'active', l: '现行修订' }, { v: 'all', l: '全部历史' }]) {
+      statusSel.setAttribute('aria-label', ${t('按状态筛选', 'Filter by status')});
+      for (const opt of [{ v: 'active', l: ${t('现行修订', 'Active revisions')} }, { v: 'all', l: ${t('全部历史', 'All history')} }]) {
         const node = element('option', undefined, opt.l);
         node.value = opt.v;
         if (state.revisionsFilter === opt.v) node.selected = true;
@@ -373,8 +380,8 @@ export const COLLAB_HOME_SCRIPT = `
       }
 
       const topicSel = element('select', 'select-input');
-      topicSel.setAttribute('aria-label', '按主题筛选');
-      const allOpt = element('option', undefined, '全部主题');
+      topicSel.setAttribute('aria-label', ${t('按主题筛选', 'Filter by topic')});
+      const allOpt = element('option', undefined, ${t('全部主题', 'All topics')});
       allOpt.value = 'all';
       topicSel.append(allOpt);
       for (const topic of TOPICS) {
@@ -384,11 +391,11 @@ export const COLLAB_HOME_SCRIPT = `
         topicSel.append(node);
       }
 
-      const publishBtn = element('button', 'primary-button', '发布更新');
+      const publishBtn = element('button', 'primary-button', ${t('发布更新', 'Publish update')});
       publishBtn.id = 'btn-memory-publish';
       publishBtn.type = 'button';
       publishBtn.addEventListener('click', () => pushPage({ kind: 'publish', groupId: state.activeGroupId }, publishBtn));
-      const transferBtn = revisionButton('btn-memory-transfer', '导入导出', button => pushPage({
+      const transferBtn = revisionButton('btn-memory-transfer', ${t('导入导出', 'Import or export')}, button => pushPage({
         kind: 'memoryTransfer', groupId: state.activeGroupId, version: state.stateRevision
       }, button));
       bar.append(statusSel, topicSel, publishBtn, transferBtn);
@@ -398,23 +405,23 @@ export const COLLAB_HOME_SCRIPT = `
       const searchInput = element('input', 'text-input');
       searchInput.id = 'memory-search-input';
       searchInput.type = 'search';
-      searchInput.placeholder = '搜正文、标题、业务键、主题或 v3';
+      searchInput.placeholder = ${t('搜正文、标题、业务键、主题或 v3', 'Search text, title, key, topic or v3')};
       searchInput.autocomplete = 'off';
       searchInput.spellcheck = false;
       searchInput.setAttribute('style', 'flex: 1; min-width: 0');
-      searchInput.setAttribute('aria-label', '搜索共享记忆');
+      searchInput.setAttribute('aria-label', ${t('搜索共享记忆', 'Search shared memory')});
       searchInput.setAttribute('aria-describedby', 'memory-search-hint');
       searchInput.value = state.revisionsQuery || '';
-      const clearSearchBtn = revisionButton('btn-clear-memory-search', '清空', clearSearch);
-      clearSearchBtn.setAttribute('aria-label', '清空搜索关键词');
+      const clearSearchBtn = revisionButton('btn-clear-memory-search', ${t('清空', 'Clear')}, clearSearch);
+      clearSearchBtn.setAttribute('aria-label', ${t('清空搜索关键词', 'Clear search terms')});
       searchRow.append(searchInput, clearSearchBtn);
-      const hint = element('div', 'field-hint', '空格分词，需全部匹配。回车立即搜索，Esc 清空。');
+      const hint = element('div', 'field-hint', ${t('空格分词，需全部匹配。回车立即搜索，Esc 清空。', 'Separate terms with spaces to match all of them. Enter to search, Esc to clear.')});
       hint.id = 'memory-search-hint';
       const field = element('div', 'field');
       field.append(searchRow, hint);
       collabMain.append(field, memoryLabelFilters(updateResults));
 
-      const sec = section('共享记忆', '');
+      const sec = section(${t('共享记忆', 'Shared memory')}, '');
       const countNote = element('span', 'section-note');
       countNote.setAttribute('role', 'status');
       sec.firstChild.append(countNote);
@@ -426,13 +433,13 @@ export const COLLAB_HOME_SCRIPT = `
       let timer;
       function renderRows(items, search, nextCursor) {
         if (!search && state.revisionsVersion === undefined && !items.length) {
-          list.append(revisionButton('btn-reload-memory', '重新读取共享记忆', () => refreshCollaboration()));
+          list.append(revisionButton('btn-reload-memory', ${t('重新读取共享记忆', 'Reload shared memory')}, () => refreshCollaboration()));
           return;
         }
-        countNote.textContent = (search ? '本页 ' : '') + items.length + ' 条可见';
+        countNote.textContent = (search ? ${t('本页 ', 'This page · ')} : '') + items.length + ${t(' 条可见', ' visible')};
         if (!items.length) {
-          list.append(element('div', 'card-body field-hint', search ? '没有匹配的修订，请调整搜索词或筛选条件。'
-            : state.revisionsCursor ? '已加载的修订中没有匹配项，可继续加载更早的修订。' : '当前筛选条件下没有修订。'));
+          list.append(element('div', 'card-body field-hint', search ? ${t('没有匹配的修订，请调整搜索词或筛选条件。', 'No matching revisions. Change the search or filters.')}
+            : state.revisionsCursor ? ${t('已加载的修订中没有匹配项，可继续加载更早的修订。', 'No matches loaded. You can load earlier revisions.')} : ${t('当前筛选条件下没有修订。', 'No revisions match these filters.')}));
         }
         for (const rev of items) list.append(memoryRevisionRow(rev, search));
         const nav = element('div', 'card-body');
@@ -441,7 +448,7 @@ export const COLLAB_HOME_SCRIPT = `
             if (search === state.revisionSearch) return updateResults(false, next, true);
           }));
         } else if (!search && state.revisionsCursor) {
-          nav.append(revisionButton('btn-more-revisions', '加载更早历史', () => loadRevisions(true)));
+          nav.append(revisionButton('btn-more-revisions', ${t('加载更早历史', 'Load earlier history')}, () => loadRevisions(true)));
         } else {
           return;
         }
@@ -466,7 +473,7 @@ export const COLLAB_HOME_SCRIPT = `
         if (composing) return;
         const error = revisionQueryError(params.query);
         if (error) return showError(error);
-        countNote.textContent = '正在搜索…';
+        countNote.textContent = ${t('正在搜索…', 'Searching…')};
         if (debounce) timer = setTimeout(load, 250);
         else return load();
 
@@ -480,7 +487,7 @@ export const COLLAB_HOME_SCRIPT = `
           warning.setAttribute('role', 'alert');
           if (retry) {
             search.failed = true;
-            warning.append(revisionButton('btn-retry-memory-search', '刷新并重试', () => refreshCollaboration()));
+            warning.append(revisionButton('btn-retry-memory-search', ${t('刷新并重试', 'Refresh and retry')}, () => refreshCollaboration()));
           }
           list.append(warning);
         }
@@ -549,4 +556,6 @@ export const COLLAB_HOME_SCRIPT = `
       const previous = state.revisionSearch;
       updateResults(false, previous?.cursors, previous?.returnTo);
     }
-`;
+`);
+
+export const COLLAB_HOME_SCRIPT = /* @__PURE__ */ collabHomeScript();

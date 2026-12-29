@@ -1,18 +1,20 @@
-export const COLLAB_SESSION_PAGES_SCRIPT = `
+import { localizedScript } from './localized-script.mjs';
+
+export const collabSessionPagesScript = localizedScript(t => `
     function renderCreateGroupPage(focusHeading) {
-      collabMain.append(pageHeader('新建协作组', focusHeading));
+      collabMain.append(pageHeader(${t('新建协作组', 'Create group')}, focusHeading));
       const card = element('section', 'card');
       const form = element('form', 'card-body');
       const field = element('label', 'field');
-      field.append(element('span', 'field-label', '协作组名称'));
+      field.append(element('span', 'field-label', ${t('协作组名称', 'Group name')}));
       const input = element('input', 'text-input');
       input.maxLength = 32;
       input.required = true;
-      input.placeholder = '例如：算法研发组';
+      input.placeholder = ${t('例如：算法研发组', 'For example, API team')};
       input.addEventListener('input', () => { state.draftDirty = true; });
-      field.append(input, element('span', 'field-hint', '最多 32 个字符，组间共享记忆相互隔离。'));
+      field.append(input, element('span', 'field-hint', ${t('最多 32 个字符，组间共享记忆相互隔离。', 'Up to 32 characters. Each group has separate shared memory.')}));
 
-      const submit = element('button', 'primary-button full', '创建协作组');
+      const submit = element('button', 'primary-button full', ${t('创建协作组', 'Create group')});
       submit.type = 'submit';
       let requestId = nextRequestId('grp');
 
@@ -23,14 +25,14 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         submit.disabled = false;
         if (!res.ok) {
           if (res.error?.outcome !== 'unknown') requestId = nextRequestId('grp');
-          setNotice('error', '创建协作组失败', res.error?.message || '');
+          setNotice('error', ${t('创建协作组失败', 'Could not create group')}, res.error?.message || '');
           return;
         }
         state.draftDirty = false;
         requestId = nextRequestId('grp');
         state.stack = [];
         await refreshCollaboration({ groupId: res.data.groupId });
-        setNotice('ok', '已创建协作组', input.value.trim());
+        setNotice('ok', ${t('已创建协作组', 'Group created')}, input.value.trim());
       });
 
       form.append(field, submit);
@@ -40,7 +42,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
 
     function renderManageGroupPage(page, focusHeading) {
       const group = page.group;
-      collabMain.append(pageHeader('管理协作组 · ' + group.name, focusHeading));
+      collabMain.append(pageHeader(${t('管理协作组 · ', 'Manage group · ')} + group.name, focusHeading));
       const isCurrent = () => state.stack.at(-1)?.page === page && !page.stale && page.revision !== undefined &&
         group.id === state.activeGroup?.group.id && page.revision === state.overviewRevision;
       if (!isCurrent()) {
@@ -51,10 +53,10 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         const canReview = latest?.id === group.id && latestRevision !== undefined && latestRevision !== page.revision;
         const warning = element('div', 'banner warn');
         warning.setAttribute('role', 'alert');
-        warning.append(element('div', 'banner-title', '协作数据已变化，请重新核对后再操作。'));
-        if (canReview) warning.append(element('div', undefined, '当前组名「' + latest.name + '」'));
-        if (page.draftName !== undefined) warning.append(element('div', undefined, '已保留改名草稿「' + page.draftName + '」'));
-        const review = element('button', 'secondary-button', canReview ? '重新核对协作组' : '刷新协作组');
+        warning.append(element('div', 'banner-title', ${t('协作数据已变化，请重新核对后再操作。', 'Collaboration data changed. Review it before continuing.')}));
+        if (canReview) warning.append(element('div', undefined, ${t('当前组名「', 'Current group “')} + latest.name + ${t('」', '”')}));
+        if (page.draftName !== undefined) warning.append(element('div', undefined, ${t('已保留改名草稿「', 'Saved draft “')} + page.draftName + ${t('」', '”')}));
+        const review = element('button', 'secondary-button', canReview ? ${t('重新核对协作组', 'Review group')} : ${t('刷新协作组', 'Refresh group')});
         review.id = 'btn-review-group';
         review.type = 'button';
         review.addEventListener('click', () => {
@@ -90,7 +92,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const renameCard = element('section', 'card');
       const renameForm = element('form', 'card-body');
       const nameField = element('label', 'field');
-      nameField.append(element('span', 'field-label', '重命名协作组'));
+      nameField.append(element('span', 'field-label', ${t('重命名协作组', 'Rename group')}));
       const nameInput = element('input', 'text-input');
       nameInput.id = 'input-rename-group';
       nameInput.maxLength = 32;
@@ -100,9 +102,9 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         page.draftName = nameInput.value;
         state.draftDirty = true;
       });
-      nameField.append(nameInput, element('span', 'field-hint', '仅修改组名，不影响组内会话或历史修订。'));
+      nameField.append(nameInput, element('span', 'field-hint', ${t('仅修改组名，不影响组内会话或历史修订。', 'Renaming keeps sessions and revisions intact.')}));
 
-      const renameBtn = element('button', 'primary-button full', '保存新组名');
+      const renameBtn = element('button', 'primary-button full', ${t('保存新组名', 'Save new name')});
       renameBtn.id = 'btn-submit-rename-group';
       renameBtn.type = 'submit';
       let renameReqId = nextRequestId('rng');
@@ -119,13 +121,13 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         renameBtn.disabled = false;
         if (!res.ok) {
           if (res.error?.outcome !== 'unknown') renameReqId = nextRequestId('rng');
-          showFailure('重命名失败', res.error);
+          showFailure(${t('重命名失败', 'Rename failed')}, res.error);
           return;
         }
         renameReqId = nextRequestId('rng');
         state.draftDirty = false;
         state.stack = [];
-        setNotice('ok', '已更新协作组名称', nameInput.value.trim());
+        setNotice('ok', ${t('已更新协作组名称', 'Group renamed')}, nameInput.value.trim());
         await refreshCollaboration({ groupId: group.id });
       });
 
@@ -133,11 +135,11 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       renameCard.append(renameForm);
       collabMain.append(renameCard);
 
-      const dangerSec = section('危险操作', '不可恢复');
+      const dangerSec = section(${t('危险操作', 'Danger zone')}, ${t('不可恢复', 'Permanent')});
       const dangerBody = element('div', 'card-body');
       if (!page.confirmDelete) {
-        dangerBody.append(element('div', 'field-hint', '删除协作组会移除该组的共享记忆与接收记录；组内会话会自动转为独立会话并保留私有职责与笔记。'));
-        const delBtn = element('button', 'secondary-button danger', '删除当前协作组');
+        dangerBody.append(element('div', 'field-hint', ${t('删除协作组会移除该组的共享记忆与接收记录；组内会话会自动转为独立会话并保留私有职责与笔记。', 'Deleting a group removes shared memory and receipt records. Its sessions become independent and keep their private roles and notes.')}));
+        const delBtn = element('button', 'secondary-button danger', ${t('删除当前协作组', 'Delete current group')});
         delBtn.id = 'btn-delete-group';
         delBtn.type = 'button';
         delBtn.addEventListener('click', () => requestDelete(() => {
@@ -148,11 +150,11 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       } else {
         const warn = element('div', 'banner warn');
         warn.append(
-          element('div', 'banner-title', '确认删除协作组「' + group.name + '」？'),
-          element('div', undefined, '该组所有共享修订、订阅和回执将被永久清除；组内会话档案仍会保留在「独立会话」中。')
+          element('div', 'banner-title', ${t('确认删除协作组「', 'Delete group “')} + group.name + ${t('」？', '”?')}),
+          element('div', undefined, ${t('该组所有共享修订、订阅和回执将被永久清除；组内会话档案仍会保留在「独立会话」中。', 'This permanently removes shared revisions, subscriptions and receipts. The sessions remain under Independent sessions.')})
         );
         const row = element('div', 'btn-row');
-        const confirmBtn = element('button', 'secondary-button danger', '确认删除协作组');
+        const confirmBtn = element('button', 'secondary-button danger', ${t('确认删除协作组', 'Confirm deletion')});
         confirmBtn.id = 'btn-confirm-delete-group';
         confirmBtn.type = 'button';
         let delReqId = nextRequestId('delg');
@@ -166,7 +168,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           confirmBtn.disabled = false;
           if (!res.ok) {
             if (res.error?.outcome !== 'unknown') delReqId = nextRequestId('delg');
-            showFailure('删除协作组失败', res.error);
+            showFailure(${t('删除协作组失败', 'Could not delete group')}, res.error);
             return;
           }
           delReqId = nextRequestId('delg');
@@ -174,10 +176,10 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           state.stack = [];
           state.activeGroupId = undefined;
           clearRevisions();
-          setNotice('ok', '已删除协作组', group.name + '（原成员已保留为独立会话）');
+          setNotice('ok', ${t('已删除协作组', 'Group deleted')}, group.name + ${t('（原成员已保留为独立会话）', ' (members kept as independent sessions)')});
           await refreshCollaboration();
         }));
-        const cancelBtn = element('button', 'secondary-button', '取消');
+        const cancelBtn = element('button', 'secondary-button', ${t('取消', 'Cancel')});
         cancelBtn.type = 'button';
         cancelBtn.addEventListener('click', () => { page.confirmDelete = false; renderWorkspace(); });
         row.append(confirmBtn, cancelBtn);
@@ -192,31 +194,31 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const field = element('label', 'field');
       const select = element('select', 'select-input');
       select.id = 'select-session-mode';
-      const confirm = element('option', undefined, mode ? '每次确认' : '每次确认（推荐）');
+      const confirm = element('option', undefined, mode ? ${t('每次确认', 'Confirm each time')} : ${t('每次确认（推荐）', 'Confirm each time (recommended)')});
       confirm.value = 'confirm';
       const auto = element('option');
       auto.value = 'auto';
-      const paused = element('option', undefined, '暂停接收');
+      const paused = element('option', undefined, ${t('暂停接收', 'Paused')});
       paused.value = 'paused';
       // Keep the saved mode and its inbox classification when only manual delivery is available.
       function updateAgent(value) {
-        auto.textContent = isAntigravity(value) ? '普通项手工领取，关键项确认'
-          : mode ? '下轮自动（手工通道仍需操作）' : '下轮自动（无自动通道时仍手工）';
+        auto.textContent = isAntigravity(value) ? ${t('普通项手工领取，关键项确认', 'Manual for regular items, confirm critical items')}
+          : mode ? ${t('下轮自动（手工通道仍需操作）', 'Next turn (manual channels need action)')} : ${t('下轮自动（无自动通道时仍手工）', 'Next turn (manual without a connection)')};
       }
       updateAgent(agent);
       select.append(confirm, auto, paused);
       select.value = mode ?? 'confirm';
       select.addEventListener('change', onChange);
-      field.append(element('span', 'field-label', '接收模式'), select);
+      field.append(element('span', 'field-label', ${t('接收模式', 'Receipt mode')}), select);
       return { field, select, updateAgent };
     }
 
     function renderCreateSessionPage(page, focusHeading) {
-      collabMain.append(pageHeader(page.groupId ? '添加会话到当前组' : '添加独立会话', focusHeading));
+      collabMain.append(pageHeader(page.groupId ? ${t('添加会话到当前组', 'Add session to current group')} : ${t('添加独立会话', 'Add independent session')}, focusHeading));
       const info = element('div', 'banner');
       info.append(
-        element('div', 'banner-title', '手动创建档案 · 未绑定自动通道'),
-        element('div', undefined, '创建档案不会授予读取权限。保存后可在会话详情查看该工具支持的交接方式。')
+        element('div', 'banner-title', ${t('手动创建档案 · 未绑定自动通道', 'Manual profile · No automatic connection')}),
+        element('div', undefined, ${t('创建档案不会授予读取权限。保存后可在会话详情查看该工具支持的交接方式。', 'Creating a profile grants no read access. After saving, open the session details to see available handoff methods.')})
       );
       collabMain.append(info);
 
@@ -224,11 +226,11 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const form = element('form', 'card-body');
 
       const agentField = element('label', 'field');
-      agentField.append(element('span', 'field-label', 'Agent 工具'));
+      agentField.append(element('span', 'field-label', ${t('Agent 工具', 'Agent tool')}));
       const agentSel = element('select', 'select-input');
       agentSel.id = 'select-session-agent';
       for (const agent of AGENTS) {
-        const opt = element('option', undefined, agent);
+        const opt = element('option', undefined, agent === '其他' ? ${t('其他', 'Other')} : agent);
         opt.value = agent;
         agentSel.append(opt);
       }
@@ -240,20 +242,20 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       agentField.append(agentSel);
 
       const nameField = element('label', 'field');
-      nameField.append(element('span', 'field-label', '会话显示名'));
+      nameField.append(element('span', 'field-label', ${t('会话显示名', 'Session display name')}));
       const nameInput = element('input', 'text-input');
       nameInput.maxLength = 36;
       nameInput.required = true;
-      nameInput.placeholder = '例如：后处理与后端';
+      nameInput.placeholder = ${t('例如：后处理与后端', 'For example, Backend')};
       nameInput.addEventListener('input', () => { state.draftDirty = true; });
       nameField.append(nameInput);
 
       const roleField = element('label', 'field');
-      roleField.append(element('span', 'field-label', '私有职责'));
+      roleField.append(element('span', 'field-label', ${t('私有职责', 'Private role')}));
       const roleInput = element('input', 'text-input');
       roleInput.maxLength = 28;
       roleInput.required = true;
-      roleInput.placeholder = '例如：后端工程师';
+      roleInput.placeholder = ${t('例如：后端工程师', 'For example, Backend engineer')};
       roleInput.addEventListener('input', () => { state.draftDirty = true; });
       roleField.append(roleInput);
 
@@ -262,7 +264,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const topicChecks = [];
       if (page.groupId) {
         const topicsField = element('div', 'field');
-        topicsField.append(element('span', 'field-label', '关注主题'));
+        topicsField.append(element('span', 'field-label', ${t('关注主题', 'Topics to follow')}));
         const grid = element('div', 'check-grid');
         for (const topic of TOPICS) {
           const label = element('label', 'check-item');
@@ -279,7 +281,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         form.append(topicsField);
       }
 
-      const submit = element('button', 'primary-button full', page.groupId ? '创建并加入协作组' : '创建独立会话');
+      const submit = element('button', 'primary-button full', page.groupId ? ${t('创建并加入协作组', 'Create and join group')} : ${t('创建独立会话', 'Create independent session')});
       submit.type = 'submit';
       page.createReqId ??= nextRequestId('ses');
       page.joinReqId ??= nextRequestId('join');
@@ -288,7 +290,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         submit.disabled = busy;
         for (const field of [agentSel, nameInput, roleInput, mode.select]) field.disabled = busy || Boolean(page.created);
         for (const box of topicChecks) box.disabled = busy;
-        if (page.created) submit.textContent = '重试加入协作组';
+        if (page.created) submit.textContent = ${t('重试加入协作组', 'Retry joining group')};
       }
       if (page.created) {
         agentSel.value = page.created.agent;
@@ -315,7 +317,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             if (created.error?.outcome !== 'unknown' && created.error?.code !== 'STORAGE_BUSY') {
               page.createReqId = nextRequestId('ses');
             }
-            setNotice('error', '创建会话失败', created.error?.message || '');
+            setNotice('error', ${t('创建会话失败', 'Could not create session')}, created.error?.message || '');
             return;
           }
           page.created = { ...profile, sessionId: created.data.sessionId };
@@ -331,14 +333,14 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           if (!joined.ok) {
             updateForm(false);
             if (joined.error?.outcome !== 'unknown' && joined.error?.code !== 'STORAGE_BUSY') page.joinReqId = nextRequestId('join');
-            setNotice('warn', '会话已创建但入组失败', joined.error?.message || '');
+            setNotice('warn', ${t('会话已创建但入组失败', 'Session created but could not join group')}, joined.error?.message || '');
             await refreshCollaboration({ preserveEditing: true });
             return;
           }
         }
         state.draftDirty = false;
         state.stack = [];
-        setNotice('ok', '已创建会话档案', page.created.name.trim());
+        setNotice('ok', ${t('已创建会话档案', 'Session profile created')}, page.created.name.trim());
         await refreshCollaboration();
       });
 
@@ -349,7 +351,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
 
     const BINDABLE_AGENTS = new Set(['Codex', 'Claude Code']);
     const PULL_LABELS = new Map([
-      ['bound', '已绑定'], ['connected', '已连接'], ['interrupted', '连接中断'], ['unknown', '状态未知']
+      ['bound', ${t('已绑定', 'Paired')}], ['connected', ${t('已连接', 'Connected')}], ['interrupted', ${t('连接中断', 'Disconnected')}], ['unknown', ${t('状态未知', 'Unknown')}]
     ]);
 
     // Channel events can overtake a detail read without changing the profile revision.
@@ -363,7 +365,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
 
     function paintPullStatus(node, status) {
       node.className = 'tag' + (status === 'connected' ? ' ok' : status === 'interrupted' ? ' critical' : '');
-      node.textContent = '本窗口拉取 · ' + PULL_LABELS.get(status);
+      node.textContent = ${t('本窗口拉取 · ', 'Pulls in this window · ')} + PULL_LABELS.get(status);
     }
 
     function applyPullStatus(message) {
@@ -400,7 +402,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         }
       }
       if (!page) {
-        setNotice('error', '读取会话详情失败', res.error?.message || '');
+        setNotice('error', ${t('读取会话详情失败', 'Could not load session details')}, res.error?.message || '');
         return;
       }
       state.stateRevision = res.stateRevision;
@@ -463,11 +465,11 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       collabMain.append(pageHeader(session.name + ' #' + shortId(session.id), focusHeading));
       if (page.restoreReload) {
         if (page.restoreReload !== 'failed') {
-          collabMain.append(element('div', 'loading', '正在读取最新会话详情…'));
+          collabMain.append(element('div', 'loading', ${t('正在读取最新会话详情…', 'Loading current session details…')}));
           void reloadSessionDetail(page);
         } else {
-          const warning = element('div', 'banner warn', '未能读取最新会话详情，请重试或返回会话列表。');
-          const retry = element('button', 'secondary-button', '重新读取详情');
+          const warning = element('div', 'banner warn', ${t('未能读取最新会话详情，请重试或返回会话列表。', 'Could not load the latest details. Retry or return to the session list.')});
+          const retry = element('button', 'secondary-button', ${t('重新读取详情', 'Reload details')});
           retry.id = 'btn-retry-session-detail';
           retry.type = 'button';
           retry.addEventListener('click', () => {
@@ -493,15 +495,15 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         page.detail.session.id === sessionId && page.bindingSuffix === bindingSuffix;
       const busy = state.compacting;
       if (!current() || busy.has(sessionId) || page.pairing || page.pullAction) return;
-      if (hasDraft()) return setNotice('warn', '请先保存草稿', '保存后再压缩 Codex 会话。');
+      if (hasDraft()) return setNotice('warn', ${t('请先保存草稿', 'Save your draft first')}, ${t('保存后再压缩 Codex 会话。', 'Save before compacting the Codex session.')});
       busy.add(sessionId);
       page.updateBinding();
-      const manual = '可打开「手动恢复预览」核对内容。';
+      const manual = ${t('可打开「手动恢复预览」核对内容。', 'Open the manual restore preview to check the content.')};
       try {
         const result = await sendCollab('collab.compactCodex', { sessionId }, { expectedStateRevision: revision });
         if (!result.ok || result.data !== null ||
             !Number.isSafeInteger(result.stateRevision) || result.stateRevision <= revision) {
-          if (current()) setNotice('warn', '请核对 Codex 压缩结果', [result.error?.message, manual].filter(Boolean).join(' '));
+          if (current()) setNotice('warn', ${t('请核对 Codex 压缩结果', 'Check the Codex compaction result')}, [result.error?.message, manual].filter(Boolean).join(' '));
           return;
         }
         const latest = current() && await sendCollab('collab.getSession', { sessionId });
@@ -514,18 +516,18 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         }
         const refreshed = sessionDetailPage(latest, sessionId, page);
         if (!refreshed || refreshed.revision < Math.max(result.stateRevision, state.stateRevision)) {
-          return setNotice('warn', '请重新打开详情核对压缩结果', '请保留未保存的内容。' + manual);
+          return setNotice('warn', ${t('请重新打开详情核对压缩结果', 'Reopen session details to check the result')}, ${t('请保留未保存的内容。', 'Keep your unsaved changes. ')} + manual);
         }
         if (hasDraft()) {
           const pending = refreshed.bindingSuffix === bindingSuffix && refreshed.contextState?.needsRestore === true;
-          return setNotice('warn', pending ? '当前会话待恢复' : '请核对压缩结果', '请保留草稿，重新打开详情核对最新代次。');
+          return setNotice('warn', pending ? ${t('当前会话待恢复', 'Session needs a restore')} : ${t('请核对压缩结果', 'Check compaction result')}, ${t('请保留草稿，重新打开详情核对最新代次。', 'Keep your draft and reopen the session to check the current generation.')});
         }
         state.stack.at(-1).page = refreshed;
         state.stateRevision = refreshed.revision;
         renderWorkspace();
-        if (refreshed.bindingSuffix !== bindingSuffix) return setNotice('warn', '会话绑定已变化', manual);
-        if (refreshed.contextState?.needsRestore !== true) return setNotice('warn', '请核对当前会话状态', manual);
-        setNotice('ok', '当前会话待恢复', manual);
+        if (refreshed.bindingSuffix !== bindingSuffix) return setNotice('warn', ${t('会话绑定已变化', 'Session pairing changed')}, manual);
+        if (refreshed.contextState?.needsRestore !== true) return setNotice('warn', ${t('请核对当前会话状态', 'Check the current session status')}, manual);
+        setNotice('ok', ${t('当前会话待恢复', 'Session needs a restore')}, manual);
         document.getElementById('btn-open-restore')?.focus();
       } finally {
         busy.delete(sessionId);
@@ -548,14 +550,14 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
 
     function manualHandoffHint(page) {
       if (!page.detail.membership) return state.groups.length
-        ? '未入组。请在「协作组归属」选择并加入协作组。'
-        : '未入组。请先新建协作组。';
+        ? ${t('未入组。请在「协作组归属」选择并加入协作组。', 'Independent session. Choose a group under Group membership and join it.')}
+        : ${t('未入组。请先新建协作组。', 'Independent session. Create a group first.')};
       if (sessionPaused(page)) return page.detail.session.mode === 'paused'
-        ? '已暂停接收。将「接收模式」改为「每次确认」并保存。'
-        : '已暂停接收。请保留草稿，重新打开会话核对。';
-      if (!currentSessionInbox(page)) return '请从所属协作组重新打开会话，核对接收记录。';
-      if (page.inbox.counts.total <= page.inbox.counts.received) return '暂无待收修订，可检查下方的订阅主题。';
-      return '在「接收记录」点「核实与交接」。复制预览并粘贴到目标会话，收到后再确认。';
+        ? ${t('已暂停接收。将「接收模式」改为「每次确认」并保存。', 'Receipts paused. Set Receipt mode to Confirm each time and save.')}
+        : ${t('已暂停接收。请保留草稿，重新打开会话核对。', 'Receipts paused. Keep your draft and reopen the session to check.')};
+      if (!currentSessionInbox(page)) return ${t('请从所属协作组重新打开会话，核对接收记录。', 'Reopen the session from its group to review receipt records.')};
+      if (page.inbox.counts.total <= page.inbox.counts.received) return ${t('暂无待收修订，可检查下方的订阅主题。', 'No pending revisions. Check the subscribed topics below.')};
+      return ${t('在「接收记录」点「核实与交接」。复制预览并粘贴到目标会话，收到后再确认。', 'Choose Verify and hand off under Receipt history. Copy the preview into the target session, then confirm after verifying receipt.')};
     }
 
     function renderSessionBinding(page) {
@@ -563,10 +565,10 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const idBanner = element('div', 'banner');
       idBanner.id = 'session-binding';
       if (isAntigravity(session.agent)) {
-        const tool = session.agent === 'Antigravity' ? 'Antigravity 桌面端' : session.agent;
+        const tool = session.agent === 'Antigravity' ? ${t('Antigravity 桌面端', 'Antigravity desktop')} : session.agent;
         idBanner.append(
-          element('div', 'banner-title', tool + ' · 仅手工交接'),
-          element('div', 'field-hint', '目标会话身份尚未核验，不会自动发送共享内容。'),
+          element('div', 'banner-title', tool + ${t(' · 仅手工交接', ' · Manual handoff only')}),
+          element('div', 'field-hint', ${t('目标会话身份尚未核验，不会自动发送共享内容。', 'The target session is unverified. Shared content will not be sent automatically.')}),
           element('div', undefined, manualHandoffHint(page))
         );
         return idBanner;
@@ -578,13 +580,13 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const canStart = canReceive && page.pullAvailable === true;
       if (page.bindingChange) {
         idBanner.append(element('div', 'banner-title', session.agent +
-          (page.bindingChange.revoked ? ' · 未绑定' : ' · 本窗口拉取 · 状态未知')),
-          element('div', 'field-hint', '如需核对绑定，请重新打开详情。'));
+          (page.bindingChange.revoked ? ${t(' · 未绑定', ' · Unpaired')} : ${t(' · 本窗口拉取 · 状态未知', ' · Pulls in this window · Unknown')})),
+          element('div', 'field-hint', ${t('如需核对绑定，请重新打开详情。', 'Reopen the details to check the pairing.')}));
         return idBanner;
       }
       const header = element('div', 'row-head');
       header.append(element('span', 'banner-title', session.agent + (page.bindingSuffix
-        ? ' · 绑定尾号 ' + page.bindingSuffix : ' · 未绑定')));
+        ? ${t(' · 绑定尾号 ', ' · Pairing suffix ')} + page.bindingSuffix : ${t(' · 未绑定', ' · Unpaired')})));
       if (page.bindingSuffix) {
         const badge = element('span');
         badge.id = 'session-pull-status';
@@ -594,34 +596,34 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       }
       idBanner.append(header,
         element('div', undefined, membership
-          ? '所属协作组：' + membership.groupName + ' · 接收模式：' + modeLabel(session.mode, canStart)
-          : '独立会话（未加入协作组，不接收组内消息）')
+          ? ${t('所属协作组：', 'Group · ')} + membership.groupName + ${t(' · 接收模式：', ' · Receipt mode · ')} + modeLabel(session.mode, canStart)
+          : ${t('独立会话（未加入协作组，不接收组内消息）', 'Independent session (no group updates)')})
       );
       if (page.bindingSuffix) {
-        idBanner.append(element('div', 'field-hint', '连接状态与回执无关。其他窗口有改动时，请重新打开详情核对。'));
+        idBanner.append(element('div', 'field-hint', ${t('连接状态与回执无关。其他窗口有改动时，请重新打开详情核对。', 'Connection status does not indicate receipt. Reopen the details after changes in another window.')}));
       }
       if (codex) {
-        idBanner.append(element('div', 'field-hint', '查找时只核对本机 Codex 会话的首条元数据，也可手选文件。绑定不授予读取权限。'));
+        idBanner.append(element('div', 'field-hint', ${t('查找时只核对本机 Codex 会话的首条元数据，也可手选文件。绑定不授予读取权限。', 'Discovery reads the first local Codex metadata record only. You can also select a file. Pairing grants no read access.')}));
       } else if (canPair) {
-        idBanner.append(element('div', 'field-hint', '请在 VS Code 文件选择器中选择当前项目的本机 Claude Code 根会话 JSONL 文件。绑定不授予读取权限。'));
+        idBanner.append(element('div', 'field-hint', ${t('请在 VS Code 文件选择器中选择当前项目的本机 Claude Code 根会话 JSONL 文件。绑定不授予读取权限。', 'Select the project’s local Claude Code root session JSONL file in VS Code. Pairing grants no read access.')}));
       } else {
         idBanner.append(element('div', 'field-hint', claude
-          ? '当前环境或 Claude Code 版本不支持新绑定和启动拉取，请使用手工交接。'
-          : '该工具仅支持手工交接。'));
+          ? ${t('当前环境或 Claude Code 版本不支持新绑定和启动拉取，请使用手工交接。', 'This environment or Claude Code version does not support new pairings or pulls. Use a manual handoff.')}
+          : ${t('该工具仅支持手工交接。', 'This tool supports manual handoffs only.')}));
       }
       if (canPair || page.bindingSuffix) {
         const controls = element('div', 'btn-row');
         const pairing = [];
         for (const revoke of [false, true]) {
           if (revoke ? !page.bindingSuffix : !canPair) continue;
-          const button = element('button', 'link-button', revoke ? '解除绑定' :
-            (codex ? '查找并' : '选择文件并') + (page.bindingSuffix ? '更换' : '绑定'));
+          const button = element('button', 'link-button', revoke ? ${t('解除绑定', 'Unpair')} :
+            (codex ? ${t('查找并', 'Find and ')} : ${t('选择文件并', 'Select file and ')}) + (page.bindingSuffix ? ${t('更换', 'replace pairing')} : ${t('绑定', 'pair')}));
           button.type = 'button';
           button.id = revoke ? 'btn-unpair-session' : 'btn-pair-session';
           pairing.push(button);
           button.addEventListener('click', async () => {
             if (!button.isConnected || button.disabled || page.pairing || page.bindingChange || state.stack.at(-1)?.page !== page) return;
-            if (hasDraft()) return setNotice('warn', '请先保存草稿', '保存后再更改会话绑定。');
+            if (hasDraft()) return setNotice('warn', ${t('请先保存草稿', 'Save your draft first')}, ${t('保存后再更改会话绑定。', 'Save before changing the session pairing.')});
             const revision = page.revision;
             page.pairing = true;
             page.updateBinding();
@@ -645,27 +647,27 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
               }
             }
             if (state.stack.at(-1)?.page !== page) return;
-            if (!result.ok) return setNotice('warn', '请核对绑定状态', result.error.message);
+            if (!result.ok) return setNotice('warn', ${t('请核对绑定状态', 'Check pairing status')}, result.error.message);
             const latest = await sendCollab('collab.getSession', { sessionId: session.id });
             if (state.stack.at(-1)?.page !== page) return;
             const refreshed = sessionDetailPage(latest, session.id, page);
             if (!refreshed || refreshed.revision < state.stateRevision || hasDraft() || page.revision !== revision) {
-              return setNotice('warn', '绑定已变更', '请保留草稿，重新打开详情核对。');
+              return setNotice('warn', ${t('绑定已变更', 'Pairing updated')}, ${t('请保留草稿，重新打开详情核对。', 'Keep your draft and reopen session details to review.')});
             }
             Object.assign(page, refreshed);
             state.stateRevision = latest.stateRevision;
             renderWorkspace();
-            setNotice('ok', page.bindingSuffix ? '已记录会话绑定' : '已解除绑定', '绑定本身不授予读取权限。');
+            setNotice('ok', page.bindingSuffix ? ${t('已记录会话绑定', 'Session paired')} : ${t('已解除绑定', 'Session unpaired')}, ${t('绑定本身不授予读取权限。', 'Pairing alone grants no read access.')});
           });
           controls.append(button);
         }
         if (canReceive && !canStart && page.pullStatus !== 'connected') {
-          idBanner.append(element('div', 'field-hint', '当前环境不支持启动 ' + session.agent + ' 拉取，可使用手工交接。'));
+          idBanner.append(element('div', 'field-hint', ${t('当前环境不支持启动 ', 'Cannot start ')} + session.agent + ${t(' 拉取，可使用手工交接。', ' pulls here. Use a manual handoff.')}));
         }
         // Pausing receipt or losing the launcher must not strand a live channel.
-        const open = canStart && element('button', 'link-button', '启动 ' + session.agent + ' 拉取');
+        const open = canStart && element('button', 'link-button', ${t('启动 ', 'Start ')} + session.agent + ${t(' 拉取', ' pull')});
         const stop = page.bindingSuffix && (claude || canStart || page.pullStatus === 'connected' || page.pullAction) &&
-          element('button', 'link-button', '停止拉取');
+          element('button', 'link-button', ${t('停止拉取', 'Stop pull')});
         const compact = codex && page.compactAvailable === true && page.bindingSuffix && session.mode !== 'paused' &&
           element('button', 'link-button');
         // Update only the controls, including after a re-render while a native prompt is open.
@@ -678,7 +680,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           if (compact) {
             compact.hidden = page.pullStatus !== 'bound' && page.pullStatus !== 'interrupted';
             compact.disabled = compact.hidden || locked;
-            compact.textContent = busy ? '等待 Codex 压缩结果…' : '在 Codex 中压缩…';
+            compact.textContent = busy ? ${t('等待 Codex 压缩结果…', 'Waiting for Codex compaction…')} : ${t('在 Codex 中压缩…', 'Compact in Codex…')};
           }
         };
         page.updateBinding();
@@ -691,17 +693,17 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
               if (!button.isConnected || state.stack.at(-1)?.page !== page || page.bindingChange || button.disabled) return;
               const action = page.pullAction = { start };
               page.updateBinding();
-              if (start) setNotice('warn', '等待 ' + session.agent + ' 连接', '请检查终端提示。连接后仍需主动读取和确认。', session.id);
+              if (start) setNotice('warn', ${t('等待 ', 'Waiting for ')} + session.agent + ${t(' 连接', ' connection')}, ${t('请检查终端提示。连接后仍需主动读取和确认。', 'Check the terminal prompt. Read and acknowledge items manually after connecting.')}, session.id);
               const res = await sendCollab(start ? 'collab.openPull' : 'collab.stopPull',
                 { sessionId: session.id }, { expectedStateRevision: page.revision });
               if (page.pullAction !== action) return;
               page.pullAction = undefined;
               page.updateBinding();
               if (state.stack.at(-1)?.page !== page) return;
-              if (!res.ok) return setNotice('warn', '请使用手工交接', res.error.message, session.id);
-              setNotice('ok', start ? '已处理启动请求' : '已处理停止请求',
-                start ? '连接后请在 ' + session.agent + ' 根会话中调用 get_context，核对后用 acknowledge 逐项确认。'
-                  : '保留授权与手工交接。', session.id);
+              if (!res.ok) return setNotice('warn', ${t('请使用手工交接', 'Use a manual handoff')}, res.error.message, session.id);
+              setNotice('ok', start ? ${t('已处理启动请求', 'Start request processed')} : ${t('已处理停止请求', 'Stop request processed')},
+                start ? ${t('连接后请在 ', 'After connecting, use the ')} + session.agent + ${t(' 根会话中调用 get_context，核对后用 acknowledge 逐项确认。', ' root session to call get_context, then review and acknowledge each item with acknowledge.')}
+                  : ${t('保留授权与手工交接。', 'Permissions and manual handoffs remain available.')}, session.id);
             });
             controls.append(button);
           }
@@ -729,7 +731,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       }
 
       const nameField = element('label', 'field');
-      nameField.append(element('span', 'field-label', '会话名称'));
+      nameField.append(element('span', 'field-label', ${t('会话名称', 'Session name')}));
       const nameInput = element('input', 'text-input');
       nameInput.maxLength = 36;
       nameInput.value = session.name;
@@ -737,7 +739,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       nameField.append(nameInput);
 
       const roleField = element('label', 'field');
-      roleField.append(element('span', 'field-label', '私有职责'));
+      roleField.append(element('span', 'field-label', ${t('私有职责', 'Private role')}));
       const roleInput = element('input', 'text-input');
       roleInput.maxLength = 28;
       roleInput.value = session.role;
@@ -745,16 +747,16 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       roleField.append(roleInput);
 
       const fileField = element('label', 'field');
-      fileField.append(element('span', 'field-label', '角色文件名标签（可选，仅内部标签）'));
+      fileField.append(element('span', 'field-label', ${t('角色文件名标签（可选，仅内部标签）', 'Role filename (optional internal label)')}));
       const fileInput = element('input', 'text-input');
       fileInput.maxLength = 50;
-      fileInput.placeholder = '例如：backend-role.md（不写入磁盘）';
+      fileInput.placeholder = ${t('例如：backend-role.md（不写入磁盘）', 'For example, backend-role.md (not written to disk)')};
       fileInput.value = session.fileLabel || '';
       fileInput.addEventListener('input', edited);
-      fileField.append(fileInput, element('span', 'field-hint', '仅允许单个 .md 文件名，禁止目录路径；不会触碰仓库 AGENTS.md。'));
+      fileField.append(fileInput, element('span', 'field-hint', ${t('仅允许单个 .md 文件名，禁止目录路径；不会触碰仓库 AGENTS.md。', 'Enter a single .md filename without a path. The project’s AGENTS.md stays untouched.')}));
 
       const rulesField = element('label', 'field');
-      rulesField.append(element('span', 'field-label', '私有会话规则（仅本会话可见）'));
+      rulesField.append(element('span', 'field-label', ${t('私有会话规则（仅本会话可见）', 'Private session rules (this session only)')}));
       const rulesInput = element('textarea', 'textarea-input');
       rulesInput.maxLength = 1200;
       rulesInput.value = session.rules;
@@ -762,12 +764,12 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       rulesField.append(rulesInput);
 
       const workField = element('label', 'field');
-      workField.append(element('span', 'field-label', '私有进度与下一步（L2 工作笔记）'));
+      workField.append(element('span', 'field-label', ${t('私有进度与下一步（L2 工作笔记）', 'Private progress and next steps (L2 notes)')}));
       const workInput = element('textarea', 'textarea-input');
       workInput.maxLength = 8000;
       workInput.value = session.workNote;
       workInput.addEventListener('input', edited);
-      workField.append(workInput, element('span', 'field-hint', '不会默认进入发布表单，也不共享给其他会话。'));
+      workField.append(workInput, element('span', 'field-hint', ${t('不会默认进入发布表单，也不共享给其他会话。', 'Private notes stay out of the publish form and are not shared with other sessions.')}));
 
       const mode = sessionModeField(session.agent, session.mode, edited);
       form.append(nameField, roleField, fileField, rulesField, workField, mode.field);
@@ -775,7 +777,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const topicBoxes = [];
       if (membership) {
         const topicsField = element('div', 'field');
-        topicsField.append(element('span', 'field-label', '订阅主题（全不选即退订全部）'));
+        topicsField.append(element('span', 'field-label', ${t('订阅主题（全不选即退订全部）', 'Subscribed topics (clear all to unsubscribe)')}));
         const grid = element('div', 'check-grid');
         for (const topic of TOPICS) {
           const label = element('label', 'check-item');
@@ -792,7 +794,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         form.append(topicsField);
       }
 
-      const saveBtn = element('button', 'primary-button full', '保存角色与设置');
+      const saveBtn = element('button', 'primary-button full', ${t('保存角色与设置', 'Save role and settings')});
       saveBtn.type = 'submit';
       let saveReqId = nextRequestId('prof');
 
@@ -825,8 +827,8 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         if (!res.ok) {
           saveBtn.disabled = false;
           if (res.error?.outcome !== 'unknown') saveReqId = nextRequestId('prof');
-          setNotice('error', '保存失败', res.error?.code === 'CONFLICT'
-            ? '档案打开后协作数据已变化。请保留未保存的内容，返回并重新打开会话后再核对。'
+          setNotice('error', ${t('保存失败', 'Could not save')}, res.error?.code === 'CONFLICT'
+            ? ${t('档案打开后协作数据已变化。请保留未保存的内容，返回并重新打开会话后再核对。', 'Collaboration data changed since you opened this profile. Keep edits, then go back and reopen the session to review.')}
             : res.error?.message || '');
           return;
         }
@@ -841,7 +843,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           Object.assign(page, refreshed);
           state.draftDirty = false;
           renderWorkspace();
-          setNotice('ok', '已保存会话档案', '私有角色与订阅已更新。');
+          setNotice('ok', ${t('已保存会话档案', 'Session profile saved')}, ${t('私有角色与订阅已更新。', 'Private role and subscriptions updated.')});
         } else {
           if (page.revision === revision && res.stateRevision === revision + 1) page.revision = res.stateRevision;
           if (refreshed?.revision === page.revision) {
@@ -849,8 +851,8 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             if (page.inbox) replaceSessionInbox(page);
           }
           state.draftDirty = true;
-          setNotice('warn', submitted !== editVersion ? '仍有未保存的修改' : '保存后未能读取最新档案',
-            '已保留当前输入，请核对后再保存。');
+          setNotice('warn', submitted !== editVersion ? ${t('仍有未保存的修改', 'Unsaved changes remain')} : ${t('保存后未能读取最新档案', 'Saved, but could not reload the latest profile')},
+            ${t('已保留当前输入，请核对后再保存。', 'Your input is preserved. Review it before saving again.')});
         }
         await refreshCollaboration({ skipRevisions: true });
       });
@@ -865,17 +867,17 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
     }
 
     function renderSessionMembershipCard(page, session, membership) {
-      const memSec = section('协作组归属', membership ? membership.groupName : '独立');
+      const memSec = section(${t('协作组归属', 'Group membership')}, membership ? membership.groupName : ${t('独立', 'Independent')});
       const memBody = element('div', 'card-body');
       if (!membership) {
         if (state.groups.length === 0) {
-          memBody.append(element('div', 'field-hint', '请先新建协作组，再将此独立会话加入。'));
+          memBody.append(element('div', 'field-hint', ${t('请先新建协作组，再将此独立会话加入。', 'Create a group first, then add this independent session.')}));
         } else {
           const targetSel = element('select', 'select-input');
-          targetSel.setAttribute('aria-label', '选择目标协作组');
+          targetSel.setAttribute('aria-label', ${t('选择目标协作组', 'Select target group')});
           targetSel.id = 'session-group-target';
           fillGroupOptions(targetSel);
-          const joinBtn = element('button', 'secondary-button', '加入所选协作组');
+          const joinBtn = element('button', 'secondary-button', ${t('加入所选协作组', 'Join selected group')});
           joinBtn.type = 'button';
           joinBtn.addEventListener('click', () => requestNavigation(async () => {
             const res = await sendCollab('collab.join', {
@@ -884,17 +886,17 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
               topics: ['model', 'api']
             }, { expectedStateRevision: page.revision });
             if (!res.ok) {
-              setNotice('error', '加入失败', res.error?.message || '');
+              setNotice('error', ${t('加入失败', 'Could not join group')}, res.error?.message || '');
               return;
             }
             state.stack = [];
             await refreshCollaboration({ groupId: targetSel.value });
-            setNotice('ok', '已加入协作组', '默认订阅模型设计与接口协议。');
+            setNotice('ok', ${t('已加入协作组', 'Joined group')}, ${t('默认订阅模型设计与接口协议。', 'Default subscriptions include Model design and API contracts.')});
           }));
           memBody.append(targetSel, joinBtn);
         }
         if (!page.confirmDeleteSession) {
-          const delSessBtn = element('button', 'secondary-button danger', '删除独立会话');
+          const delSessBtn = element('button', 'secondary-button danger', ${t('删除独立会话', 'Delete independent session')});
           delSessBtn.id = 'btn-delete-session';
           delSessBtn.type = 'button';
           delSessBtn.addEventListener('click', () => requestNavigation(() => { page.confirmDeleteSession = true; renderWorkspace(); }));
@@ -902,11 +904,11 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         } else {
           const warn = element('div', 'banner warn');
           warn.append(
-            element('div', 'banner-title', '确认删除独立会话「' + session.name + '」？'),
-            element('div', undefined, '删除后该会话的私有职责、规则与工作笔记将被永久清除且不可恢复。')
+            element('div', 'banner-title', ${t('确认删除独立会话「', 'Delete independent session “')} + session.name + ${t('」？', '”?')}),
+            element('div', undefined, ${t('删除后该会话的私有职责、规则与工作笔记将被永久清除且不可恢复。', 'Deletion permanently removes this session’s private role, rules and work notes.')})
           );
           const row = element('div', 'btn-row');
-          const confirmBtn = element('button', 'secondary-button danger', '确认删除会话');
+          const confirmBtn = element('button', 'secondary-button danger', ${t('确认删除会话', 'Confirm deletion')});
           confirmBtn.id = 'btn-confirm-delete-session';
           confirmBtn.type = 'button';
           let delSessReqId = nextRequestId('dels');
@@ -918,16 +920,16 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
             confirmBtn.disabled = false;
             if (!res.ok) {
               if (res.error?.outcome !== 'unknown') delSessReqId = nextRequestId('dels');
-              setNotice('error', '删除会话失败', res.error?.message || '');
+              setNotice('error', ${t('删除会话失败', 'Could not delete session')}, res.error?.message || '');
               return;
             }
             delSessReqId = nextRequestId('dels');
             state.draftDirty = false;
             state.stack = [];
-            setNotice('ok', '已删除独立会话', session.name);
+            setNotice('ok', ${t('已删除独立会话', 'Independent session deleted')}, session.name);
             await refreshCollaboration();
           }));
-          const cancelBtn = element('button', 'secondary-button', '取消');
+          const cancelBtn = element('button', 'secondary-button', ${t('取消', 'Cancel')});
           cancelBtn.type = 'button';
           cancelBtn.addEventListener('click', () => requestNavigation(() => { page.confirmDeleteSession = false; renderWorkspace(); }));
           row.append(confirmBtn, cancelBtn);
@@ -939,10 +941,10 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         if (otherGroups.length > 0) {
           const switchRow = element('div', 'btn-row');
           const switchSel = element('select', 'select-input');
-          switchSel.setAttribute('aria-label', '切换目标组');
+          switchSel.setAttribute('aria-label', ${t('切换目标组', 'Select destination group')});
           switchSel.id = 'session-group-target';
           fillGroupOptions(switchSel, undefined, membership.groupId);
-          const switchBtn = element('button', 'secondary-button', '换组');
+          const switchBtn = element('button', 'secondary-button', ${t('换组', 'Move to group')});
           switchBtn.type = 'button';
           switchBtn.addEventListener('click', () => requestNavigation(async () => {
             const res = await sendCollab('collab.switchGroup', {
@@ -952,30 +954,30 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
               topics: membership.topics
             }, { expectedStateRevision: page.revision });
             if (!res.ok) {
-              setNotice('error', '换组失败', res.error?.message || '');
+              setNotice('error', ${t('换组失败', 'Could not move session')}, res.error?.message || '');
               return;
             }
             state.stack = [];
             await refreshCollaboration({ groupId: switchSel.value });
-            setNotice('ok', '已完成换组', '旧组许可已失效，新组成员已建立。');
+            setNotice('ok', ${t('已完成换组', 'Session moved')}, ${t('旧组许可已失效，新组成员已建立。', 'Old permissions expired. Membership in the new group is active.')});
           }));
           switchRow.append(switchSel, switchBtn);
           memBody.append(switchRow);
         }
 
         if (!page.confirmLeave) {
-          const leaveBtn = element('button', 'secondary-button danger', '移出当前组');
+          const leaveBtn = element('button', 'secondary-button danger', ${t('移出当前组', 'Remove from current group')});
           leaveBtn.type = 'button';
           leaveBtn.addEventListener('click', () => requestNavigation(() => { page.confirmLeave = true; renderWorkspace(); }));
           memBody.append(leaveBtn);
         } else {
           const warn = element('div', 'banner warn');
           warn.append(
-            element('div', 'banner-title', '确认移出协作组？'),
-            element('div', undefined, '移出后：私有职责与工作笔记保留；已发布的组内历史保留；该组后续读取和接收许可立即失效，再次入组不继承旧许可。')
+            element('div', 'banner-title', ${t('确认移出协作组？', 'Remove from group?')}),
+            element('div', undefined, ${t('移出后：私有职责与工作笔记保留；已发布的组内历史保留；该组后续读取和接收许可立即失效，再次入组不继承旧许可。', 'Private roles, notes and published history are retained. Read and receipt permissions expire immediately and will not return if the session rejoins.')})
           );
           const row = element('div', 'btn-row');
-          const confirmBtn = element('button', 'secondary-button danger', '确认移出');
+          const confirmBtn = element('button', 'secondary-button danger', ${t('确认移出', 'Confirm removal')});
           confirmBtn.type = 'button';
           confirmBtn.addEventListener('click', () => requestNavigation(async () => {
             const res = await sendCollab('collab.leave', {
@@ -983,14 +985,14 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
               membershipId: membership.membershipId
             }, { expectedStateRevision: page.revision });
             if (!res.ok) {
-              setNotice('error', '移出失败', res.error?.message || '');
+              setNotice('error', ${t('移出失败', 'Could not remove session')}, res.error?.message || '');
               return;
             }
-            setNotice('ok', '已移出协作组', '会话转为独立档案，私有职责已保留。');
+            setNotice('ok', ${t('已移出协作组', 'Removed from group')}, ${t('会话转为独立档案，私有职责已保留。', 'The session is now independent. Its private role is intact.')});
             state.stack = [];
             await refreshCollaboration();
           }));
-          const cancelBtn = element('button', 'secondary-button', '取消');
+          const cancelBtn = element('button', 'secondary-button', ${t('取消', 'Cancel')});
           cancelBtn.type = 'button';
           cancelBtn.addEventListener('click', () => requestNavigation(() => { page.confirmLeave = false; renderWorkspace(); }));
           row.append(confirmBtn, cancelBtn);
@@ -1025,7 +1027,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           res.stateRevision < Math.max(page.revision, page.inboxRevision, state.stateRevision) ||
           !matchesInbox(res.data, session.id, membership.groupId, membership.membershipId)) {
         delete inbox.pendingCounts;
-        setNotice('warn', '未能更新接收记录', '请保留草稿，重新打开会话核对。');
+        setNotice('warn', ${t('未能更新接收记录', 'Could not update receipt history')}, ${t('请保留草稿，重新打开会话核对。', 'Keep your draft and reopen the session to review.')});
       } else {
         const fresh = res.data.inbox;
         page.inbox = res.stateRevision === page.inboxRevision && inbox.items.length > fresh.items.length
@@ -1042,7 +1044,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       if (visible && hasDraft()) return;
       const refreshed = sessionDetailPage(res, member.sessionId, parent);
       if (!refreshed || !matchesInbox(res.data, member.sessionId, member.groupId, member.membershipId)) {
-        setNotice('warn', '已接收，未能刷新会话详情', '请重新打开详情查看最新记录。');
+        setNotice('warn', ${t('已接收，未能刷新会话详情', 'Receipt recorded, but session details could not be refreshed')}, ${t('请重新打开详情查看最新记录。', 'Reopen the details to see updated records.')});
         return;
       }
       Object.assign(parent, refreshed);
@@ -1056,10 +1058,10 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
     function renderSessionInboxCard(page) {
       const { session, membership } = page.detail;
       const inbox = page.inbox;
-      const inboxSec = section('接收记录', inbox.counts.received + '/' + inbox.counts.total + ' 已接收');
+      const inboxSec = section(${t('接收记录', 'Receipt history')}, inbox.counts.received + '/' + inbox.counts.total + ${t(' 已接收', ' received')});
       inboxSec.id = 'session-inbox';
       if (currentSessionInbox(page)) {
-        const label = inbox.pendingCounts ? '待办 ' + pendingTotal(inbox.pendingCounts) + ' 项' : '查看待办';
+      const label = inbox.pendingCounts ? ${t('待办 ', 'Tasks (')} + pendingTotal(inbox.pendingCounts) + ${t(' 项', ')')} : ${t('查看待办', 'View tasks')};
         inboxSec.firstChild.append(revisionButton('btn-session-pending', label, button => pushPage({
           kind: 'pending', groupId: membership.groupId, membershipId: membership.membershipId,
           sessionId: session.id, name: session.name
@@ -1067,10 +1069,10 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
         if (inbox.pendingCounts) {
           const { approval, verify, blocked } = inbox.pendingCounts;
           inboxSec.append(element('div', 'card-body field-hint',
-            '待批准 ' + approval + ' · 待核实 ' + verify + ' · 前置失效 ' + blocked));
+            ${t('待批准 ', 'Awaiting approval ')} + approval + ${t(' · 待核实 ', ' · Needs verification ')} + verify + ${t(' · 前置失效 ', ' · Invalid prerequisite ')} + blocked));
         }
         if (inbox.counts.total > inbox.counts.received && !sessionPaused(page)) {
-          inboxSec.firstChild.append(revisionButton('btn-session-handoff', '核实与交接',
+          inboxSec.firstChild.append(revisionButton('btn-session-handoff', ${t('核实与交接', 'Verify and hand off')},
             button => openMemberChecklist(membership.groupId, {
               membershipId: membership.membershipId, sessionId: session.id, name: session.name, agent: session.agent
             }, button), 'link-button'));
@@ -1079,7 +1081,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       const list = element('div', 'row-list');
       if (inbox.items.length === 0) {
         const note = element('div', 'card-body');
-        note.append(element('div', 'field-hint', '当前订阅下暂无生效修订。'));
+        note.append(element('div', 'field-hint', ${t('当前订阅下暂无生效修订。', 'No active revisions for these subscriptions.')}));
         list.append(note);
       } else {
         for (const item of inbox.items) {
@@ -1095,7 +1097,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           row.append(head, element('div', 'row-sub', topicLabel(item.topic) + approvalLabel(item, session.agent)));
           list.append(row);
           if (!isAntigravity(session.agent) && item.approvalExpiresAtMs > Date.now()) {
-            const revoke = element('button', 'link-button', '撤销 v' + item.seq + ' 读取许可');
+            const revoke = element('button', 'link-button', ${t('撤销 v', 'Revoke v')} + item.seq + ${t(' 读取许可', ' read access')});
             revoke.id = 'revoke-approval-' + item.seq;
             revoke.type = 'button';
             revoke.addEventListener('click', async () => {
@@ -1108,7 +1110,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
               if (state.stack.at(-1)?.page !== page || page.inbox !== inbox) return;
               revoke.disabled = false;
               if (!res.ok || page.inboxRevision !== revision) {
-                return setNotice('warn', '请重新核对读取许可', res.error?.message || '会话已变化。');
+                return setNotice('warn', ${t('请重新核对读取许可', 'Review read access')}, res.error?.message || ${t('会话已变化。', 'Session changed.')});
               }
               const recount = Boolean(inbox.pendingCounts);
               delete inbox.pendingCounts;
@@ -1118,7 +1120,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
               page.inboxRevision = res.stateRevision;
               state.stateRevision = Math.max(state.stateRevision, res.stateRevision);
               inboxSec.replaceWith(renderSessionInboxCard(page));
-              setNotice('ok', '已撤销 v' + item.seq + ' 读取许可', '原接收记录保持不变。');
+              setNotice('ok', ${t('已撤销 v', 'Revoked v')} + item.seq + ${t(' 读取许可', ' read access')}, ${t('原接收记录保持不变。', 'Existing receipt records are unchanged.')});
               if (recount) await refreshSessionInbox(page);
             });
             list.append(revoke);
@@ -1127,7 +1129,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       }
       inboxSec.append(list);
       if (inbox.nextCursor) {
-        const more = element('button', 'secondary-button', '加载更早接收记录');
+        const more = element('button', 'secondary-button', ${t('加载更早接收记录', 'Load older receipts')});
         more.id = 'btn-more-inbox';
         more.type = 'button';
         more.addEventListener('click', async () => {
@@ -1137,7 +1139,7 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
           more.disabled = false;
           if (!res.ok || res.stateRevision !== page.inboxRevision ||
               !matchesInbox(res.data, session.id, membership.groupId, membership.membershipId)) {
-            setNotice('error', '读取接收记录失败', res.error?.message || '会话已更新，请重新打开详情。');
+            setNotice('error', ${t('读取接收记录失败', 'Could not load receipt history')}, res.error?.message || ${t('会话已更新，请重新打开详情。', 'Session updated. Reopen the details.')});
             return;
           }
           page.inbox = { ...res.data.inbox, items: mergePage(inbox.items, res.data.inbox.items, 'seq') };
@@ -1147,4 +1149,6 @@ export const COLLAB_SESSION_PAGES_SCRIPT = `
       }
       return inboxSec;
     }
-`;
+`);
+
+export const COLLAB_SESSION_PAGES_SCRIPT = /* @__PURE__ */ collabSessionPagesScript();

@@ -1,8 +1,10 @@
-export const COLLAB_INSIGHTS_PAGES_SCRIPT = `
+import { localizedScript } from './localized-script.mjs';
+
+export const collabInsightsPagesScript = localizedScript(t => `
     const revisionInsights = {
-      diff: ['比较版本', 'collab.getRevisionDiff'],
-      graph: ['前置及下游', 'collab.getRevisionGraph'],
-      impact: ['影响分析', 'collab.getRevisionImpact']
+      diff: [${t('比较版本', 'Compare versions')}, 'collab.getRevisionDiff'],
+      graph: [${t('前置及下游', 'Prerequisites and dependents')}, 'collab.getRevisionGraph'],
+      impact: [${t('影响分析', 'Impact analysis')}, 'collab.getRevisionImpact']
     };
 
     function insightScope(groupId, version) {
@@ -32,7 +34,7 @@ export const COLLAB_INSIGHTS_PAGES_SCRIPT = `
       page.view = undefined;
       state.stack.pop();
       discardRevisionHistory();
-      setNotice('warn', '修订已变化或无法查看', '请重新打开可见的修订。');
+      setNotice('warn', ${t('修订已变化或无法查看', 'Revision changed or is unavailable')}, ${t('请重新打开可见的修订。', 'Reopen a visible revision.')});
       renderWorkspace();
       if (state.context.status === 'ready' && !state.switching) void refreshCollaboration();
     }
@@ -134,21 +136,21 @@ export const COLLAB_INSIGHTS_PAGES_SCRIPT = `
       const { before, after, added, removed, hiddenPrerequisites, unavailable } = data;
       if (!before) {
         collabMain.append(element('div', unavailable ? 'banner warn' : 'banner',
-          unavailable ? '基版不可见，无法比较标题、正文和前置。' : '这次发布没有基版。'));
+          unavailable ? ${t('基版不可见，无法比较标题、正文和前置。', 'The base revision is hidden. Title, text and prerequisites cannot be compared.')} : ${t('这次发布没有基版。', 'This revision has no base.')}));
       }
       const card = section(before ? 'v' + before.seq + ' → v' + after.seq : 'v' + after.seq,
-        before ? '− 移除  ·  + 新增' : '当前修订');
+        before ? ${t('− 移除  ·  + 新增', '− Removed · + Added')} : ${t('当前修订', 'Current revision')});
       const body = element('div', 'card-body');
-      for (const [key, label] of [['title', '标题'], ['body', '正文']]) {
+      for (const [key, label] of [['title', ${t('标题', 'Title')}], ['body', ${t('正文', 'Body')}]]) {
         const same = before && before[key] === after[key];
-        body.append(element('div', 'row-title', label + (same ? '未变' : '')),
+        body.append(element('div', 'row-title', label + (same ? ${t('未变', 'Unchanged')} : '')),
           before && !same ? revisionLineDiff(before[key], after[key]) : element('pre', 'pre-box', after[key]));
       }
       card.append(body);
       collabMain.append(card);
       if (unavailable) return;
-      const list = section('直接前置');
-      for (const [items, label, style] of [[removed, '移除', 'critical'], [added, '新增', 'ok']]) {
+      const list = section(${t('直接前置', 'Direct prerequisites')});
+      for (const [items, label, style] of [[removed, ${t('移除', 'Removed')}, 'critical'], [added, ${t('新增', 'Added')}, 'ok']]) {
         for (const item of items) {
           const row = element('div', 'static-row pending-row');
           const head = element('div', 'row-head');
@@ -157,9 +159,9 @@ export const COLLAB_INSIGHTS_PAGES_SCRIPT = `
           list.append(row);
         }
       }
-      if (hiddenPrerequisites) list.append(element('div', 'banner warn', '部分前置缺失或不可见。'));
+      if (hiddenPrerequisites) list.append(element('div', 'banner warn', ${t('部分前置缺失或不可见。', 'Some prerequisites are missing or hidden.')}));
       else if (!added.length && !removed.length) {
-        list.append(element('div', 'card-body field-hint', before ? '前置未变。' : '没有直接前置。'));
+        list.append(element('div', 'card-body field-hint', before ? ${t('前置未变。', 'Prerequisites unchanged.')} : ${t('没有直接前置。', 'No direct prerequisites.')}));
       }
       collabMain.append(list);
     }
@@ -168,8 +170,8 @@ export const COLLAB_INSIGHTS_PAGES_SCRIPT = `
       const controls = element('div', 'btn-row');
       const tabs = element('div', 'segmented');
       tabs.setAttribute('role', 'group');
-      tabs.setAttribute('aria-label', '依赖方向');
-      for (const [direction, label] of [['up', '上游前置'], ['down', '下游依赖']]) {
+      tabs.setAttribute('aria-label', ${t('依赖方向', 'Dependency direction')});
+      for (const [direction, label] of [['up', ${t('上游前置', 'Upstream prerequisites')}], ['down', ${t('下游依赖', 'Downstream dependents')}]]) {
         const button = revisionButton('btn-graph-' + direction, label,
           () => loadRevisionInsight(page, view.seq, direction), 'scope-button');
         button.setAttribute('aria-pressed', String(view.direction === direction));
@@ -179,11 +181,11 @@ export const COLLAB_INSIGHTS_PAGES_SCRIPT = `
       controls.append(tabs);
       const parent = page.trail.at(-1);
       if (parent) {
-        controls.append(revisionButton('btn-graph-parent', '上一级 v' + parent.seq, () => {
+        controls.append(revisionButton('btn-graph-parent', ${t('上一级 v', 'Back to v')} + parent.seq, () => {
           page.trail.pop();
           return loadRevisionInsight(page, parent.seq, parent.direction, parent.cursors);
         }, 'link-button'));
-        if (view.data) controls.append(insightDetail(page, view, '查看 v' + view.seq));
+        if (view.data) controls.append(insightDetail(page, view, ${t('查看 v', 'View v')} + view.seq));
       }
       collabMain.append(controls);
     }
@@ -191,11 +193,11 @@ export const COLLAB_INSIGHTS_PAGES_SCRIPT = `
     function renderRelatedRevisions(page, view) {
       const { seq, direction, data, cursors } = view;
       const graph = page.mode === 'graph';
-      const title = graph ? (direction === 'up' ? '直接前置' : '直接依赖项') : '受影响的现行约定';
+      const title = graph ? (direction === 'up' ? ${t('直接前置', 'Direct prerequisites')} : ${t('直接依赖项', 'Direct dependencies')}) : ${t('受影响的现行约定', 'Affected active agreements')};
       const list = section(title, 'v' + seq);
       if (!graph) {
         list.append(element('div', 'card-body field-hint',
-          '沿依赖逐层追踪。如本修订替代了旧版，也检查直接基版的下游。按当前订阅列出待核实成员，排除作者。不会修改依赖或回执。'));
+          ${t('沿依赖逐层追踪。如本修订替代了旧版，也检查直接基版的下游。按当前订阅列出待核实成员，排除作者。不会修改依赖或回执。', 'Trace dependencies one level at a time, including dependents of the immediate base version. Review current subscribers other than the author. This view leaves dependencies and receipts unchanged.')}));
       }
       for (const item of data.items) {
         const row = element('div', 'static-row pending-row');
@@ -205,23 +207,23 @@ export const COLLAB_INSIGHTS_PAGES_SCRIPT = `
         if (graph) {
           const active = item.status === 'active' && !item.blocked;
           head.append(element('span', active ? 'tag ok' : 'tag critical',
-            item.blocked ? '前置失效' : revisionStatusLabel(item.status)));
+            item.blocked ? ${t('前置失效', 'Invalid prerequisite')} : revisionStatusLabel(item.status)));
           const nav = element('div', 'btn-row');
-          nav.append(revisionButton('graph-focus-' + item.seq, '以 v' + item.seq + ' 为中心', () => {
+          nav.append(revisionButton('graph-focus-' + item.seq, ${t('以 v', 'Centered on v')} + item.seq + ${t(' 为中心', '')}, () => {
             page.trail.push({ seq, direction, cursors });
             return loadRevisionInsight(page, item.seq, direction);
           }));
           row.append(nav);
         } else {
-          head.append(element('span', 'tag' + (item.memberCount ? ' critical' : ''), '待核实 ' + item.memberCount + ' 人'));
+          head.append(element('span', 'tag' + (item.memberCount ? ' critical' : ''), ${t('待核实 ', 'To verify · ')} + countWithUnit(item.memberCount, ${t(' 人', ' member')})));
           const names = item.members.map(member => member.name + ' #' + shortId(member.sessionId));
           if (names.length) row.append(element('div', 'row-sub timeline-source',
-            names.join('、') + (item.memberCount > names.length ? ' 等' : '')));
+            names.join(${t('、', ', ')}) + (item.memberCount > names.length ? ${t(' 等', ' and more')} : '')));
         }
         list.append(row);
       }
-      if (data.unavailable) list.append(element('div', 'banner warn', '部分关联修订缺失或不可见。'));
-      else if (!data.items.length) list.append(element('div', 'card-body field-hint', '未找到' + title + '。'));
+      if (data.unavailable) list.append(element('div', 'banner warn', ${t('部分关联修订缺失或不可见。', 'Some linked revisions are missing or hidden.')}));
+      else if (!data.items.length) list.append(element('div', 'card-body field-hint', ${t('未找到', 'No results for ')} + title + ${t('。', '.')}));
       if (cursors.length || data.nextSeq) {
         const nav = element('div', 'card-body');
         nav.append(revisionPager(page.mode, cursors, data.nextSeq, next => loadRevisionInsight(page, seq, direction, next)));
@@ -238,10 +240,12 @@ export const COLLAB_INSIGHTS_PAGES_SCRIPT = `
       collabMain.append(pageHeader('v' + view.seq + ' · ' + revisionInsights[page.mode][0], focusHeading));
       if (page.mode === 'graph') graphControls(page, view);
       if (!view.data) {
-        const loading = element('div', 'loading', '正在读取…');
+        const loading = element('div', 'loading', ${t('正在读取…', 'Loading…')});
         loading.setAttribute('role', 'status');
         collabMain.append(loading);
       } else if (page.mode === 'diff') renderRevisionDiff(page, view.data);
       else renderRelatedRevisions(page, view);
     }
-`;
+`);
+
+export const COLLAB_INSIGHTS_PAGES_SCRIPT = /* @__PURE__ */ collabInsightsPagesScript();

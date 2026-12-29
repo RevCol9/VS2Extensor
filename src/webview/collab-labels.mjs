@@ -1,6 +1,8 @@
-export const COLLAB_LABELS_SCRIPT = String.raw`
+import { localizedScript } from './localized-script.mjs';
+
+export const collabLabelsScript = localizedScript(t => String.raw`
     function revisionLabelDraft(labels) {
-      return { category: labels?.category || '', tags: labels?.tags?.join('，') || '', favorite: !!labels?.favorite };
+      return { category: labels?.category || '', tags: labels?.tags?.join(${t('，', ', ')}) || '', favorite: !!labels?.favorite };
     }
 
     function revisionLabelValues(draft) {
@@ -15,11 +17,11 @@ export const COLLAB_LABELS_SCRIPT = String.raw`
       }
       const values = [...tags.values()];
       if ([category, ...values].some(value => /[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(value))) {
-        return { error: '请移除分类或标签中的无效字符。' };
+        return { error: ${t('请移除分类或标签中的无效字符。', 'Remove invalid characters from the category or tags.')} };
       }
-      if (category.length > 32) return { error: '分类最多 32 个字符。' };
+      if (category.length > 32) return { error: ${t('分类最多 32 个字符。', 'Use up to 32 characters for a category.')} };
       if (values.length > 8 || values.some(tag => tag.length > 24)) {
-        return { error: '最多 8 个标签，每个标签最多 24 个字符。' };
+        return { error: ${t('最多 8 个标签，每个标签最多 24 个字符。', 'Enter up to 8 tags of up to 24 characters each.')} };
       }
       return { category, tags: values, favorite: draft.favorite };
     }
@@ -45,8 +47,8 @@ export const COLLAB_LABELS_SCRIPT = String.raw`
         });
       }
       for (const [key, title, hint] of [
-        ['category', '分类', '例如：接口约定'],
-        ['tags', '标签', '用逗号分隔，例如：回滚，兼容']
+        ['category', ${t('分类', 'Category')}, ${t('例如：接口约定', 'For example, API contracts')}],
+        ['tags', ${t('标签', 'Tags')}, ${t('用逗号分隔，例如：回滚，兼容', 'Separate with commas, for example, rollback, compatibility')}]
       ]) {
         const field = element('label', 'field');
         const input = element('input', 'text-input');
@@ -59,10 +61,10 @@ export const COLLAB_LABELS_SCRIPT = String.raw`
       favorite.type = 'checkbox';
       bind(favorite, 'favorite');
       const toggle = element('label', 'check-item');
-      toggle.append(favorite, element('span', undefined, filter ? '仅看收藏' : '收藏此修订'));
+      toggle.append(favorite, element('span', undefined, filter ? ${t('仅看收藏', 'Favorites only')} : ${t('收藏此修订', 'Favorite this revision')}));
       form.append(element('div', 'field-hint', filter
-        ? '分类和标签按完整名称匹配，多个标签需全部符合。' : '分类最多 32 个字符，最多 8 个标签，每个最多 24 个字符。'), toggle, error);
-      const apply = element('button', 'primary-button full', filter ? '应用筛选' : '保存分类、标签与收藏');
+        ? ${t('分类和标签按完整名称匹配，多个标签需全部符合。', 'Use exact category and tag names. All selected tags must match.')} : ${t('分类最多 32 个字符，最多 8 个标签，每个最多 24 个字符。', 'Categories can have up to 32 characters. Use up to 8 tags of 24 characters each.')}), toggle, error);
+      const apply = element('button', 'primary-button full', filter ? ${t('应用筛选', 'Apply filters')} : ${t('保存分类、标签与收藏', 'Save category, tags and favorite')});
       apply.id = 'btn-' + prefix + '-labels-apply';
       apply.type = 'submit';
       apply.disabled = disabled;
@@ -89,7 +91,7 @@ export const COLLAB_LABELS_SCRIPT = String.raw`
       let expanded = false;
       const toggle = revisionButton('btn-memory-labels', '', () => draw(!expanded), 'link-button');
       toggle.setAttribute('aria-controls', panel.id);
-      const reset = revisionButton('btn-reset-memory-labels', '移除筛选', () => apply({}), 'link-button');
+      const reset = revisionButton('btn-reset-memory-labels', ${t('移除筛选', 'Remove filters')}, () => apply({}), 'link-button');
       function apply({ category, tags, favorite }) {
         state.revisionLabelFilter = category || tags?.length || favorite ? {
           ...(category && { category }), ...(tags?.length && { tags }), ...(favorite && { favorite: true })
@@ -101,10 +103,10 @@ export const COLLAB_LABELS_SCRIPT = String.raw`
       function draw(open) {
         expanded = open;
         const labels = state.revisionLabelFilter;
-        toggle.textContent = open ? '收起筛选' : labels ? [
-          labels.category && '分类 · ' + labels.category, labels.tags && labels.tags.length + ' 个标签',
-          labels.favorite && '仅看收藏'
-        ].filter(Boolean).join(' · ') : '按分类、标签或收藏筛选';
+        toggle.textContent = open ? ${t('收起筛选', 'Collapse filters')} : labels ? [
+          labels.category && ${t('分类 · ', 'Category · ')} + labels.category, labels.tags && countWithUnit(labels.tags.length, ${t(' 个标签', ' tag')}),
+          labels.favorite && ${t('仅看收藏', 'Favorites only')}
+        ].filter(Boolean).join(' · ') : ${t('按分类、标签或收藏筛选', 'Filter by category, tag or favorite')};
         toggle.setAttribute('aria-expanded', String(open));
         reset.className = labels ? 'link-button' : 'hidden';
         panel.className = open ? 'section' : 'hidden';
@@ -131,7 +133,7 @@ export const COLLAB_LABELS_SCRIPT = String.raw`
       if (denied && visible) state.draftDirty = false;
       discardRevisionHistory(true);
       if (!visible) return;
-      setNotice('warn', '分类与标签不可用', '请刷新后重新打开可见修订。');
+      setNotice('warn', ${t('分类与标签不可用', 'Category and tags unavailable')}, ${t('请刷新后重新打开可见修订。', 'Refresh and reopen a visible revision.')});
       renderWorkspace();
       if (!state.stack.length) void refreshCollaboration();
     }
@@ -169,32 +171,34 @@ export const COLLAB_LABELS_SCRIPT = String.raw`
             !Number.isSafeInteger(res.stateRevision) || res.stateRevision < version))) return leaveRevisionLabels(page, denied);
       if (!res.ok) {
         if (res.error?.outcome !== 'unknown') page.requestId = undefined;
-        setNotice('error', '保存分类与标签失败', res.error?.message || '请重试。');
+        setNotice('error', ${t('保存分类与标签失败', 'Could not save category and tags')}, res.error?.message || ${t('请重试。', 'Please try again.')});
         renderWorkspace();
         return;
       }
       state.draftDirty = false;
       state.stateRevision = res.stateRevision;
       discardRevisionHistory(true);
-      setNotice('ok', '已保存 v' + seq + ' 的分类、标签与收藏');
+      setNotice('ok', ${t('已保存 v', 'Saved v')} + seq + ${t(' 的分类、标签与收藏', ' category, tags and favorite')});
       renderWorkspace();
       await refreshCollaboration({ groupId });
     }
 
     function renderRevisionLabelsPage(page, focusHeading) {
-      collabMain.append(pageHeader('v' + page.seq + ' · 分类、标签与收藏', focusHeading));
+      collabMain.append(pageHeader('v' + page.seq + ${t(' · 分类、标签与收藏', ' · Category, tags and favorite')}, focusHeading));
       if (!page.draft) {
-        collabMain.append(element('div', 'loading', '正在读取分类与标签…'));
+        collabMain.append(element('div', 'loading', ${t('正在读取分类与标签…', 'Loading category and tags…')}));
         if (!page.loading) void loadRevisionLabels(page);
         return;
       }
       const card = element('section', 'card');
-      if (page.stale) card.append(element('div', 'banner warn', '修订已变化，已保留未保存的内容供复制。请返回重新打开修订。'));
-      if (page.saving) card.append(element('div', 'loading', '正在保存…'));
+      if (page.stale) card.append(element('div', 'banner warn', ${t('修订已变化，已保留未保存的内容供复制。请返回重新打开修订。', 'Revision changed. Unsaved content remains available to copy. Return and reopen the revision.')}));
+      if (page.saving) card.append(element('div', 'loading', ${t('正在保存…', 'Saving…')}));
       card.append(revisionLabelForm(page.draft, false, labels => saveRevisionLabels(page, labels), () => {
         page.requestId = undefined;
         state.draftDirty = true;
       }, page.saving || page.stale));
       collabMain.append(card);
     }
-`;
+`);
+
+export const COLLAB_LABELS_SCRIPT = /* @__PURE__ */ collabLabelsScript();

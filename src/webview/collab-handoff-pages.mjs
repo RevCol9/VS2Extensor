@@ -1,17 +1,19 @@
-export const COLLAB_HANDOFF_PAGES_SCRIPT = `
+import { localizedScript } from './localized-script.mjs';
+
+export const collabHandoffPagesScript = localizedScript(t => `
     const handoffLimit = 100;
-    const prerequisiteLimitHint = '本条修订和所有直接、间接前置去重后合计最多 ' + handoffLimit + ' 项。';
-    const overflowHint = '本条修订和全部前置去重后超过 ' + handoffLimit + ' 项，无法生成交接预览。请在修订详情中选择「替代为新版本」，精简前置。';
+    const prerequisiteLimitHint = ${t('本条修订和所有直接、间接前置去重后合计最多 ', 'This revision and all unique prerequisites can total at most ')} + handoffLimit + ${t(' 项。', ' items.')};
+    const overflowHint = ${t('本条修订和全部前置去重后超过 ', 'This revision and its prerequisites exceed ')} + handoffLimit + ${t(' 项，无法生成交接预览。请在修订详情中选择「替代为新版本」，精简前置。', ' items. To preview a handoff, open the revision and choose Replace with new version to reduce its prerequisites.')};
 
     function sequenceLabel(seqs) {
-      return seqs.map(seq => 'v' + seq).join('、');
+      return seqs.map(seq => 'v' + seq).join(${t('、', ', ')});
     }
 
     function prerequisiteLabel(rev) {
       return sequenceLabel(rev.requiresSeqs || []);
     }
 
-    const unavailableLinksHint = '部分基版或前置已清除，无法查看。';
+    const unavailableLinksHint = ${t('部分基版或前置已清除，无法查看。', 'Some base revisions or prerequisites have been erased.')};
 
     function publishDraft(rev) {
       return {
@@ -23,13 +25,13 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
 
     function renderPublishPage(page, focusHeading) {
       const replacing = page.baseSeq !== undefined;
-      collabMain.append(pageHeader(replacing ? '替代修订 v' + page.baseSeq : '发布共享更新', focusHeading));
+      collabMain.append(pageHeader(replacing ? ${t('替代修订 v', 'Replace revision v')} + page.baseSeq : ${t('发布共享更新', 'Publish shared update')}, focusHeading));
 
       if (page.stale) {
-        collabMain.append(element('div', 'banner warn', '原修订已变化或不可用，仅保留手工修改供复制。请返回重新核对。'));
-        const names = { title: '标题', body: '正文', prerequisites: '前置修订', topic: '主题', risk: '变更风险', sourceMemberId: '来源成员' };
+        collabMain.append(element('div', 'banner warn', ${t('原修订已变化或不可用，仅保留手工修改供复制。请返回重新核对。', 'The original revision changed or is unavailable. Your edits remain available to copy. Return and review it again.')}));
+        const names = { title: ${t('标题', 'Title')}, body: ${t('正文', 'Body')}, prerequisites: ${t('前置修订', 'Prerequisites')}, topic: ${t('主题', 'Topic')}, risk: ${t('变更风险', 'Risk')}, sourceMemberId: ${t('来源成员', 'Source member')} };
         for (const [key, value] of Object.entries(page.draft)) {
-          collabMain.append(element('div', 'field-label', names[key]), element('pre', 'pre-box', value || '（已清空）'));
+          collabMain.append(element('div', 'field-label', names[key]), element('pre', 'pre-box', value || ${t('（已清空）', '(cleared)')}));
         }
         return;
       }
@@ -48,15 +50,15 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         const quickBox = element('div', 'card');
         const quickBody = element('div', 'card-body');
         const quickField = element('label', 'field');
-        quickField.append(element('span', 'field-label', '发布方式（可快速替代现行修订）'));
+        quickField.append(element('span', 'field-label', ${t('发布方式（可快速替代现行修订）', 'Publish as a new revision or replace an active one')}));
         const quickSel = element('select', 'select-input');
         quickSel.id = 'select-replace-target';
-        quickSel.setAttribute('aria-label', '选择新建或替代已有修订');
-        const newOpt = element('option', undefined, '新建独立修订');
+        quickSel.setAttribute('aria-label', ${t('选择新建或替代已有修订', 'Choose to create or replace a revision')});
+        const newOpt = element('option', undefined, ${t('新建独立修订', 'New independent revision')});
         newOpt.value = '';
         quickSel.append(newOpt);
         for (const rev of activeChoices) {
-          const opt = element('option', undefined, '替代 v' + rev.seq + ' · ' + rev.title + ' (' + rev.subject + ')');
+          const opt = element('option', undefined, ${t('替代 v', 'Replace v')} + rev.seq + ' · ' + rev.title + ' (' + rev.subject + ')');
           opt.value = String(rev.seq);
           if (page.baseSeq === rev.seq) opt.selected = true;
           quickSel.append(opt);
@@ -93,10 +95,10 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       if (page.conflictMessage) {
         const conflict = element('div', 'banner error');
         conflict.append(
-          element('div', 'banner-title', '检测到版本或基线冲突（草稿已保留）'),
+          element('div', 'banner-title', ${t('检测到版本或基线冲突（草稿已保留）', 'Version or base conflict (draft retained)')}),
           element('div', undefined, page.conflictMessage)
         );
-        const refreshBtn = element('button', 'secondary-button', '刷新最新状态');
+        const refreshBtn = element('button', 'secondary-button', ${t('刷新最新状态', 'Refresh status')});
         refreshBtn.type = 'button';
         refreshBtn.addEventListener('click', async () => {
           await refreshCollaboration({ groupId: page.groupId });
@@ -107,28 +109,28 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
 
       const overview = state.activeGroup;
       const sourceField = element('label', 'field');
-      sourceField.append(element('span', 'field-label', '内容来源'));
+      sourceField.append(element('span', 'field-label', ${t('内容来源', 'Source')}));
       const sourceSel = element('select', 'select-input');
-      const mgrOpt = element('option', undefined, '项目管理者直接发布');
+      const mgrOpt = element('option', undefined, ${t('项目管理者直接发布', 'Publish as project manager')});
       mgrOpt.value = '';
       sourceSel.append(mgrOpt);
       for (const m of overview.members) {
-        const opt = element('option', undefined, '代表会话：' + m.name + ' #' + shortId(m.sessionId) + ' (' + m.role + ')');
+        const opt = element('option', undefined, ${t('代表会话：', 'On behalf of ')} + m.name + ' #' + shortId(m.sessionId) + ' (' + m.role + ')');
         opt.value = m.membershipId;
         if (page.draft.sourceMemberId === m.membershipId) opt.selected = true;
         sourceSel.append(opt);
       }
       if (page.draft.sourceMemberId && sourceSel.value !== page.draft.sourceMemberId) {
-        const missing = element('option', undefined, '原来源未加载，请继续加载或重新选择');
+        const missing = element('option', undefined, ${t('原来源未加载，请继续加载或重新选择', 'Load more members or choose a different source')});
         missing.value = '';
         missing.disabled = missing.selected = true;
         sourceSel.append(missing);
       }
       sourceSel.addEventListener('change', () => { page.draft.sourceMemberId = sourceSel.value; state.draftDirty = true; });
-      sourceField.append(sourceSel, element('span', 'field-hint', '发起会话不会收到自己发布的待收项。'));
+      sourceField.append(sourceSel, element('span', 'field-hint', ${t('发起会话不会收到自己发布的待收项。', 'The publishing session does not receive its own updates.')}));
 
       const topicField = element('label', 'field');
-      topicField.append(element('span', 'field-label', '主题'));
+      topicField.append(element('span', 'field-label', ${t('主题', 'Topic')}));
       const topicSel = element('select', 'select-input');
       for (const topic of TOPICS) {
         const opt = element('option', undefined, topic.label);
@@ -140,19 +142,19 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       topicField.append(topicSel);
 
       const subjectField = element('label', 'field');
-      subjectField.append(element('span', 'field-label', '业务键（稳定标识）'));
+      subjectField.append(element('span', 'field-label', ${t('业务键（稳定标识）', 'Business key (stable identifier)')}));
       const subjectInput = element('input', 'text-input');
       subjectInput.maxLength = 128;
       subjectInput.required = true;
       subjectInput.value = page.draft.subject;
       if (replacing) subjectInput.readOnly = true;
       subjectInput.addEventListener('input', () => { page.draft.subject = subjectInput.value; state.draftDirty = true; });
-      subjectField.append(subjectInput, element('span', 'field-hint', replacing ? '替代修订保持相同业务键，基于 v' + page.baseSeq + ' 提交。' : '例如 model.output 或 api.threshold；不同键可并存。'));
+      subjectField.append(subjectInput, element('span', 'field-hint', replacing ? ${t('替代修订保持相同业务键，基于 v', 'The replacement keeps the same key and uses v')} + page.baseSeq + ${t(' 提交。', ' as its base.')} : ${t('例如 model.output 或 api.threshold；不同键可并存。', 'For example, model.output or api.threshold. Different keys can coexist.')}));
 
       const riskField = element('label', 'field');
-      riskField.append(element('span', 'field-label', '变更风险'));
+      riskField.append(element('span', 'field-label', ${t('变更风险', 'Risk')}));
       const riskSel = element('select', 'select-input');
-      for (const opt of [{ v: 'normal', l: '普通更新' }, { v: 'critical', l: '关键变更（始终逐项确认）' }]) {
+      for (const opt of [{ v: 'normal', l: ${t('普通更新', 'Regular update')} }, { v: 'critical', l: ${t('关键变更（始终逐项确认）', 'Critical change (always confirm individually)')} }]) {
         const node = element('option', undefined, opt.l);
         node.value = opt.v;
         if (page.draft.risk === opt.v) node.selected = true;
@@ -162,11 +164,11 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       riskField.append(riskSel);
 
       const titleField = element('label', 'field');
-      titleField.append(element('span', 'field-label', '标题'));
+      titleField.append(element('span', 'field-label', ${t('标题', 'Title')}));
       const titleInput = element('input', 'text-input');
       titleInput.maxLength = 64;
       titleInput.required = true;
-      titleInput.placeholder = '例如：模型输出改为多标签 [B,8]';
+      titleInput.placeholder = ${t('例如：模型输出改为多标签 [B,8]', 'For example, model output now uses multiple labels [B,8]')};
       titleInput.value = page.draft.title;
       titleInput.addEventListener('input', () => { page.draft.title = titleInput.value; state.draftDirty = true; });
       titleField.append(titleInput);
@@ -174,12 +176,12 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const bodyField = element('label', 'field');
       const bodyLabel = element('span', 'field-label');
       const charCount = element('span', 'section-note', (page.draft.body || '').length + ' / 800');
-      bodyLabel.append(element('span', undefined, '变更正文与依据'), charCount);
+      bodyLabel.append(element('span', undefined, ${t('变更正文与依据', 'Change and rationale')}), charCount);
       bodyField.append(bodyLabel);
       const bodyInput = element('textarea', 'textarea-input');
       bodyInput.maxLength = 800;
       bodyInput.required = true;
-      bodyInput.placeholder = '写清已确认事实、变更内容及待确认项（最多 800 字符）';
+      bodyInput.placeholder = ${t('写清已确认事实、变更内容及待确认项（最多 800 字符）', 'State the facts, changes and open questions (up to 800 characters)')};
       bodyInput.value = page.draft.body;
       bodyInput.addEventListener('input', () => {
         page.draft.body = bodyInput.value;
@@ -192,21 +194,22 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const dependencyInput = element('input', 'text-input');
       dependencyInput.id = 'input-requires-seqs';
       dependencyInput.value = page.draft.prerequisites || '';
-      dependencyInput.placeholder = '例如 v2, v5';
+      dependencyInput.placeholder = ${t('例如 v2, v5', 'For example, v2, v5')};
       dependencyInput.addEventListener('input', () => {
         page.draft.prerequisites = dependencyInput.value;
         state.draftDirty = true;
       });
-      const dependencyLabel = element('label', 'field-label', '前置修订（可选）');
+      const dependencyLabel = element('label', 'field-label', ${t('前置修订（可选）', 'Prerequisites (optional)')});
       dependencyLabel.htmlFor = dependencyInput.id;
       dependencyField.append(dependencyLabel, dependencyInput,
-        element('span', 'field-hint', '填写本组有效版本号，用逗号分隔。' + prerequisiteLimitHint + '前置失效后将暂缓输出本条。替代时保留原依赖，清空可移除。'));
+        element('span', 'field-hint', ${t('填写本组有效版本号，用逗号分隔。', 'Enter active revision numbers in this group, separated by commas. ')} + prerequisiteLimitHint +
+          ${t('前置失效后将暂缓输出本条。替代时保留原依赖，清空可移除。', ' An invalid prerequisite blocks delivery. Replacements retain dependencies unless you clear this field.')}));
       const choices = activeChoices.filter(rev => rev.seq !== page.baseSeq);
       if (choices.length) {
         const picker = element('select', 'select-input');
         picker.id = 'select-add-prerequisite';
-        picker.setAttribute('aria-label', '添加前置修订');
-        const empty = element('option', undefined, '从已加载的有效修订中添加…');
+        picker.setAttribute('aria-label', ${t('添加前置修订', 'Add prerequisite')});
+        const empty = element('option', undefined, ${t('从已加载的有效修订中添加…', 'Select a loaded active revision…')});
         empty.value = '';
         picker.append(empty);
         for (const rev of choices) {
@@ -232,7 +235,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         const topic = topicSel.value;
         const sourceId = sourceSel.value;
         if (sourceId !== page.draft.sourceMemberId) {
-          impactBox.append(element('div', 'field-hint', '请先确认发布者，再核对订阅成员。'));
+          impactBox.append(element('div', 'field-hint', ${t('请先确认发布者，再核对订阅成员。', 'Choose the publisher before reviewing subscribers.')}));
           return;
         }
         const subscribed = overview.members.filter(m => m.topics.includes(topic));
@@ -242,27 +245,27 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         const hidden = Math.max(0, (overview.subscribersByTopic[topic] || 0) - subscribed.length);
         const total = targets.length + hidden;
         const titleText = total > 0
-          ? '共 ' + total + ' 位成员订阅「' + topicLabel(topic) + '」（不含发布者，含暂停接收）'
-          : '当前「' + topicLabel(topic) + '」主题暂无其他订阅成员';
+          ? ${t('共 ', 'Subscribers · ')} + total + ${t(' 位成员订阅「', ' for “')} + topicLabel(topic) + ${t('」（不含发布者，含暂停接收）', '” (excludes the publisher, includes paused sessions)')}
+          : ${t('当前「', 'No other subscribers for “')} + topicLabel(topic) + ${t('」主题暂无其他订阅成员', '”')};
         impactBox.append(element('div', 'banner-title', titleText));
         if (hidden) {
-          impactBox.append(element('div', 'field-hint', '还有 ' + hidden + ' 位订阅成员未加载。'));
+          impactBox.append(element('div', 'field-hint', ${t('还有 ', 'Subscribers not loaded · ')} + hidden + ${t(' 位订阅成员未加载。', '')}));
         }
         if (activeTargets.length > 0) {
-          impactBox.append(element('div', 'field-hint', '待交接：' + activeTargets.map(m => m.name).join('、')));
+          impactBox.append(element('div', 'field-hint', ${t('待交接：', 'Pending · ')} + activeTargets.map(m => m.name).join(${t('、', ', ')})));
         }
         if (pausedTargets.length > 0) {
-          impactBox.append(element('div', 'field-hint', '已暂停接收：' + pausedTargets.map(m => m.name).join('、')));
+          impactBox.append(element('div', 'field-hint', ${t('已暂停接收：', 'Paused · ')} + pausedTargets.map(m => m.name).join(${t('、', ', ')})));
         }
         if (total === 0) {
-          impactBox.append(element('div', 'field-hint', '发布后仍会记录在共享记忆中，后续订阅该主题的成员可见。'));
+          impactBox.append(element('div', 'field-hint', ${t('发布后仍会记录在共享记忆中，后续订阅该主题的成员可见。', 'This update remains in shared memory for future subscribers.')}));
         }
       }
       sourceSel.addEventListener('change', updateImpactPreview);
       topicSel.addEventListener('change', updateImpactPreview);
       updateImpactPreview();
 
-      const submit = element('button', 'primary-button full', replacing ? '确认发布替代版本' : '发布到协作组');
+      const submit = element('button', 'primary-button full', replacing ? ${t('确认发布替代版本', 'Publish replacement')} : ${t('发布到协作组', 'Publish to group')});
       submit.id = 'btn-submit-publish';
       submit.type = 'submit';
       const review = replacing && page.unavailableLinks === true && element('input');
@@ -270,8 +273,8 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         review.type = 'checkbox';
         review.id = 'publish-review-prerequisites';
         const label = element('label', 'check-item');
-        label.append(review, element('span', undefined, '我已重新核对前置修订'));
-        form.append(element('div', 'banner warn', unavailableLinksHint + '请重新核对前置。提交只保留当前填写的前置，留空将清除全部前置。'), label);
+        label.append(review, element('span', undefined, ${t('我已重新核对前置修订', 'I reviewed the prerequisites again')}));
+        form.append(element('div', 'banner warn', unavailableLinksHint + ${t('请重新核对前置。提交只保留当前填写的前置，留空将清除全部前置。', ' Check the prerequisites again. Only the entries shown will be saved. Leaving the field blank removes them all.')}), label);
         submit.disabled = true;
         review.addEventListener('change', () => { submit.disabled = !review.checked; });
         dependencyInput.addEventListener('input', () => { review.checked = false; submit.disabled = true; });
@@ -286,7 +289,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         if (submit.disabled || !form.isConnected || state.stack.at(-1)?.page !== page ||
             (review && !review.checked) || (replacing && page.version !== state.stateRevision)) return;
         if (sourceSel.value !== page.draft.sourceMemberId) {
-          setNotice('warn', '请确认内容来源', '请继续加载成员，或重新选择发布者。');
+          setNotice('warn', ${t('请确认内容来源', 'Confirm the source')}, ${t('请继续加载成员，或重新选择发布者。', 'Load more members or choose another publisher.')});
           return;
         }
         const raw = dependencyInput.value.trim();
@@ -296,7 +299,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         }) : [];
         if (requiresSeqs.length >= handoffLimit || !requiresSeqs.every(Number.isSafeInteger) ||
             new Set(requiresSeqs).size !== requiresSeqs.length || requiresSeqs.includes(page.baseSeq)) {
-          setNotice('warn', '请核对前置修订', '最多填写 ' + (handoffLimit - 1) + ' 个不同的正整数，不能包含正在替代的版本。' + prerequisiteLimitHint);
+          setNotice('warn', ${t('请核对前置修订', 'Check prerequisites')}, ${t('最多填写 ', 'Enter up to ')} + (handoffLimit - 1) + ${t(' 个不同的正整数，不能包含正在替代的版本。', ' distinct positive integers. Exclude the version being replaced. ')} + prerequisiteLimitHint);
           dependencyInput.focus();
           return;
         }
@@ -317,15 +320,15 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         if (review) review.disabled = false;
         submit.disabled = review && !review.checked;
         if (!res.ok) {
-          if (replacing && revisionAccessLost(res)) return invalidateRevisionSearch('原修订已失效');
+          if (replacing && revisionAccessLost(res)) return invalidateRevisionSearch(${t('原修订已失效', 'Original revision unavailable')});
           if (res.error?.outcome !== 'unknown') publishReqId = nextRequestId('pub');
           if (res.error?.code === 'REVISION_CONFLICT' || res.error?.code === 'CONFLICT') {
             page.conflictMessage = res.error.message;
             renderWorkspace();
           } else if (res.error?.code === 'INVALID_INPUT' && requiresSeqs.length) {
-            setNotice('error', '发布失败', prerequisiteLimitHint + '请精简超限的前置，并确认各版本仍有效，且不依赖被替代的旧版。');
+            setNotice('error', ${t('发布失败', 'Could not publish')}, prerequisiteLimitHint + ${t('请精简超限的前置，并确认各版本仍有效，且不依赖被替代的旧版。', ' Reduce the number of prerequisites. Check that all versions remain active and none depends on the version being replaced.')});
           } else {
-            setNotice('error', '发布失败', res.error?.message || '');
+            setNotice('error', ${t('发布失败', 'Could not publish')}, res.error?.message || '');
           }
           return;
         }
@@ -333,7 +336,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         state.draftDirty = false;
         state.stack = [];
         clearRevisions();
-        setNotice('ok', '已发布 v' + res.data.seq, titleInput.value.trim());
+        setNotice('ok', ${t('已发布 v', 'Published v')} + res.data.seq, titleInput.value.trim());
         await refreshCollaboration({ groupId: page.groupId });
       });
 
@@ -407,7 +410,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       });
       if (!currentReceiver(page, receiver) || (append && receiver.inbox.nextCursor !== beforeSeq)) return;
       if (append && res.ok && receiver.revision !== res.stateRevision) {
-        setNotice('warn', '清单已更新', '已重新加载，请重新勾选待接收修订。');
+        setNotice('warn', ${t('清单已更新', 'Checklist updated')}, ${t('已重新加载，请重新勾选待接收修订。', 'The list was reloaded. Select the pending revisions again.')});
         return loadMemberInboxForChecklist(page, member);
       }
       if (!res.ok || !Number.isSafeInteger(res.stateRevision) || res.stateRevision < state.stateRevision ||
@@ -415,7 +418,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           (member.agent && res.data.detail.session.agent !== member.agent) ||
           (targetSeq && (res.data.inbox.items[0]?.seq !== targetSeq || res.stateRevision !== state.stateRevision))) {
         if (!append) receiver.failed = true;
-        setNotice('error', '读取接收清单失败', res.error?.message || '成员或修订已变化，请返回更新。');
+        setNotice('error', ${t('读取接收清单失败', 'Could not load the receipt checklist')}, res.error?.message || ${t('成员或修订已变化，请返回更新。', 'A member or revision changed. Go back and refresh.')});
       } else {
         const inbox = res.data.inbox;
         receiver.inbox = append ? { ...inbox, items: mergePage(receiver.inbox.items, inbox.items, 'seq') } : inbox;
@@ -451,12 +454,12 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         if (!res.ok) {
           button.disabled = false;
           if (res.error?.outcome !== 'unknown') requestId = nextRequestId('rcpt');
-          setNotice('error', '核实接收失败', res.error?.message || '');
+          setNotice('error', ${t('核实接收失败', 'Could not verify receipt')}, res.error?.message || '');
           if (!button.isConnected) renderWorkspace();
           return;
         }
         state.stateRevision = Math.max(state.stateRevision, res.stateRevision);
-        setNotice('ok', '已记录手工接收回执', '已确认 ' + seqs.map(s => 'v' + s).join(', ') + '（不代表已完成适配或测试通过）。');
+        setNotice('ok', ${t('已记录手工接收回执', 'Manual receipt recorded')}, ${t('已确认 ', 'Receipt confirmed for ')} + seqs.map(s => 'v' + s).join(', ') + ${t('（不代表已完成适配或测试通过）。', ' (implementation and tests still need verification).')});
         const member = checklistMembers(page).find(m => m.membershipId === receiver.membershipId);
         page.targetSeq = undefined;
         const parent = state.stack.at(-2)?.page;
@@ -482,22 +485,22 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
     function approvalLabel(item, agent) {
       if (isAntigravity(agent) || !item.approvalExpiresAtMs) return '';
       return item.approvalExpiresAtMs > Date.now()
-        ? ' · 读取许可至 ' + formatTime(item.approvalExpiresAtMs) : ' · 读取许可已过期';
+        ? ${t(' · 读取许可至 ', ' · Read access until ')} + formatTime(item.approvalExpiresAtMs) : ${t(' · 读取许可已过期', ' · Read access expired')};
     }
 
     function renderApproval(page, receiver, preview, container) {
       if (receiver.inbox.items.some(item => (item.evidence || item.state === 'received') && receiver.selectedSeqs.has(item.seq))) {
-        container.append(element('div', 'field-hint', '所选版本已有发送记录。核实后可手工交接，重新授权请只选未发送的版本。'));
+        container.append(element('div', 'field-hint', ${t('所选版本已有发送记录。核实后可手工交接，重新授权请只选未发送的版本。', 'Some selected versions have delivery records. Verify before manual handoff. To grant access again, select only unsent versions.')}));
         return;
       }
       const { bindingSuffix, criticalSeqs } = preview.approval;
       const boxes = [];
-      const approve = element('button', 'secondary-button full', '批准读取所选 ' + preview.seqs.length + ' 项');
+      const approve = element('button', 'secondary-button full', ${t('批准读取所选 ', 'Grant read access (')} + preview.seqs.length + ${t(' 项', ')')});
       approve.type = 'button';
       approve.id = 'btn-approve-context';
       approve.disabled = criticalSeqs.length > 0;
-      container.append(element('div', 'field-hint', '仅限 ' + preview.targetName + ' 绑定的 ' + preview.targetAgent +
-        ' 根会话（…' + bindingSuffix + '）在 15 分钟内按需拉取本次共享上下文。读取不代表确认收到。'));
+      container.append(element('div', 'field-hint', ${t('仅限 ', 'Only the ')} + preview.targetName + ${t(' 绑定的 ', ' profile’s paired ')} + preview.targetAgent +
+        ${t(' 根会话（…', ' root session (…')} + bindingSuffix + ${t('）在 15 分钟内按需拉取本次共享上下文。读取不代表确认收到。', ') can pull this shared context on demand for 15 minutes. Reading does not confirm receipt.')}));
       for (const seq of criticalSeqs) {
         const row = element('label', 'check-row');
         const box = element('input');
@@ -506,7 +509,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         box.checked = false;
         boxes.push(box);
         box.addEventListener('change', () => { approve.disabled = boxes.some(input => !input.checked); });
-        row.append(box, element('span', undefined, '已核对关键变更 v' + seq + '，允许该目标读取'));
+        row.append(box, element('span', undefined, ${t('已核对关键变更 v', 'Reviewed critical change v')} + seq + ${t('，允许该目标读取', ' and allow this target to read it')}));
         container.append(row);
       }
       approve.addEventListener('click', async () => {
@@ -518,13 +521,13 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         if (!currentReceiver(page, receiver) || receiver.preview !== preview) return;
         receiver.preview = null;
         if (!res.ok) {
-          setNotice('warn', '请核对读取许可', res.error?.message || '重新生成预览后再试。');
+          setNotice('warn', ${t('请核对读取许可', 'Check read access')}, res.error?.message || ${t('重新生成预览后再试。', 'Generate a new preview and try again.')});
           renderWorkspace();
           return;
         }
         state.stateRevision = res.stateRevision;
-        setNotice('ok', '已批准读取，接收待核实', '许可至 ' + formatTime(res.data.approvalExpiresAtMs) +
-          '。可在会话详情的接收记录中逐项撤销。');
+        setNotice('ok', ${t('已批准读取，接收待核实', 'Read access granted. Verify receipt separately.')}, ${t('许可至 ', 'Access until ')} + formatTime(res.data.approvalExpiresAtMs) +
+          ${t('。可在会话详情的接收记录中逐项撤销。', '. You can revoke each permission under Receipt history in session details.')});
         const member = checklistMembers(page).find(m => m.membershipId === receiver.membershipId);
         const parent = state.stack.at(-2)?.page;
         if (parent?.kind === 'sessionDetail' && parent.detail.membership?.membershipId === member.membershipId) {
@@ -536,11 +539,11 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
     }
 
     function renderSyncChecklistPage(page, focusHeading) {
-      collabMain.append(pageHeader('同步清单与手工交接', focusHeading));
+      collabMain.append(pageHeader(${t('同步清单与手工交接', 'Checklist and manual handoff')}, focusHeading));
       const members = checklistMembers(page);
       if (page.receiver && !checklistMember(page, page.receiver)) page.receiver = undefined;
       if (state.activeGroup?.group.id !== page.groupId || !members.length) {
-        collabMain.append(element('div', 'banner', '当前组内没有活跃成员。'));
+        collabMain.append(element('div', 'banner', ${t('当前组内没有活跃成员。', 'No active members in this group.')}));
         return;
       }
 
@@ -553,7 +556,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           : activeReceivers.find(m => m.counts.approval + m.counts.ready > 0) || activeReceivers[0] || members[0];
         if (!preferred) {
           collabMain.append(element('div', 'banner', state.activeGroup.nextMemberCursor
-            ? '目标会话不在已加载的成员中，请继续加载。' : '目标会话已不在此组，请返回并重新选择。'));
+            ? ${t('目标会话不在已加载的成员中，请继续加载。', 'Load more members to find the target session.')} : ${t('目标会话已不在此组，请返回并重新选择。', 'The target session left the group. Go back and choose another.')}));
           if (state.activeGroup.nextMemberCursor) collabMain.append(memberPageButton(state.activeGroup));
           return;
         }
@@ -565,11 +568,11 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const selCard = element('section', 'card');
       const selBody = element('div', 'card-body');
       const label = element('label', 'field');
-      label.append(element('span', 'field-label', page.targetMember ? '接收会话' : '选择接收会话（单目标交接）'));
+      label.append(element('span', 'field-label', page.targetMember ? ${t('接收会话', 'Receiving session')} : ${t('选择接收会话（单目标交接）', 'Select a single receiving session')}));
       const select = element('select', 'select-input');
       for (const m of members) {
-        const suffix = page.targetMember ? '' : m.mode === 'paused' ? ' [暂停接收]' :
-          ' (' + (m.counts.approval + m.counts.ready + (m.counts.blocked || 0)) + ' 项未接收)';
+        const suffix = page.targetMember ? '' : m.mode === 'paused' ? ${t(' [暂停接收]', ' [paused]')} :
+          ' (' + (m.counts.approval + m.counts.ready + (m.counts.blocked || 0)) + ${t(' 项未接收)', ' pending)')};
         const opt = element('option', undefined, m.name + ' #' + shortId(m.sessionId) + ' · ' + m.agent + suffix);
         opt.value = m.membershipId;
         if (m.membershipId === receiver.membershipId) opt.selected = true;
@@ -583,23 +586,23 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       label.append(select);
       selBody.append(label);
       if (page.targetSeq && receiver.inbox) selBody.append(element('div', 'field-hint',
-        '已定位 v' + page.targetSeq + '。请逐项勾选，实际收到后再人工确认。'));
+        ${t('已定位 v', 'Located v')} + page.targetSeq + ${t('。请逐项勾选，实际收到后再人工确认。', '. Select each revision and confirm only after verifying receipt.')}));
       if (!page.targetMember && state.activeGroup.nextMemberCursor) {
         const totals = state.activeGroup.counts;
         const loaded = members.reduce((n, m) => n + m.counts.approval + m.counts.ready, 0);
         const remaining = totals.approval + totals.ready - loaded;
-        if (remaining > 0) selBody.append(element('div', 'field-hint', '未加载的成员还有 ' + remaining + ' 项待交接。'));
+        if (remaining > 0) selBody.append(element('div', 'field-hint', ${t('未加载的成员还有 ', 'Pending handoffs for members not loaded · ')} + remaining + ${t(' 项待交接。', '')}));
         selBody.append(memberPageButton(state.activeGroup));
       }
       if (pausedReceivers.length > 0) {
-        selBody.append(element('div', 'field-hint', '已暂停接收：' + pausedReceivers.map(m => m.name).join('、')));
+        selBody.append(element('div', 'field-hint', ${t('已暂停接收：', 'Paused · ')} + pausedReceivers.map(m => m.name).join(${t('、', ', ')})));
       }
       selCard.append(selBody);
       collabMain.append(selCard);
 
       if (!receiver.inbox) {
         if (receiver.failed) {
-          const retry = element('button', 'secondary-button', '重试读取接收清单');
+          const retry = element('button', 'secondary-button', ${t('重试读取接收清单', 'Retry loading the checklist')});
           retry.type = 'button';
           retry.addEventListener('click', () => {
             const member = members.find(m => m.membershipId === receiver.membershipId);
@@ -607,7 +610,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           });
           collabMain.append(retry);
         } else {
-          collabMain.append(element('div', 'loading', '正在加载接收清单...'));
+          collabMain.append(element('div', 'loading', ${t('正在加载接收清单...', 'Loading checklist…')}));
         }
         return;
       }
@@ -618,18 +621,18 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       function updateSelection(seqs) {
         if (!currentReceiver(page, receiver)) return;
         if (seqs.size > handoffLimit) {
-          setNotice('warn', '单次最多接收 ' + handoffLimit + ' 项', '请分批勾选并核实。');
+          setNotice('warn', ${t('单次最多接收 ', 'Select up to ')} + handoffLimit + ${t(' 项', ' items')}, ${t('请分批勾选并核实。', 'Select and verify in batches.')});
         } else {
           page.receiver = { ...receiver, selectedSeqs: seqs, preview: null, copied: false };
         }
         renderWorkspace();
       }
 
-      const listSec = section(receiver.includeReceived ? '交接修订（含已接收）' : '待交接修订', pendingCount + ' 项未接收' +
-        (nextCursor ? ' · 已加载 ' + pendingItems.length : ''));
+      const listSec = section(receiver.includeReceived ? ${t('交接修订（含已接收）', 'Handoff revisions (including received)')} : ${t('待交接修订', 'Pending revisions')}, pendingCount + ${t(' 项未接收', ' pending')} +
+        (nextCursor ? ${t(' · 已加载 ', ' · Loaded ')} + pendingItems.length : ''));
       if (receiver.mode === 'paused') {
         const note = element('div', 'card-body');
-        note.append(element('div', 'field-hint', '该会话当前处于「暂停接收」，请先在会话详情恢复接收后再生成交接。'));
+        note.append(element('div', 'field-hint', ${t('该会话当前处于「暂停接收」，请先在会话详情恢复接收后再生成交接。', 'Receipts are paused. Resume them in session details before generating a handoff.')}));
         listSec.append(note);
         collabMain.append(listSec);
         return;
@@ -637,10 +640,10 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
 
       if (pendingCount === 0) {
         const note = element('div', 'card-body');
-        note.append(element('div', 'field-hint', '该会话当前无待接收修订。'));
+        note.append(element('div', 'field-hint', ${t('该会话当前无待接收修订。', 'This session has no pending revisions.')}));
         const nextPending = activeReceivers.find(m => m.membershipId !== receiver.membershipId && (m.counts.approval + m.counts.ready) > 0);
         if (nextPending) {
-          const nextBtn = element('button', 'primary-button', '下一位待交接成员 · ' + nextPending.name + ' (' + (nextPending.counts.approval + nextPending.counts.ready) + ' 项)');
+          const nextBtn = element('button', 'primary-button', ${t('下一位待交接成员 · ', 'Next recipient · ')} + nextPending.name + ' (' + (nextPending.counts.approval + nextPending.counts.ready) + ${t(' 项)', ' pending)')});
           nextBtn.type = 'button';
           nextBtn.addEventListener('click', () => {
             void loadMemberInboxForChecklist(page, nextPending);
@@ -655,7 +658,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const blocked = item => item.state === 'blocked' || item.prerequisiteCheck === 'overflow' || item.prerequisiteCheck === 'unavailable';
       const requiredSeqs = item => item.prerequisiteCheck?.selectSeqs ?? item.requiresSeqs;
       if (receiver.includeReceived || (counts.received && pendingItems.some(item => !blocked(item) && requiredSeqs(item)?.length))) {
-        const toggle = element('button', 'link-button', receiver.includeReceived ? '只看待接收' : '显示已接收的前置修订');
+        const toggle = element('button', 'link-button', receiver.includeReceived ? ${t('只看待接收', 'Pending only')} : ${t('显示已接收的前置修订', 'Show received prerequisites')});
         toggle.type = 'button';
         toggle.id = 'btn-toggle-received';
         toggle.addEventListener('click', () => {
@@ -663,19 +666,19 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           const member = members.find(m => m.membershipId === receiver.membershipId);
           return loadMemberInboxForChecklist(page, member, false, !receiver.includeReceived);
         });
-        listSec.append(toggle, element('div', 'field-hint', '切换列表会清空勾选。已接收的前置可单独勾选用于手工交接。'));
+        listSec.append(toggle, element('div', 'field-hint', ${t('切换列表会清空勾选。已接收的前置可单独勾选用于手工交接。', 'Changing lists clears your selections. You can select received prerequisites for a manual handoff.')}));
       }
       if (pendingItems.some(item => item.evidence)) {
         listSec.append(element('div', 'field-hint',
-          '传输过的更新不会自动重发。请核对原会话，只勾选实际收到的版本，再点「直接核实已收到」。缺失项可手工交接。'));
+          ${t('传输过的更新不会自动重发。请核对原会话，只勾选实际收到的版本，再点「直接核实已收到」。缺失项可手工交接。', 'Sent updates are never resent automatically. Check the original session, select only versions received and choose Verify receipt directly. Hand off missing items manually.')}));
       }
       const normalPending = pendingItems.filter(item =>
         item.state !== 'received' && item.risk === 'normal' && !item.evidence && !blocked(item));
       if (normalPending.length > 0) {
         const available = normalPending.filter(item => !selectedSeqs.has(item.seq));
         const remaining = handoffLimit - selectedSeqs.size;
-        const label = available.length > remaining ? '勾选前 ' + remaining + ' 个普通项'
-          : nextCursor ? '勾选已加载普通项' : '勾选全部普通项';
+        const label = available.length > remaining ? ${t('勾选前 ', 'Select regular items (first ')} + remaining + ${t(' 个普通项', ')')}
+          : nextCursor ? ${t('勾选已加载普通项', 'Select loaded regular items')} : ${t('勾选全部普通项', 'Select all regular items')};
         const selectNormalBtn = element('button', 'link-button', label);
         selectNormalBtn.id = 'btn-select-normal';
         selectNormalBtn.disabled = remaining === 0 || !available.length;
@@ -702,27 +705,27 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         const head = element('div', 'row-head');
         head.append(
           element('span', 'row-title', 'v' + item.seq + ' · ' + item.title),
-          element('span', 'tag' + (item.risk === 'critical' ? ' critical' : ''), item.risk === 'critical' ? '关键变更 · 逐条勾选' : '普通更新')
+          element('span', 'tag' + (item.risk === 'critical' ? ' critical' : ''), item.risk === 'critical' ? ${t('关键变更 · 逐条勾选', 'Critical change · Select individually')} : ${t('普通更新', 'Regular update')})
         );
         info.append(head, element('div', 'row-sub', topicLabel(item.topic) + ' · ' + inboxStateLabel(item, agent) + approvalLabel(item, agent)));
         const check = item.prerequisiteCheck;
         if (blocked(item)) {
           info.append(element('div', 'field-hint', check === 'overflow' ? overflowHint :
-            '前置已失效或不在接收会话的订阅范围内，请核对版本与订阅。'));
+            ${t('前置已失效或不在接收会话的订阅范围内，请核对版本与订阅。', 'A prerequisite is inactive or outside the recipient’s subscriptions. Check versions and subscriptions.')}));
         } else {
           if (check?.knownSeqs.length) info.append(element('div', 'field-hint',
-            '接收会话发布的 ' + sequenceLabel(check.knownSeqs) + ' 作为已知前置核对，无需勾选。仅支持手工交接。'));
+            ${t('接收会话发布的 ', 'Recipient published ')} + sequenceLabel(check.knownSeqs) + ${t(' 作为已知前置核对，无需勾选。仅支持手工交接。', ' so these prerequisites do not need selection. Manual handoff only.')}));
           const required = requiredSeqs(item);
-          if (required?.length) info.append(element('div', 'field-hint', '需同时勾选前置修订 ' + sequenceLabel(required)));
+          if (required?.length) info.append(element('div', 'field-hint', ${t('需同时勾选前置修订 ', 'Also select prerequisites ')} + sequenceLabel(required)));
           if (item.seq === page.targetSeq && required?.some(seq => !pendingItems.some(rev => rev.seq === seq))) {
-            const load = receiver.includeReceived ? '加载更多修订' : counts.received ? '显示已接收的前置修订' : '加载更多待接收';
-            info.append(element('div', 'field-hint', '点「' + load + '」加载更早的前置，再逐项勾选。'));
+            const load = receiver.includeReceived ? ${t('加载更多修订', 'Load more revisions')} : counts.received ? ${t('显示已接收的前置修订', 'Show received prerequisites')} : ${t('加载更多待接收', 'Load more pending')};
+            info.append(element('div', 'field-hint', ${t('点「', 'Select “')} + load + ${t('」加载更早的前置，再逐项勾选。', '” to load earlier prerequisites, then select them individually.')}));
           }
         }
         row.append(box, info);
         listWrap.append(row);
         if (blocked(item)) {
-          const review = element('button', 'link-button', '查看 v' + item.seq + ' 并核对前置');
+          const review = element('button', 'link-button', ${t('查看 v', 'View v')} + item.seq + ${t(' 并核对前置', ' and check prerequisites')});
           review.type = 'button';
           review.id = 'btn-review-prerequisites-' + item.seq;
           review.addEventListener('click', () => openRevisionDetail(page.groupId, item.seq, review));
@@ -731,7 +734,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       }
       listSec.append(listWrap);
       if (nextCursor) {
-        const more = element('button', 'secondary-button', receiver.includeReceived ? '加载更多修订' : '加载更多待接收');
+        const more = element('button', 'secondary-button', receiver.includeReceived ? ${t('加载更多修订', 'Load more revisions')} : ${t('加载更多待接收', 'Load more pending')});
         more.type = 'button';
         more.id = 'btn-more-pending';
         more.addEventListener('click', () => {
@@ -744,7 +747,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       }
 
       const actionWrap = element('div', 'card-body');
-      const genBtn = element('button', 'primary-button full', '生成交接预览（已选 ' + selectedSeqs.size + ' 项）');
+      const genBtn = element('button', 'primary-button full', ${t('生成交接预览（已选 ', 'Preview handoff (')} + selectedSeqs.size + ${t(' 项）', ')')});
       genBtn.id = 'btn-gen-preview';
       genBtn.type = 'button';
       genBtn.disabled = selectedSeqs.size === 0 || pendingItems.some(item => selectedSeqs.has(item.seq) && blocked(item));
@@ -760,10 +763,10 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         genBtn.disabled = false;
         if (!res.ok || res.data.membershipId !== receiver.membershipId || res.data.groupId !== page.groupId ||
             (agent && res.data.targetAgent !== agent)) {
-          setNotice('error', '生成预览失败', res.error?.code === 'INVALID_INPUT' ? overflowHint :
+          setNotice('error', ${t('生成预览失败', 'Could not generate preview')}, res.error?.code === 'INVALID_INPUT' ? overflowHint :
             res.error?.code === 'NOT_AUTHORIZED'
-              ? '请确认全部前置仍有效且在订阅范围内。除接收会话自己发布的版本外，需勾选所有前置。'
-              : res.error?.message || '接收成员已变更，请刷新清单。');
+              ? ${t('请确认全部前置仍有效且在订阅范围内。除接收会话自己发布的版本外，需勾选所有前置。', 'Check that all prerequisites are active and subscribed. Select all except versions published by the recipient.')}
+              : res.error?.message || ${t('接收成员已变更，请刷新清单。', 'The recipient changed. Refresh the checklist.')});
           return;
         }
         receiver.preview = res.data;
@@ -771,7 +774,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         renderWorkspace();
       });
       actionWrap.append(genBtn);
-      const quickConfirmBtn = element('button', 'secondary-button', '直接核实已收到（跳过预览）');
+      const quickConfirmBtn = element('button', 'secondary-button', ${t('直接核实已收到（跳过预览）', 'Verify receipt directly (skip preview)')});
       quickConfirmBtn.id = 'btn-quick-confirm';
       quickConfirmBtn.type = 'button';
       quickConfirmBtn.disabled = selectedSeqs.size === 0;
@@ -785,16 +788,16 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
 
     function renderPreviewCard(page, receiver) {
       const preview = receiver.preview;
-      const pSec = section('受控交接预览', preview.redactions > 0 ? '已脱敏 ' + preview.redactions + ' 处凭证' : '不可信参考帧已包裹');
+      const pSec = section(${t('受控交接预览', 'Handoff preview')}, preview.redactions > 0 ? ${t('已脱敏 ', 'Credentials redacted · ')} + preview.redactions + ${t(' 处凭证', '')} : ${t('不可信参考帧已包裹', 'Wrapped as untrusted reference')});
       const pBody = element('div', 'card-body');
       pBody.append(
-        element('div', 'field-hint', '目标：' + preview.targetName + ' (' + preview.targetRole + ') · ' + preview.targetAgent +
-          ' · 版本 r' + preview.stateRevision + ' · ' + preview.byteLength + ' B'),
+        element('div', 'field-hint', ${t('目标：', 'Target · ')} + preview.targetName + ' (' + preview.targetRole + ') · ' + preview.targetAgent +
+          ${t(' · 版本 r', ' · Revision r')} + preview.stateRevision + ' · ' + preview.byteLength + ' B'),
         element('pre', 'pre-box', preview.text)
       );
       if (typeof renderContextBudget === 'function') renderContextBudget(pBody, preview);
       const btnRow = element('div', 'btn-row');
-      const copyBtn = element('button', 'primary-button', '复制交接内容（' + preview.seqs.length + ' 项）');
+      const copyBtn = element('button', 'primary-button', ${t('复制交接内容（', 'Copy handoff (')} + preview.seqs.length + ${t(' 项）', ')')});
       copyBtn.id = 'btn-copy-handoff';
       copyBtn.type = 'button';
       copyBtn.addEventListener('click', async () => {
@@ -807,19 +810,19 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           if (res.error?.code === 'PREVIEW_STALE') {
             receiver.preview = null;
             receiver.copied = false;
-            setNotice('warn', '预览已过期', res.error.message);
+            setNotice('warn', ${t('预览已过期', 'Preview expired')}, res.error.message);
             renderWorkspace();
           } else {
-            setNotice('error', '复制失败', res.error?.message || '');
+            setNotice('error', ${t('复制失败', 'Could not copy')}, res.error?.message || '');
           }
           return;
         }
         receiver.copied = true;
-        setNotice('ok', '已复制，接收待确认', '复制不会自动记为已接收；将内容交给目标会话后，请独立点击「核实已收到」。');
+        setNotice('ok', ${t('已复制，接收待确认', 'Copied. Receipt pending')}, ${t('复制不会自动记为已接收；将内容交给目标会话后，请独立点击「核实已收到」。', 'Paste into the target session. After confirming delivery, choose Verify receipt separately.')});
         renderWorkspace();
       });
 
-      const confirmBtn = element('button', 'secondary-button', '核实已收到（' + preview.seqs.length + ' 项）');
+      const confirmBtn = element('button', 'secondary-button', ${t('核实已收到（', 'Verify receipt (')} + preview.seqs.length + ${t(' 项）', ')')});
       confirmBtn.id = 'btn-confirm-receipt';
       confirmBtn.type = 'button';
       bindReceipt(confirmBtn, page, receiver, preview);
@@ -827,7 +830,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       pBody.append(btnRow);
       if (preview.approval && BINDABLE_AGENTS.has(preview.targetAgent)) renderApproval(page, receiver, preview, pBody);
       if (receiver.copied) {
-        pBody.append(element('div', 'field-hint', '状态：已复制到剪贴板，等待用户独立核实接收。'));
+        pBody.append(element('div', 'field-hint', ${t('状态：已复制到剪贴板，等待用户独立核实接收。', 'Copied to clipboard. Verify receipt separately.')}));
       }
       pSec.append(pBody);
       collabMain.append(pSec);
@@ -845,16 +848,16 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
 
     function revisionPager(id, cursors, next, load) {
       const nav = element('div', 'btn-row');
-      if (cursors.length) nav.append(revisionButton('btn-prev-' + id, '上一页', () => load(cursors.slice(0, -1))));
-      nav.append(element('span', 'field-hint', '第 ' + (cursors.length + 1) + ' 页'));
-      if (next) nav.append(revisionButton('btn-next-' + id, '下一页', () => load([...cursors, next])));
+      if (cursors.length) nav.append(revisionButton('btn-prev-' + id, ${t('上一页', 'Previous page')}, () => load(cursors.slice(0, -1))));
+      nav.append(element('span', 'field-hint', ${t('第 ', 'Page ')} + (cursors.length + 1) + ${t(' 页', '')}));
+      if (next) nav.append(revisionButton('btn-next-' + id, ${t('下一页', 'Next page')}, () => load([...cursors, next])));
       return nav;
     }
 
     function leaveRevisionTimeline() {
       discardRevisionHistory();
       if (state.stack.length) return;
-      setNotice('warn', '协作时间线已失效', '请在刷新后重新打开可见修订。');
+      setNotice('warn', ${t('协作时间线已失效', 'Timeline out of date')}, ${t('请在刷新后重新打开可见修订。', 'Refresh and reopen a visible revision.')});
       renderWorkspace();
       void refreshCollaboration();
     }
@@ -889,7 +892,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
 
     function renderTimelineReceipts(row, page, seq) {
       const { data, cursors } = page.receipts;
-      if (!data) return row.append(element('div', 'field-hint', '正在读取回执…'));
+      if (!data) return row.append(element('div', 'field-hint', ${t('正在读取回执…', 'Loading receipts…')}));
       for (const item of data.items) {
         const receipt = element('div', 'static-row');
         receipt.append(
@@ -904,16 +907,16 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
 
     function renderRevisionTimelinePage(page, focusHeading) {
       if (page.version !== state.stateRevision || page.groupId !== state.activeGroupId) return leaveRevisionTimeline();
-      collabMain.append(pageHeader('协作时间线', focusHeading));
+      collabMain.append(pageHeader(${t('协作时间线', 'Collaboration timeline')}, focusHeading));
       if (!page.timeline?.data) {
-        collabMain.append(element('div', 'loading', '正在读取修订记录…'));
+        collabMain.append(element('div', 'loading', ${t('正在读取修订记录…', 'Loading revision history…')}));
         if (!page.timeline) void loadTimelinePage(page, []);
         return;
       }
       const { data, cursors } = page.timeline;
-      const list = section('从 v' + page.seq + ' 追踪', '由新到旧');
+      const list = section(${t('从 v', 'Trace from v')} + page.seq + ${t(' 追踪', '')}, ${t('由新到旧', 'Newest first')});
       const hint = element('div', 'card-body');
-      hint.append(element('div', 'field-hint', '仅显示当前仍在组内并订阅对应主题的会话。回执仅确认接收，适配和测试需另行核实。'));
+      hint.append(element('div', 'field-hint', ${t('仅显示当前仍在组内并订阅对应主题的会话。回执仅确认接收，适配和测试需另行核实。', 'Only current group members subscribed to this topic are shown. Receipts confirm delivery only. Check implementation and tests separately.')}));
       list.append(hint);
       for (const item of data.items) {
         const { seq } = item;
@@ -921,13 +924,13 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         const head = element('div', 'row-head');
         head.append(element('span', 'row-title', 'v' + seq + ' · ' + item.title),
           element('span', 'tag', revisionStatusLabel(item.status)));
-        row.append(head, element('div', 'row-sub', '发布 · ' + formatTime(item.publishedAtMs, true) +
-          (item.baseSeq ? ' · 替代 v' + item.baseSeq : '')));
-        if (item.source) row.append(element('div', 'row-sub timeline-source', '来源会话 · ' + revisionSessionLabel(item.source)));
-        if (item.status === 'withdrawn') row.append(element('div', 'row-sub', '撤回 · ' + formatTime(item.withdrawnAtMs, true)));
+        row.append(head, element('div', 'row-sub', ${t('发布 · ', 'Published · ')} + formatTime(item.publishedAtMs, true) +
+          (item.baseSeq ? ${t(' · 替代 v', ' · Replaced v')} + item.baseSeq : '')));
+        if (item.source) row.append(element('div', 'row-sub timeline-source', ${t('来源会话 · ', 'Source session · ')} + revisionSessionLabel(item.source)));
+        if (item.status === 'withdrawn') row.append(element('div', 'row-sub', ${t('撤回 · ', 'Withdrawn · ')} + formatTime(item.withdrawnAtMs, true)));
         const actions = element('div', 'btn-row');
         const expanded = page.receipts?.seq === seq;
-        const toggle = revisionButton('timeline-receipts-' + seq, (expanded ? '收起回执' : '回执') + ' ' + item.receiptCount, button => {
+        const toggle = revisionButton('timeline-receipts-' + seq, (expanded ? ${t('收起回执', 'Hide receipts')} : ${t('回执', 'Receipts')}) + ' ' + item.receiptCount, button => {
           if (!expanded) return loadTimelinePage(page, [], seq);
           page.receipts = undefined;
           renderWorkspace();
@@ -935,7 +938,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         });
         toggle.disabled = !item.receiptCount || (expanded && !page.receipts.data);
         toggle.setAttribute('aria-expanded', String(expanded));
-        actions.append(toggle, revisionButton('timeline-revision-' + seq, '查看 v' + seq,
+        actions.append(toggle, revisionButton('timeline-revision-' + seq, ${t('查看 v', 'View v')} + seq,
           button => openRevisionDetail(page.groupId, seq, button), 'link-button'));
         row.append(actions);
         if (expanded) renderTimelineReceipts(row, page, seq);
@@ -989,8 +992,8 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         return leaveRevisionInsights(origin);
       }
       if (!valid) {
-        if (res.ok || revisionAccessLost(res)) return invalidateRevisionSearch('修订已变化或无法查看');
-        setNotice('error', '读取修订详情失败', res.error?.message || '');
+        if (res.ok || revisionAccessLost(res)) return invalidateRevisionSearch(${t('修订已变化或无法查看', 'Revision changed or is unavailable')});
+        setNotice('error', ${t('读取修订详情失败', 'Could not load revision details')}, res.error?.message || '');
         return;
       }
       state.stateRevision = res.stateRevision;
@@ -1009,20 +1012,20 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const next = res.data?.revision;
       if (!res.ok) {
         if (revisionAccessLost(res) || !page.revision.status || state.revisionSearch) {
-          return invalidateRevisionSearch('修订已变化或无法查看');
+          return invalidateRevisionSearch(${t('修订已变化或无法查看', 'Revision changed or is unavailable')});
         }
-        setNotice('error', '读取接收明细失败', res.error?.message || '请重新打开修订。');
+        setNotice('error', ${t('读取接收明细失败', 'Could not load receipt details')}, res.error?.message || ${t('请重新打开修订。', 'Reopen the revision.')});
         return;
       }
       if (next?.groupId !== groupId || next.seq !== seq || res.stateRevision < state.stateRevision ||
           (page.revision.body && !next.body) || (res.stateRevision !== version &&
             (!after || state.revisionSearch || res.stateRevision < version))) {
-        return invalidateRevisionSearch('修订已变化或无法查看');
+        return invalidateRevisionSearch(${t('修订已变化或无法查看', 'Revision changed or is unavailable')});
       }
       if (res.stateRevision !== page.version) {
         page.confirmAction = null;
         if (after) {
-          setNotice('warn', '接收明细已更新', '已返回首页，请重新核对。');
+          setNotice('warn', ${t('接收明细已更新', 'Receipt details updated')}, ${t('已返回首页，请重新核对。', 'Returned to the first page. Check the details again.')});
           return loadDeliveryPage(page, [], res.stateRevision);
         }
       }
@@ -1036,7 +1039,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
     function renderRevisionDetailPage(page, focusHeading) {
       const rev = page.revision;
       if (!rev.status && page.loadingRequest) {
-        collabMain.append(pageHeader('正在更新修订详情…', focusHeading));
+        collabMain.append(pageHeader(${t('正在更新修订详情…', 'Updating revision details…')}, focusHeading));
         return;
       }
       collabMain.append(pageHeader('v' + rev.seq + ' · ' + rev.title, focusHeading));
@@ -1046,15 +1049,15 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       const tags = element('div', 'btn-row');
       tags.append(
         element('span', 'tag', revisionStatusLabel(rev.status)),
-        element('span', 'tag' + (rev.risk === 'critical' ? ' critical' : ''), rev.risk === 'critical' ? '关键变更' : '普通更新'),
+        element('span', 'tag' + (rev.risk === 'critical' ? ' critical' : ''), rev.risk === 'critical' ? ${t('关键变更', 'Critical change')} : ${t('普通更新', 'Regular update')}),
         element('span', 'tag', topicLabel(rev.topic))
       );
       body.append(
         tags,
-        element('div', 'field-hint', '业务键：' + rev.subject + (rev.baseSeq ? ' · 替代 v' + rev.baseSeq : '') + ' · 发布于 ' + formatTime(rev.publishedAtMs)),
-        ...(rev.requiresSeqs?.length ? [element('div', 'field-hint', '前置修订 ' + prerequisiteLabel(rev))] : []),
+        element('div', 'field-hint', ${t('业务键：', 'Business key · ')} + rev.subject + (rev.baseSeq ? ${t(' · 替代 v', ' · Replaced v')} + rev.baseSeq : '') + ${t(' · 发布于 ', ' · Published ')} + formatTime(rev.publishedAtMs)),
+        ...(rev.requiresSeqs?.length ? [element('div', 'field-hint', ${t('前置修订 ', 'Prerequisites ')} + prerequisiteLabel(rev))] : []),
         ...(rev.unavailableLinks === true ? [element('div', 'banner warn', unavailableLinksHint)] : []),
-        element('pre', 'pre-box', rev.body || '（正文已清除）')
+        element('pre', 'pre-box', rev.body || ${t('（正文已清除）', '(Body erased)')})
       );
 
       const actions = element('div', 'btn-row');
@@ -1067,12 +1070,12 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           if (state.stack.at(-2)?.page.kind === 'revisionTimeline') return popPage();
           pushPage({ kind: 'revisionTimeline', groupId: rev.groupId, seq: rev.seq, version: page.version }, button);
         };
-        actions.append(revisionButton('btn-revision-timeline', '协作时间线', open));
+        actions.append(revisionButton('btn-revision-timeline', ${t('协作时间线', 'Collaboration timeline')}, open));
         if (typeof revisionInsightActions === 'function') revisionInsightActions(actions, page);
-        actions.append(revisionButton('btn-revision-labels', '分类、标签与收藏', button => openRevisionLabels(page, button)));
+        actions.append(revisionButton('btn-revision-labels', ${t('分类、标签与收藏', 'Category, tags and favorite')}, button => openRevisionLabels(page, button)));
       }
       if (rev.status !== 'active' && rev.activeHeadSeq) {
-        const jumpBtn = element('button', 'primary-button', '查看现行版本 v' + rev.activeHeadSeq);
+        const jumpBtn = element('button', 'primary-button', ${t('查看现行版本 v', 'View active version v')} + rev.activeHeadSeq);
         jumpBtn.id = 'btn-jump-active-head';
         jumpBtn.type = 'button';
         jumpBtn.addEventListener('click', () => openRevisionDetail(rev.groupId, rev.activeHeadSeq, jumpBtn));
@@ -1080,7 +1083,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
       }
       if (rev.status === 'active') {
         if (rev.handoffOverflow) body.append(element('div', 'banner warn', overflowHint));
-        const replaceBtn = element('button', 'primary-button', '替代为新版本');
+        const replaceBtn = element('button', 'primary-button', ${t('替代为新版本', 'Replace with new version')});
         replaceBtn.type = 'button';
         replaceBtn.addEventListener('click', () => {
           if (!replaceBtn.isConnected || page.saving || page.revision !== rev || state.stack.at(-1)?.page !== page) return;
@@ -1091,13 +1094,13 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         });
         actions.append(replaceBtn);
 
-        const withdrawBtn = element('button', 'secondary-button', '撤回修订');
+        const withdrawBtn = element('button', 'secondary-button', ${t('撤回修订', 'Withdraw revision')});
         withdrawBtn.type = 'button';
         withdrawBtn.addEventListener('click', () => { page.confirmAction = 'withdraw'; renderWorkspace(); });
         actions.append(withdrawBtn);
       }
 
-      const deleteBtn = element('button', 'secondary-button danger', '清除正文');
+      const deleteBtn = element('button', 'secondary-button danger', ${t('清除正文', 'Erase body')});
       deleteBtn.id = 'btn-delete-revision';
       deleteBtn.type = 'button';
       deleteBtn.addEventListener('click', () => { page.confirmAction = 'delete'; renderWorkspace(); });
@@ -1108,13 +1111,13 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         const isDelete = page.confirmAction === 'delete';
         const warn = element('div', 'banner warn');
         warn.append(
-          element('div', 'banner-title', isDelete ? '确认清除此版本正文？' : '确认撤回此修订？'),
+          element('div', 'banner-title', isDelete ? ${t('确认清除此版本正文？', 'Erase this version’s body?')} : ${t('确认撤回此修订？', 'Withdraw this revision?')}),
           element('div', undefined, isDelete
-            ? '清除后标题、业务键和正文会替换为墓碑且不可恢复；Extensor 无法抹除用户已经复制或外部工具已接收的内容。'
-            : '撤回后该修订停止分发且不会自动复活旧版本；Extensor 无法抹除用户已经复制或外部工具已接收的内容。')
+            ? ${t('清除后标题、业务键和正文会替换为墓碑且不可恢复；Extensor 无法抹除用户已经复制或外部工具已接收的内容。', 'Erasing permanently replaces the title, business key and text with placeholders. Extensor cannot erase copies or content already received by external tools.')}
+            : ${t('撤回后该修订停止分发且不会自动复活旧版本；Extensor 无法抹除用户已经复制或外部工具已接收的内容。', 'Withdrawal stops delivery and leaves older versions inactive. Extensor cannot erase copies or content already received by external tools.')})
         );
         const row = element('div', 'btn-row');
-        const okBtn = element('button', 'secondary-button danger', isDelete ? '确认清除' : '确认撤回');
+        const okBtn = element('button', 'secondary-button danger', isDelete ? ${t('确认清除', 'Confirm erasure')} : ${t('确认撤回', 'Confirm withdrawal')});
         okBtn.id = 'btn-confirm-revision-action';
         okBtn.type = 'button';
         okBtn.addEventListener('click', async () => {
@@ -1128,19 +1131,19 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
           page.saving = okBtn.disabled = false;
           const current = state.stack.at(-1)?.page === page && page.revision === rev;
           if ((state.revisionSearch && res.ok && !current) || (revisionAccessLost(res) &&
-              state.stack.some(entry => entry.page === page))) return invalidateRevisionSearch('修订已变化或无法查看');
+              state.stack.some(entry => entry.page === page))) return invalidateRevisionSearch(${t('修订已变化或无法查看', 'Revision changed or is unavailable')});
           if (!current) return;
           if (!res.ok) {
-            setNotice('error', '操作失败', res.error?.message || '');
+            setNotice('error', ${t('操作失败', 'Action failed')}, res.error?.message || '');
             return;
           }
           state.stack = [];
           discardRevisionHistory();
-          setNotice('ok', isDelete ? '已清除正文' : '已撤回修订', 'v' + rev.seq + ' 已停止分发。');
+          setNotice('ok', isDelete ? ${t('已清除正文', 'Body erased')} : ${t('已撤回修订', 'Revision withdrawn')}, 'v' + rev.seq + ${t(' 已停止分发。', ' is no longer distributed.')});
           renderWorkspace();
           await refreshCollaboration({ groupId: rev.groupId });
         });
-        const cancelBtn = element('button', 'secondary-button', '取消');
+        const cancelBtn = element('button', 'secondary-button', ${t('取消', 'Cancel')});
         cancelBtn.type = 'button';
         cancelBtn.addEventListener('click', () => { page.confirmAction = null; renderWorkspace(); });
         row.append(okBtn, cancelBtn);
@@ -1153,12 +1156,12 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
 
       if (rev.status === 'active' && Array.isArray(rev.deliveries)) {
         const counts = rev.deliveryCounts;
-        const delSec = section('成员接收明细', counts.received + ' / ' + counts.total + ' 已接收' +
-        (counts.blocked ? ' · 前置失效 ' + counts.blocked : ''));
+        const delSec = section(${t('成员接收明细', 'Member receipts')}, counts.received + ' / ' + counts.total + ${t(' 已接收', ' received')} +
+        (counts.blocked ? ${t(' · 前置失效 ', ' · Invalid prerequisite ')} + counts.blocked : ''));
         const list = element('div', 'row-list');
         if (rev.deliveries.length === 0) {
           const note = element('div', 'card-body');
-          note.append(element('div', 'field-hint', '当前没有订阅此主题的其他活跃成员。'));
+          note.append(element('div', 'field-hint', ${t('当前没有订阅此主题的其他活跃成员。', 'No other active group members subscribe to this topic.')}));
           list.append(note);
         } else {
           for (const item of rev.deliveries) {
@@ -1173,7 +1176,7 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
               element('span', undefined, item.role + (item.receivedAtMs ? ' · ' + formatTime(item.receivedAtMs) : '')),
               (() => {
                 if (item.state === 'received' || item.state === 'paused' || item.state === 'blocked') return element('span', undefined, '');
-                const handoffBtn = element('button', 'link-button', '去交接 →');
+                const handoffBtn = element('button', 'link-button', ${t('去交接 →', 'Hand off →')});
                 handoffBtn.type = 'button';
                 handoffBtn.addEventListener('click', () => openMemberChecklist(rev.groupId, item, handoffBtn));
                 return handoffBtn;
@@ -1191,4 +1194,6 @@ export const COLLAB_HANDOFF_PAGES_SCRIPT = `
         collabMain.append(delSec);
       }
     }
-`;
+`);
+
+export const COLLAB_HANDOFF_PAGES_SCRIPT = /* @__PURE__ */ collabHandoffPagesScript();
