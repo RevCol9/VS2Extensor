@@ -128,10 +128,20 @@ Keep the sidebar visible until Codex connects. Hiding it during startup cancels 
 
 **Off by default. Marketplace 0.1.0 does not include this feature.** Open a paired, active Codex or Claude Code profile in a group on a trusted local Windows x64 project. Subscribe to the relevant topics. Linking a chat, pairing a thread or starting a regular pull does not enable detection.
 
-1. Close other clients using the thread. Choose **Start with proposals** and check the project, group, session and topics. Permission lasts up to 15 minutes on this connection. Reading shared revisions still requires separate approval.
-2. In Codex, choose **Proposals and auto-detection** to skip writing a proposal. For an existing `model.box` agreement with value `xywh`, send “Confirmed: change model.box from xywh to xyxy” as a new message in the terminal. Wait for the turn to finish.
+1. Close other clients using the thread. Select **Start with decision capture** for Codex or **Start with proposals** for Claude Code. Check the project, group, session and topics. Permission lasts up to 15 minutes on this connection. Reading shared revisions still requires separate approval.
+2. In Codex, choose **Local detection only** to keep the regular pull tools without adding `propose_update` or extra model requests. Normal Codex turns and context pulls may still use tokens. Choose **Proposals and auto-detection** to also allow tool submissions.
 3. To use only the tool, choose **Proposals only** in Codex or approve proposals in Claude Code. Ask the root session to call `propose_update` with the confirmed change and a short reference. Omit chat excerpts and credentials. The reply does not confirm storage.
 4. Open **View private proposals** and select **Refresh proposals**. Check the base revision, prerequisites and original conversation. Detection always marks a change as critical. Codex submissions for the same agreement, base and values merge into one item. Dismissing it clears the text. **Publishing a shared revision remains manual.**
+
+For an existing `model.box` agreement set to `xywh`, try these messages in the same connection. Wait for each turn to finish.
+
+| Your message in Codex | Private review |
+| --- | --- |
+| Confirmed: change model.box from xywh to xyxy | One proposal for `xywh → xyxy` |
+| Correction: use cxcywh | One proposal for `xywh → cxcywh` |
+| Cancel the change to model.box | Proposal withdrawn. The agreement still says `xywh`. |
+
+A correction without a key or “Cancel my last decision” must immediately follow a detected decision. Name the agreement after an unrelated turn, interruption or compaction. Corrections and withdrawals affect only detected proposals from the same grant and base revision. Review submissions from earlier connections and tool-only proposals manually.
 
 Local rules recognize short keys or unique titles and values such as `xyxy`, `v2.1` or `0.75`. If the original agreement is a single value or an exact statement like “Use xywh”, “Final decision: model.box = xyxy” also works. Questions, suggestions, rejected changes, vague assent and mismatched previous values are skipped. Check the latest decision before publishing. Complex wording and subsequent reversals can lead to missed or incorrect proposals.
 
