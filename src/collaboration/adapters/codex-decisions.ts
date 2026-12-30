@@ -18,7 +18,7 @@ interface WatchOptions {
   expiresAtMs: number;
   current(): Promise<boolean>;
   beforeRead?(): Promise<boolean>;
-  onTurn(eventId: string, userText: string): Promise<void>;
+  onTurn(eventId: string, userText: string, sequence: number): Promise<void>;
   onInvalid(): void;
 }
 
@@ -51,12 +51,16 @@ function userText(value: Row) {
 // response_item contains duplicate messages, tool output and injected instructions.
 // Only accept one user-facing message in a complete, user-initiated root turn.
 function turnReader(thread: string, root: string) {
+  let sequence = 0;
   const seen = new Set<string>();
   let active: { id: string; context: boolean; text?: string; source: SourceLine[] } | undefined;
   return (row: unknown, position: number, line: Buffer) => {
     const mark = () => ({ position, length: line.length, hash: digest(line) });
     if (!record(row) || row.type === 'session_meta') throw Error();
-    if (row.type === 'compacted') active = undefined;
+    if (row.type === 'compacted') {
+      sequence++;
+      active = undefined;
+    }
     if (row.type !== 'event_msg' && row.type !== 'turn_context') return;
     const p = row.payload;
     if (!record(p)) throw Error();
@@ -72,7 +76,9 @@ function turnReader(thread: string, root: string) {
       return;
     }
     if (p.type === 'thread_rolled_back') throw Error();
+    if (p.type === 'context_compacted') sequence++;
     if (p.type === 'task_started') {
+      sequence++;
       active = undefined;
       if (typeof id !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id) || seen.has(id)) return;
       if (seen.size >= 4096) throw Error();
@@ -95,7 +101,7 @@ function turnReader(thread: string, root: string) {
       const done = active;
       active = undefined;
       if (done.id === id && p.root_turn_id === id && done.text) {
-        return { id, text: done.text, source: [...done.source, mark()] };
+        return { id, sequence, text: done.text, source: [...done.source, mark()] };
       }
     } else if (p.type === 'user_message') {
       const text = userText(p);
@@ -242,7 +248,7 @@ export async function watchCodexDecisions(options: WatchOptions): Promise<(() =>
           offset = size;
           changed = modified;
           guard = expected;
-          for (const { id, text, source } of turns) {
+          for (const { id, text, source, sequence } of turns) {
             if (!live() || !await beforeRead() || !live()) return invalid();
             if (digest(await boundary(offset)) !== guard ||
                 await header(opened, thread, canonical(root), signal) !== first) throw Error();
@@ -253,7 +259,7 @@ export async function watchCodexDecisions(options: WatchOptions): Promise<(() =>
               if (digest(await bytes(opened, position, length)) !== hash) throw Error();
             }
             await verifySize(size, modified);
-            if (live()) await options.onTurn(id, text);
+            if (live()) await options.onTurn(id, text, sequence);
           }
         }
       } catch { invalid(); }

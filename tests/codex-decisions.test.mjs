@@ -82,6 +82,25 @@ test('bound Codex lookup checks older directories for duplicate roots and suppor
   assert.deepEqual(await lookup(), { incomplete: true, candidates: [] });
 });
 
+test('interrupted, skipped and compacted turns break consecutive decision references', async t => {
+  const { options, root, file, invalid } = await fixture(t);
+  /** @type {number[]} */
+  const sequence = [];
+  const stop = await watchCodexDecisions({ ...options,
+    async onTurn(_id, _text, index) { sequence.push(index); }
+  });
+  assert.ok(stop);
+  const aborted = turn(root);
+  const skipped = turn(root);
+  await appendFile(file, turn(root).full + turn(root).full +
+    lines(aborted.start, aborted.context, aborted.message, event('turn_aborted', aborted.ids)) + turn(root).full +
+    lines(skipped.start, skipped.context, skipped.message, skipped.message, skipped.end) + turn(root).full +
+    lines({ type: 'compacted' }) + turn(root).full);
+  await until(() => sequence.length >= 5 || invalid() > 0);
+  assert.deepEqual(sequence, [1, 2, 4, 6, 8]);
+  stop();
+});
+
 test('M12 reads only complete new root turns, even across split UTF-8 writes, and never replays a turn', async t => {
   const { options, file, root, seen, invalid } = await fixture(t);
   const first = turn(root);
