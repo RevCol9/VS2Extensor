@@ -102,11 +102,11 @@ export class CollaborationHostController {
   private readonly pairing = new Pairing();
   private readonly compactions = new Map<string, AbortController>();
   private readonly pullStarts = new Map<string, symbol>();
-  private readonly pulls = new PullConnections((sessionId, pullStatus, pullVersion, proposalExpiresAtMs) => {
+  private readonly pulls = new PullConnections((sessionId, pullStatus, pullVersion, proposals) => {
     const viewId = this.activeViewId;
     if (viewId) this.deps.onPullStatus?.({
       protocol: 1, type: 'collab.pullStatus', viewId, sessionId, pullStatus, pullVersion,
-      ...(proposalExpiresAtMs && { proposalExpiresAtMs })
+      ...proposals
     });
   });
   private pendingTransfer?: { requestId: string };
@@ -537,12 +537,13 @@ export class CollaborationHostController {
       if (!open || nativeAgentId !== null) return unavailable();
       let scope: ProposalScope | undefined;
       if (request.type === 'collab.openProposalPull') {
-        if (adapterId !== 'claude-code' || result.data.environmentId !== 'local:win32') return unavailable();
+        if (result.data.environmentId !== 'local:win32') return unavailable();
         const detail = await active.connection.query('getSessionDetail', { sessionId });
         if (!ownsStart() || !this.isStillCurrent(viewId, version) || this.activeProject !== active) return cancelled();
         if (!detail.ok || detail.stateRevision !== expectedStateRevision) return unavailable();
         const { session, membership } = detail.data;
-        if (session.agent !== 'Claude Code' || session.mode === 'paused' || !membership?.topics.length ||
+        const agent = adapterId === 'codex' ? 'Codex' : 'Claude Code';
+        if (session.agent !== agent || session.mode === 'paused' || !membership?.topics.length ||
             membership.membershipId !== request.payload.membershipId) return unavailable();
         scope = {
           membershipId: membership.membershipId, groupName: membership.groupName, sessionName: session.name,

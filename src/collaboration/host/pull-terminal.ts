@@ -16,7 +16,8 @@ export function openPullTerminal(active: ActiveProjectBinding, binding: NativeSo
   let listener: vscode.Disposable | undefined;
   let closed = false;
   return openPullChannel({
-    ...(binding.adapterId === 'claude-code' && { claudeRoot: active.rootFsPath, proposalGrant }),
+    ...(binding.adapterId === 'claude-code' && { claudeRoot: active.rootFsPath }),
+    proposalGrant,
     connection: active.connection, bindingId: binding.id, threadId: binding.nativeSessionId, owner, signal, current,
     onClose() {
       closed = true;

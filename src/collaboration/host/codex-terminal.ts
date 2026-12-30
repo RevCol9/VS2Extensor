@@ -9,6 +9,8 @@ import { runCodexCompaction } from '../adapters/codex-app-server';
 import { dialogLanguage, openPullTerminal } from './pull-terminal';
 import type { NativeSource } from '../storage/store-bindings';
 import type { ActiveProjectBinding } from './handlers';
+import type { ProposalPrompt } from './pull-connections';
+import { sanitizePreviewLabel } from './sanitize';
 
 function localCodex() {
   if (process.platform !== 'win32' || process.arch !== 'x64' || vscode.env.remoteName ||
@@ -82,27 +84,56 @@ export const compactCodex: CompactCodex = async (binding, target) => {
 
 export async function startCodexTerminal(relay: string, active: ActiveProjectBinding,
   binding: NativeSource & { id: string }, signal: AbortSignal, current: () => Promise<boolean>, onClose: () => void,
-  owner?: string) {
+  owner?: string, prompt?: ProposalPrompt) {
   const launch = await codexLaunch(binding);
   if (!launch || signal.aborted) return false;
   const { executable, home } = launch;
   const en = dialogLanguage() === 'en';
-  const action = en ? 'Open Codex terminal' : '打开 Codex 终端';
-  const title = en ? 'Allow this Codex root thread to read approved updates on demand?' : '允许此 Codex 根线程按需读取已批准的更新？';
+  const action = prompt ? (en ? 'Proposals only' : '仅允许提案') : (en ? 'Open Codex terminal' : '打开 Codex 终端');
+  const auto = en ? 'Proposals and auto-detection' : '提案并自动识别';
+  const title = prompt ? (en ? 'Allow this Codex root thread to pull approved updates and propose changes?'
+    : '允许此 Codex 根线程拉取已批准的更新并提交私有候选？') :
+    (en ? 'Allow this Codex root thread to read approved updates on demand?' : '允许此 Codex 根线程按需读取已批准的更新？');
+  const scope = prompt && [sanitizePreviewLabel(prompt.groupName), sanitizePreviewLabel(prompt.sessionName),
+    prompt.topics.join(', ')].join(' · ');
   const choice = await vscode.window.showWarningMessage(title, {
     modal: true, detail: (en ? [
       'Workspace ' + active.rootFsPath, 'Thread ' + binding.nativeSessionId,
+      ...(scope ? [
+        'Group, session and topics — ' + scope,
+        'For up to 15 minutes, this terminal can submit changes to existing agreements for private review. Nothing is published.',
+        'Auto-detection also reads new entries appended to this thread’s local log while connected, even with the sidebar hidden. It looks for explicit user decisions in completed turns. Stop pull ends access.'
+      ] : []),
       'Stop using this thread in other windows first. The local Codex CLI will resume the thread and replace the previous connection for this profile.',
       'Codex uses its own account, network and history. Calling get_context may add approved content to the conversation and send it to the model.',
       'Tools are added for this launch only. Settings stay unchanged. Updates and receipts can continue while the sidebar is hidden. Close the terminal or select “Stop pull” to disconnect.'
     ] : [
       '工作区 ' + active.rootFsPath, '线程 ' + binding.nativeSessionId,
+      ...(scope ? [
+        '协作组、会话和主题　' + scope,
+        '仅本次终端，最长 15 分钟。已有约定的变更只生成私有候选，不会自动发布。',
+        '选择「提案并自动识别」还会读取此线程本机日志的新增部分，在回合完成后识别用户明确确认的变更。隐藏侧栏仍生效，停止拉取即可撤销。'
+      ] : []),
       '将启动本机 Codex CLI 并恢复该线程，接替此档案的旧连接。请先停止其他窗口对同一线程的操作。',
       'Codex 会使用自己的登录状态、网络和历史记录。调用 get_context 后，已批准的内容可能进入对话并发往模型。',
       '仅为本次启动添加工具，不修改配置。连接建立后，隐藏侧栏仍可拉取和回执。关闭终端或选择「停止拉取」可断开连接。'
     ]).join('\n')
-  }, action);
-  if (choice !== action || signal.aborted || !await current() || signal.aborted) return false;
+  }, action, ...(prompt ? [auto] : []));
+  const detect = !!prompt && choice === auto;
+  if ((!detect && choice !== action) || signal.aborted || !await current() || signal.aborted) return false;
+  if (prompt) {
+    const check = await codexLaunch(binding);
+    if (check?.home !== home || check.executable !== executable || signal.aborted) return false;
+  }
+  const grant = await prompt?.approve(detect ? {
+    home,
+    onInvalid() {
+      void vscode.window.showWarningMessage(en
+        ? 'Extensor stopped automatic detection. Check the thread and pairing. For large or ambiguous histories, reconnect with Proposals only.'
+        : 'Extensor 已停止自动识别。请核对线程和绑定。历史目录过大或记录不唯一时，可重新连接并选「仅允许提案」。');
+    }
+  } : undefined);
+  if (prompt && !grant) return false;
   return openPullTerminal(active, binding, signal, current, onClose, owner, env =>
-    codexTerminalOptions(executable, active.rootFsPath, home, relay, binding.nativeSessionId, env));
+    codexTerminalOptions(executable, active.rootFsPath, home, relay, binding.nativeSessionId, env), grant);
 }

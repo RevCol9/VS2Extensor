@@ -118,6 +118,8 @@ export interface CollabPullStatusMessage {
   pullStatus: PullStatus;
   pullVersion: number;
   proposalExpiresAtMs?: number;
+  autoDetect?: true;
+  proposalSaved?: true;
 }
 
 export type CollabSessionDetailData = Omit<SessionPage, 'pullBinding'> & {
@@ -127,6 +129,7 @@ export type CollabSessionDetailData = Omit<SessionPage, 'pullBinding'> & {
   pullStatus?: PullStatus;
   pullVersion?: number;
   proposalExpiresAtMs?: number;
+  autoDetect?: true;
 };
 
 export interface CollabRestorePreviewData {

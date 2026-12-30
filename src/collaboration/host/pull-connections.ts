@@ -4,7 +4,8 @@ import type { NativeSource } from '../storage/store-bindings';
 import { MAX_PAGE_SIZE } from '../storage/validation';
 import type { SessionPage } from '../storage/types';
 import type { ActiveProjectBinding } from './handlers';
-import type { PullStatus } from './types';
+import type { CollabPullStatusMessage, PullStatus } from './types';
+import { observeDecisions } from './decision-watch';
 
 export interface ProposalScope {
   membershipId: string;
@@ -16,11 +17,12 @@ export interface ProposalScope {
 
 export interface ProposalGrant extends Pick<ProposalScope, 'membershipId' | 'expectedStateRevision'> {
   expiresAtMs: number;
+  autoDetect?: true;
   submit(eventId: string, proposal: ProposalInput): Promise<boolean>;
 }
 
-interface ProposalPrompt extends Pick<ProposalScope, 'sessionName' | 'groupName' | 'topics'> {
-  approve(): Promise<ProposalGrant | undefined>;
+export interface ProposalPrompt extends Pick<ProposalScope, 'sessionName' | 'groupName' | 'topics'> {
+  approve(detection?: { home: string; onInvalid(): void }): Promise<ProposalGrant | undefined>;
 }
 
 export type OpenPull = (active: ActiveProjectBinding, binding: NativeSource & { id: string },
@@ -32,6 +34,7 @@ interface Channel {
   id: string;
   owner: string;
   proposalExpiresAtMs?: number;
+  autoDetect?: true;
 }
 
 // Only the window holding a live authenticated channel can assert "connected".
@@ -43,10 +46,14 @@ export class PullConnections {
   private version = 0;
 
   constructor(private readonly notify: (sessionId: string, status: PullStatus, version: number,
-    proposalExpiresAtMs?: number) => void) {}
+    proposals?: Pick<CollabPullStatusMessage, 'proposalExpiresAtMs' | 'autoDetect' | 'proposalSaved'>) => void) {}
 
-  private publish(sessionId: string, status: PullStatus) {
-    this.notify(sessionId, status, ++this.version, this.channels.get(sessionId)?.proposalExpiresAtMs);
+  private publish(sessionId: string, status: PullStatus, saved = false) {
+    const channel = this.channels.get(sessionId);
+    const expires = channel?.proposalExpiresAtMs;
+    this.notify(sessionId, status, ++this.version, expires && expires > Date.now() ? {
+      proposalExpiresAtMs: expires, ...(channel.autoDetect && { autoDetect: true }), ...(saved && { proposalSaved: true })
+    } : undefined);
   }
 
   connected(sessionId: string) {
@@ -89,9 +96,10 @@ export class PullConnections {
     const owns = () => this.pending.get(sessionId) === channel || this.channels.get(sessionId) === channel;
     const current = async () => owns() && await stillCurrent() && owns();
     const closed = () => {
-      if (this.pending.get(sessionId) === channel) this.pending.delete(sessionId);
+      if (this.pending.get(sessionId) === channel) this.cancelPending(sessionId);
       if (this.channels.get(sessionId) !== channel) return;
       this.channels.delete(sessionId);
+      controller.abort();
       // Retain at most one page of interruption hints for this project, never live handles.
       if (this.interrupted.size >= MAX_PAGE_SIZE) {
         const oldest = this.interrupted.keys().next().value;
@@ -102,15 +110,40 @@ export class PullConnections {
     };
     // The launcher calls approve only after the native confirmation. A Webview request,
     // a paired session or a previous launch cannot create or extend this capability.
-    const approve = async (): Promise<ProposalGrant | undefined> => {
-      if (!scope || binding.adapterId !== 'claude-code' || binding.nativeAgentId !== null || !await current()) return;
+    let settle: ((connected: boolean) => void) | undefined;
+    const saved = () => {
+      if (this.channels.get(sessionId) === channel) this.publish(sessionId, 'connected', true);
+    };
+    const approve: ProposalPrompt['approve'] = async detection => {
+      if (!scope || (binding.adapterId !== 'codex' && binding.adapterId !== 'claude-code') ||
+          binding.nativeAgentId !== null || (detection && binding.adapterId !== 'codex') || !await current()) return;
       const state = await active.connection.query('getStateRevision');
       if (!state.ok || state.stateRevision !== scope.expectedStateRevision ||
           this.pending.get(sessionId) !== channel || channel.proposalExpiresAtMs) return;
       const expiresAtMs = Date.now() + proposalLifetimeMs;
       channel.proposalExpiresAtMs = expiresAtMs;
+      if (detection) {
+        const connected = new Promise<boolean>(resolve => { settle = resolve; });
+        const stop = await observeDecisions({
+          active, home: detection.home, threadId: binding.nativeSessionId, bindingId: binding.id,
+          owner: channel.owner, membershipId: scope.membershipId, expiresAtMs, signal: controller.signal,
+          connected, current, onSaved: saved,
+          onInvalid() {
+            if (!owns()) return;
+            closed();
+            detection.onInvalid();
+          }
+        }).catch(() => undefined);
+        if (!stop || !owns()) {
+          stop?.();
+          if (owns()) detection.onInvalid();
+          return;
+        }
+        channel.autoDetect = true;
+      }
       return {
         expiresAtMs, membershipId: scope.membershipId, expectedStateRevision: scope.expectedStateRevision,
+        ...(channel.autoDetect && { autoDetect: true }),
         async submit(eventId, proposal) {
           if (!isProposalInput(proposal) || !scope.topics.includes(proposal.topic) ||
               !await current() || !active.connection.isActive() || Date.now() >= expiresAtMs) return false;
@@ -119,6 +152,7 @@ export class PullConnections {
             bindingId: binding.id, owner: channel.owner, membershipId: scope.membershipId, eventId,
             expiresAtMs: Math.min(expiresAtMs, Date.now() + 3500), proposal
           }, randomUUID(), 4000);
+          if (result.ok && result.data) saved();
           return result.ok && result.data;
         }
       };
@@ -131,6 +165,7 @@ export class PullConnections {
     } catch {
       // A launch failure is not evidence of a previously authenticated connection.
     }
+    settle?.(ready && owns() && active.connection.isActive());
     if (controller.signal.aborted) return 'cancelled';
     if (!ready || !owns() || !active.connection.isActive() || (scope && !channel.proposalExpiresAtMs)) {
       if (owns()) this.cancelPending(sessionId);
@@ -142,6 +177,16 @@ export class PullConnections {
     this.interrupted.delete(sessionId);
     this.channels.set(sessionId, channel);
     previous?.controller.abort();
+    if (channel.proposalExpiresAtMs) {
+      // Keep ordinary pulls available when the separate proposal window ends.
+      const expire = setTimeout(() => {
+        if (this.channels.get(sessionId) !== channel) return;
+        channel.proposalExpiresAtMs = undefined;
+        channel.autoDetect = undefined;
+        this.publish(sessionId, 'connected');
+      }, Math.max(0, channel.proposalExpiresAtMs - Date.now())).unref();
+      controller.signal.addEventListener('abort', () => clearTimeout(expire), { once: true });
+    }
     this.publish(sessionId, 'connected');
     return 'connected';
   }
@@ -172,7 +217,7 @@ export class PullConnections {
       }
       const expires = channel?.proposalExpiresAtMs;
       return { pullStatus, pullVersion, ...(pullStatus === 'connected' && expires && expires > Date.now() &&
-        { proposalExpiresAtMs: expires }) };
+        { proposalExpiresAtMs: expires, ...(channel.autoDetect && { autoDetect: true as const }) }) };
     };
   }
 

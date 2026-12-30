@@ -98,8 +98,8 @@ class UsageViewProvider implements vscode.Disposable {
       approvePairing: pairingDialog(vscode.Uri.joinPath(context.extensionUri, 'dist', 'pairing-worker.cjs').fsPath),
       codexAvailable, claudeAvailable, compactAvailable, compactCodex,
       openClaudePull: claudeLauncher(vscode.Uri.joinPath(context.extensionUri, 'dist', 'context-mcp.cjs').fsPath),
-      openPull: (active, binding, signal, current, closed, owner) => startCodexTerminal(
-        vscode.Uri.joinPath(context.extensionUri, 'dist', 'context-mcp.cjs').fsPath, active, binding, signal, current, closed, owner),
+      openPull: (...args) => startCodexTerminal(
+        vscode.Uri.joinPath(context.extensionUri, 'dist', 'context-mcp.cjs').fsPath, ...args),
       onPullStatus: message => {
         if (!this.disposed && this.webviewReady && this.collab?.viewId === message.viewId) {
           void this.view?.webview.postMessage(message);

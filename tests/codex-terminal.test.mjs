@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setImmediate as tick } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
@@ -12,8 +13,10 @@ import { CollaborationStore } from '../src/collaboration/storage/store';
 
 // Exercise the terminal and channel together, without VS Code, a real installation or OS pipes.
 const { outputFiles } = buildSync({
-  entryPoints: ['src/collaboration/host/codex-terminal.ts'], platform: 'node', bundle: true, write: false,
-  external: ['vscode', '../adapters/codex-file'], format: 'cjs'
+  stdin: { resolveDir: resolve('src/collaboration/host'),
+    contents: "export * from './codex-terminal'; export { PullConnections } from './pull-connections';" },
+  platform: 'node', bundle: true, write: false,
+  external: ['vscode', '../adapters/codex-file', './decision-watch'], format: 'cjs'
 });
 const require = createRequire(import.meta.url);
 const home = 'synthetic-home';
@@ -35,7 +38,7 @@ function fixture(t, terminals = new EventEmitter()) {
     extensions: { getExtension: () => ({ extensionPath: 'extension', extensionUri: { scheme: 'file' },
       packageJSON: { version: '26.1218.51550' } }) },
     window: {
-      /** @type {(title: string, options: {modal: boolean, detail: string}, action: string) => string} */
+      /** @type {(title: string, options: {modal: boolean, detail: string}, ...actions: string[]) => string | undefined} */
       showWarningMessage: () => '打开 Codex 终端',
       createTerminal(/** @type {{env: {EXTENSOR_TICKET: string}}} */ options) {
         ticket = options.env.EXTENSOR_TICKET;
@@ -63,11 +66,22 @@ function fixture(t, terminals = new EventEmitter()) {
       if (done) socket.once('flush', done);
     }
   });
-  const module = { exports: /** @type {typeof import('../src/collaboration/host/codex-terminal')} */ ({}) };
+  /** @typedef {Parameters<typeof import('../src/collaboration/host/decision-watch').observeDecisions>[0]} Observation */
+  const observer = {
+    available: true,
+    requests: /** @type {Observation[]} */ ([]),
+    async observeDecisions(/** @type {Observation} */ request) {
+      observer.requests.push(request);
+      if (observer.available) return () => {};
+    }
+  };
+  const module = { exports: /** @type {typeof import('../src/collaboration/host/codex-terminal') &
+    typeof import('../src/collaboration/host/pull-connections')} */ ({}) };
   runInNewContext(outputFiles[0].text, {
-    module, Buffer, setTimeout, clearTimeout,
+    module, Buffer, AbortController, performance, setTimeout, clearTimeout,
     process: { platform: 'win32', arch: 'x64', env: { CODEX_HOME: home }, execPath: 'node' },
     require: (/** @type {string} */ key) => key === 'vscode' ? vscode
+      : key === './decision-watch' ? observer
       : key === '../adapters/codex-file' ? { currentUser: () => 'user', canonical: String }
       : key === 'node:fs/promises' ? { realpath: String }
       : key === 'node:net' ? { createServer: () => server } : require(key)
@@ -95,6 +109,7 @@ function fixture(t, terminals = new EventEmitter()) {
   const receive = (/** @type {object} */ frame) => socket.emit('data', Buffer.from(JSON.stringify(frame) + '\n'));
   return {
     terminal, terminals, server, socket, abort, commands, writes, onClose, connection, vscode, api: module.exports,
+    active, observer,
     get launchOptions() { return launchOptions; },
     /** @param {string} owner */
     open(owner, current = async () => true, source = binding) {
@@ -182,6 +197,113 @@ test('native Codex dialogs disclose costs and model access in English and honour
   assert.ok(prompts.every(prompt => prompt.detail.includes(binding.nativeSessionId)));
   assert.equal(h.launchOptions, '');
   assert.deepEqual(h.commands, []);
+});
+
+/** @param {import('node:test').TestContext} t */
+function proposalLaunch(t) {
+  const h = fixture(t);
+  const statuses = t.mock.fn();
+  const pulls = new h.api.PullConnections(statuses);
+  t.after(() => pulls.clear('reset'));
+  const scope = { membershipId: 'member-A', expectedStateRevision: 1,
+    sessionName: 'Algorithm', groupName: 'Vision', topics: ['model', 'api'] };
+  const start = (current = async () => true) => pulls.open('A', h.active, binding,
+    (...args) => h.api.startCodexTerminal('relay', ...args), current, scope);
+  return { h, scope, statuses, pulls, start };
+}
+
+test('M12 native Codex consent separates proposal submission from watching completed turns', async t => {
+  for (const auto of [false, true]) {
+    const { h, scope, pulls, statuses, start } = proposalLaunch(t);
+    const language = auto ? 'zh-CN' : 'en';
+    Object.assign(h.vscode.workspace, { getConfiguration: () => ({ get: () => language }) });
+    const warnings = /** @type {string[]} */ ([]);
+    let detail = '';
+    let modal = false;
+    let choices = /** @type {string[]} */ ([]);
+    h.vscode.window.showWarningMessage = (title, options, ...actions) => {
+      if (!options) { warnings.push(title); return; }
+      modal = options.modal;
+      detail = options.detail;
+      choices = actions;
+      return choices[auto ? 1 : 0];
+    };
+    const opening = start();
+    await h.handshake();
+    assert.equal(await opening, 'connected');
+    assert.equal(modal, true);
+    assert.deepEqual(choices, auto ? ['仅允许提案', '提案并自动识别'] : ['Proposals only', 'Proposals and auto-detection']);
+    for (const label of ['project', binding.nativeSessionId, scope.groupName, scope.sessionName, 'model, api', '15']) {
+      assert.ok(detail.includes(label), label);
+    }
+    assert.match(detail, auto ? /新增部分.*回合完成.*隐藏侧栏.*停止拉取/ : /new entries.*sidebar hidden.*completed turns.*Stop pull/);
+    assert.match(detail, auto ? /不会自动发布/ : /Nothing is published/);
+    assert.equal(h.commands.length, 1);
+    const command = h.commands[0];
+    assert.ok(command.action === 'connect' && !command.adapterId && command.proposalGrant);
+    const grant = command.proposalGrant;
+    assert.equal(grant.autoDetect, auto ? true : undefined);
+    assert.equal(grant.membershipId, scope.membershipId);
+    assert.equal(grant.expectedStateRevision, scope.expectedStateRevision);
+    const remaining = grant.expiresAtMs - Date.now();
+    assert.ok(remaining > 0 && remaining <= 15 * 60_000);
+    assert.doesNotMatch(h.launchOptions, /member-A|Algorithm|Vision|autoDetect|expiresAtMs/);
+    assert.equal(statuses.mock.calls[0].arguments[3].autoDetect, grant.autoDetect);
+    assert.equal(h.observer.requests.length, auto ? 1 : 0);
+    if (auto) {
+      const [request] = h.observer.requests;
+      assert.ok(await request.connected);
+      assert.equal(request.home, home);
+      assert.equal(request.threadId, binding.nativeSessionId);
+      assert.equal(request.owner, command.owner);
+      assert.equal(request.expiresAtMs, grant.expiresAtMs);
+      request.onInvalid();
+      assert.equal(request.signal.aborted, true);
+      assert.match(warnings[0], /已停止自动识别/);
+      assert.equal(statuses.mock.calls.at(-1)?.arguments[1], 'interrupted');
+    } else {
+      pulls.stop('A');
+      assert.deepEqual(warnings, []);
+    }
+    assert.ok(!pulls.connected('A'));
+    assert.deepEqual(h.commands.map(command => command.action), ['connect', 'disconnect']);
+  }
+});
+
+test('expiring proposal consent clears the sidebar grant and leaves the pull connected', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { h, statuses, pulls, start } = proposalLaunch(t);
+  h.vscode.window.showWarningMessage = (_title, _options, _only, auto) => auto;
+  const opening = start();
+  await h.handshake();
+  assert.equal(await opening, 'connected');
+  assert.equal(statuses.mock.calls.at(-1)?.arguments[3]?.autoDetect, true);
+  t.mock.timers.tick(15 * 60_000);
+  assert.equal(statuses.mock.calls.at(-1)?.arguments[3], undefined);
+  assert.ok(pulls.connected('A'));
+  assert.deepEqual(h.commands.map(command => command.action), ['connect']);
+});
+
+test('M12 cancellation, stale scope, lost trust or an invalid Codex log cannot fall back to a terminal', async t => {
+  for (const reason of ['cancel', 'changed project', 'untrusted', 'old revision', 'missing log', 'stopped']) {
+    const { h, pulls, scope, start } = proposalLaunch(t);
+    if (reason === 'old revision') scope.expectedStateRevision++;
+    if (reason === 'missing log') h.observer.available = false;
+    const messages = /** @type {string[]} */ ([]);
+    h.vscode.window.showWarningMessage = (title, options, _only, auto) => {
+      if (!options) { messages.push(title); return; }
+      if (reason === 'cancel') return;
+      if (reason === 'untrusted') h.vscode.workspace.isTrusted = false;
+      if (reason === 'stopped') pulls.stop('A');
+      return auto;
+    };
+    assert.equal(await start(async () => reason !== 'changed project'), reason === 'stopped' ? 'cancelled' : 'unavailable', reason);
+    assert.equal(h.observer.requests.length, reason === 'missing log' ? 1 : 0, reason);
+    assert.equal(messages.length, reason === 'missing log' ? 1 : 0, reason);
+    assert.equal(h.launchOptions, '', reason);
+    assert.ok(!pulls.connected('A') && !h.server.listening, reason);
+    assert.deepEqual(h.commands, [], reason);
+  }
 });
 
 test('M08-05 unsupported version, wrong home and cancelled native modal never launch a CLI', async t => {
