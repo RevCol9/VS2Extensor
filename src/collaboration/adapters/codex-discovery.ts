@@ -6,8 +6,9 @@ import {
 
 const segments = [/^\d{4}$/, /^(0[1-9]|1[0-2])$/, /^(0[1-9]|[12]\d|3[01])$/];
 
-// Called only by the one-shot pairing worker. Leave time for metadata checks and the pipe reply.
-export async function findRollouts(request: DiscoveryChallenge) {
+// Pairing discovers recent candidates. A decision watch resolves only its bound
+// root and checks for duplicate filenames without opening unrelated conversations.
+export async function findRollouts(request: DiscoveryChallenge, boundId?: string, signal?: AbortSignal) {
   const start = performance.now();
   const scope = await rolloutScope(request);
   if (!scope) return;
@@ -15,9 +16,12 @@ export async function findRollouts(request: DiscoveryChallenge) {
   const seen = new Set<string>();
   const files = new Map<string, { file: string; modifiedMs: number }>();
   let incomplete = false;
-  let directories = 128;
-  let entries = 4096;
-  const exhausted = () => !entries || performance.now() - start >= 2000;
+  // Pairing may return a partial list. A bound thread must be unique across
+  // the entire archive, including directories older than the recent list.
+  let directories = boundId ? 2048 : 128;
+  let entries = boundId ? 65536 : 4096;
+  const scanBudget = boundId ? 5000 : 2000;
+  const exhausted = () => signal?.aborted || !entries || performance.now() - start >= scanBudget;
 
   async function visit(dir: string, depth: number) {
     directories--;
@@ -36,7 +40,7 @@ export async function findRollouts(request: DiscoveryChallenge) {
       if (!entry.isFile()) continue;
       const file = join(dir, entry.name);
       const id = threadId(entry.name);
-      if (!id || rolloutPath(directory, entry.name) !== file) continue;
+      if (!id || (boundId && id !== boundId) || rolloutPath(directory, entry.name) !== file) continue;
       // A second filename is ambiguous even if its header belongs to a different project.
       if (seen.has(id)) {
         files.delete(id);
@@ -67,7 +71,7 @@ export async function findRollouts(request: DiscoveryChallenge) {
   const recent = [...files.values()].sort((a, b) => b.modifiedMs - a.modifiedMs || b.file.localeCompare(a.file));
   const candidates: Rollout[] = [];
   for (const [index, { file }] of recent.entries()) {
-    if (index >= 256 || performance.now() - start >= 4000) {
+    if (signal?.aborted || index >= 256 || performance.now() - start >= scanBudget + 2000) {
       incomplete = true;
       break;
     }
