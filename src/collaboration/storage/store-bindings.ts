@@ -12,7 +12,15 @@ const claudeBinding = "(b.adapter_id = 'claude-code' AND s.agent = 'Claude Code'
 export const supportedBinding = `(${codexBinding} OR ${claudeBinding})`;
 // Only Claude approvals require a local root (stored as ''). Pull checks both roots.
 export const localClaudeRoot = `(${claudeBinding} AND b.native_agent_id = '' AND b.environment_id = 'local:${process.platform}')`;
+export const localCodexRoot = `(${codexBinding} AND b.native_agent_id = '' AND b.environment_id = 'local:${process.platform}')`;
+export const localPullRoot = `(${localCodexRoot} OR ${localClaudeRoot})`;
 export const approvalBinding = `(${codexBinding} OR ${localClaudeRoot})`;
+
+// A store instance owns a different grant for each permission level. The
+// scopes share v13's store_id slot and expire together with the connection.
+export function proposalStoreId(storeId: string, autoDetect = false) {
+  return autoDetect ? 'decision:' + storeId : storeId;
+}
 
 export interface NativeSource {
   environmentId: string;

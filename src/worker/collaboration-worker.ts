@@ -1,6 +1,7 @@
 import { parentPort } from 'node:worker_threads';
 import { isPullCommand } from '../collaboration/storage/store-pull';
 import { isProposalInput } from '../collaboration/domain/proposal';
+import { isDecision } from '../collaboration/domain/decision';
 import { isRestoreCommand } from '../collaboration/storage/store-native-restore';
 import type { CommandTime } from '../collaboration/storage/command';
 import { isRevisionDiffQuery } from '../collaboration/storage/store-diff';
@@ -271,6 +272,8 @@ const seqs: Check<number[]> = (value): value is number[] =>
 const mode = optional((value): value is 'auto' | 'paused' | 'confirm' =>
   value === 'auto' || value === 'paused' || value === 'confirm');
 const base = { requestId: string, expectedStateRevision: optional(integer) };
+const proposalEvent = { requestId: string, bindingId: string, owner: string, membershipId: string,
+  eventId: string, expiresAtMs: integer };
 const member = { ...base, groupId: string, membershipId: string };
 type SubscriptionUpdate = NonNullable<SaveProfileInput['subscriptions']>;
 const subscriptions: Check<SubscriptionUpdate> = (value): value is SubscriptionUpdate =>
@@ -294,11 +297,11 @@ function handleMutation(
       return current.pull(command);
     }
     case 'submitProposal':
-      if (!matches(payload, {
-        requestId: string, bindingId: string, owner: string, membershipId: string,
-        eventId: string, expiresAtMs: integer, proposal: isProposalInput
-      })) break;
+      if (!matches(payload, { ...proposalEvent, proposal: isProposalInput })) break;
       return current.submitProposal(payload);
+    case 'submitDecision':
+      if (!matches(payload, { ...proposalEvent, decision: isDecision })) break;
+      return current.submitDecision(payload);
     case 'dismissProposal':
       if (!matches(payload, {
         requestId: string, sessionId: string, membershipId: string, id: string, expectedStateRevision: integer
@@ -449,7 +452,7 @@ function handleMutation(
 }
 
 const memoryOperations = new Set([
-  'listProposals', 'submitProposal', 'dismissProposal',
+  'listProposals', 'submitProposal', 'submitDecision', 'dismissProposal',
   'getHistoryProfiles', 'getRevisionHead', 'joinHistory', 'unlinkHistory',
   'searchRevisions', 'getRevisionDiff', 'getRevisionGraph', 'getRevisionImpact',
   'getRevisionLabels', 'saveRevisionLabels', 'previewMemoryTransfer', 'importMemory'

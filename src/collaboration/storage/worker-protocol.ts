@@ -50,6 +50,7 @@ export type CollaborationQueryOperation = keyof QueryPayloads;
 export type CollaborationMutationOperation =
   | 'pull'
   | 'submitProposal'
+  | 'submitDecision'
   | 'dismissProposal'
   | 'approveContext'
   | 'revokeApproval'

@@ -263,6 +263,10 @@ export class CollaborationStore {
     return this.read(() => proposals.submitProposal(this.ctx, input), true);
   }
 
+  submitDecision(input: proposals.SubmitDecisionInput) {
+    return this.read(() => proposals.submitDecision(this.ctx, input), true);
+  }
+
   dismissProposal(input: proposals.DismissProposalInput) {
     return this.read(revision => proposals.dismissProposal(this.ctx, revision, input), true);
   }

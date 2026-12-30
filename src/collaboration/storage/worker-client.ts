@@ -182,7 +182,8 @@ export class CollaborationWorkerClient {
       const { bindingId, owner } = command.args[1];
       for (const [id, { request }] of this.pending) {
         if (id === this.active?.callId || request.generation !== generation ||
-            request.type !== 'mutate' || request.args[0] !== 'submitProposal') continue;
+            request.type !== 'mutate' ||
+            (request.args[0] !== 'submitProposal' && request.args[0] !== 'submitDecision')) continue;
         const proposal = request.args[1];
         if (proposal?.bindingId === bindingId && proposal?.owner === owner) {
           this.rejectCall(id, { ok: false, code: 'WORKER_CANCELLED', message: 'Proposal channel closed.' });

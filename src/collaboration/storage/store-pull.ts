@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { buildContextPlan } from '../context/budget';
 import { proposalLifetimeMs } from '../domain/proposal';
 import { pullDependencyGroups, readAuthorized, type VerifiedTarget } from './store-approvals';
-import { localClaudeRoot } from './store-bindings';
+import { localPullRoot, proposalStoreId } from './store-bindings';
 import { integer, mode, storeFailure, text, type StoreContext } from './store-helpers';
 import { isOpaqueId, isTimestamp, limits, normalizeSequences } from './validation';
 
@@ -24,7 +24,7 @@ interface ProposalGrant {
 
 export type PullAction =
   | Settlement
-  | { action: 'connect'; adapterId?: never; proposalGrant?: never }
+  | { action: 'connect'; adapterId?: never; proposalGrant?: ProposalGrant & { autoDetect?: true } }
   | { action: 'connect'; adapterId: 'claude-code'; proposalGrant?: ProposalGrant }
   | { action: 'disconnect' }
   | { action: 'claim'; tokens: number; deadline: number }
@@ -36,12 +36,14 @@ export function isPullCommand(value: Record<string, unknown>): value is PullComm
   if (!isOpaqueId(value.bindingId) || !isOpaqueId(value.owner)) return false;
   const size = Object.keys(value).length;
   if (value.action === 'connect') {
-    if (size === 3) return true;
-    if (value.adapterId !== 'claude-code') return false;
-    if (size === 4) return true;
+    const claude = Object.hasOwn(value, 'adapterId');
+    if (claude && value.adapterId !== 'claude-code') return false;
+    if (!Object.hasOwn(value, 'proposalGrant')) return size === (claude ? 4 : 3);
     const grant = value.proposalGrant;
-    return size === 5 && !!grant && typeof grant === 'object' && !Array.isArray(grant) &&
-      Object.keys(grant).length === 3 && 'membershipId' in grant && isOpaqueId(grant.membershipId) &&
+    if (size !== (claude ? 5 : 4) || !grant || typeof grant !== 'object' || Array.isArray(grant)) return false;
+    const auto = 'autoDetect' in grant;
+    return (!auto || !claude && grant.autoDetect === true) && Object.keys(grant).length === (auto ? 4 : 3) &&
+      'membershipId' in grant && isOpaqueId(grant.membershipId) &&
       'expectedStateRevision' in grant && isTimestamp(grant.expectedStateRevision) &&
       'expiresAtMs' in grant && isTimestamp(grant.expiresAtMs);
   }
@@ -174,10 +176,8 @@ export function runPull(ctx: StoreContext, projectId: string, revision: number, 
     JOIN sessions s ON s.id = b.session_id
     JOIN memberships m ON m.session_id = s.id AND m.left_ms IS NULL
     LEFT JOIN session_epochs e ON e.session_id = s.id
-    WHERE b.id = ? AND s.mode <> 'paused' AND (
-      (b.adapter_id = 'codex' AND s.agent = 'Codex' AND b.native_agent_id = '' AND b.environment_id = ?)
-      OR ${localClaudeRoot})
-  `).get(bindingId, 'local:' + process.platform);
+    WHERE b.id = ? AND s.mode <> 'paused' AND ${localPullRoot}
+  `).get(bindingId);
   if (!row) return null;
   if (input.action === 'connect') {
     if (row.adapter_id !== (input.adapterId ?? 'codex')) return null;
@@ -190,7 +190,8 @@ export function runPull(ctx: StoreContext, projectId: string, revision: number, 
     db.prepare('DELETE FROM proposal_grants WHERE binding_id = ?').run(bindingId);
     if (grant) {
       db.prepare('INSERT INTO proposal_grants (binding_id, store_id, group_id, member_id, expires_ms) VALUES (?, ?, ?, ?, ?)')
-        .run(bindingId, ctx.storeId, row.group_id, grant.membershipId, grant.expiresAtMs);
+        .run(bindingId, proposalStoreId(ctx.storeId, 'autoDetect' in grant && grant.autoDetect === true),
+          row.group_id, grant.membershipId, grant.expiresAtMs);
     }
     db.prepare('UPDATE bindings SET pull_owner = ? WHERE id = ?').run(owner, bindingId);
     return true;

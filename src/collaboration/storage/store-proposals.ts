@@ -1,19 +1,22 @@
 import { randomUUID } from 'node:crypto';
+import { isDecision, isDecisionValue, isSensitiveDecisionField, type Decision } from '../domain/decision';
 import { isProposalInput, proposalLifetimeMs, type PrivateProposal, type ProposalInput } from '../domain/proposal';
 import { commandHash } from './command';
-import { localClaudeRoot } from './store-bindings';
+import { localCodexRoot, localPullRoot, proposalStoreId } from './store-bindings';
 import { integer, prerequisiteColumn, prerequisiteFields, storeFailure, text, type StoreContext } from './store-helpers';
 import { revisionPrerequisites } from './store-revisions';
 import { isOpaqueId, isTimestamp, limits } from './validation';
 
-export interface SubmitProposalInput {
+interface ProposalEvent {
   bindingId: string;
   owner: string;
   membershipId: string;
   eventId: string;
   expiresAtMs: number;
-  proposal: ProposalInput;
 }
+
+export interface SubmitProposalInput extends ProposalEvent { proposal: ProposalInput }
+export interface SubmitDecisionInput extends ProposalEvent { decision: Decision }
 
 export interface DismissProposalInput {
   sessionId: string;
@@ -49,12 +52,19 @@ const reviewScope = `
   ${scope}
   JOIN private_proposals p ON p.binding_id = b.id AND p.group_id = m.group_id AND p.member_id = m.id
   JOIN revisions r ON r.group_id = p.group_id AND r.seq = p.base_seq AND r.topic = t.topic
-  WHERE s.id = ? AND m.id = ? AND ${localClaudeRoot} AND r.status IN ('active', 'replaced')
+  WHERE s.id = ? AND m.id = ? AND ${localPullRoot} AND r.status IN ('active', 'replaced')
     AND ${dependencyState} <> 'hidden'`;
 
 // Apply the same visibility rule before both limits. Restoring subscriptions
 // can bring back more than one page, so show oldest items first.
 const pendingScope = `${reviewScope} AND p.payload IS NOT NULL`;
+
+function readProposal(payload: string) {
+  const value: unknown = JSON.parse(payload);
+  const detected = value !== null && typeof value === 'object' && 'detected' in value;
+  const proposal = detected ? value.detected : value;
+  return isProposalInput(proposal) ? { detected, proposal } : undefined;
+}
 
 export function listProposals({ database }: StoreContext, sessionId: string, membershipId: string): PrivateProposal[] {
   if (!isOpaqueId(sessionId) || !isOpaqueId(membershipId)) throw storeFailure('INVALID_INPUT', 'Invalid proposal scope.');
@@ -65,9 +75,11 @@ export function listProposals({ database }: StoreContext, sessionId: string, mem
     ORDER BY p.created_ms, p.rowid LIMIT ${maxPending}
   `).all(sessionId, membershipId);
   return rows.flatMap(row => {
-    const proposal: unknown = JSON.parse(text(row.payload));
-    if (!isProposalInput(proposal)) return [];
+    const saved = readProposal(text(row.payload));
+    if (!saved) return [];
+    const { detected, proposal } = saved;
     return [{
+      ...(detected && { detected: true as const }),
       ...proposal, risk: row.critical === 1 ? 'critical' : proposal.risk,
       id: text(row.id), baseSeq: integer(row.base_seq), createdAtMs: integer(row.created_ms),
       requiresSeqs: prerequisiteFields(row).requiresSeqs ?? [],
@@ -76,28 +88,83 @@ export function listProposals({ database }: StoreContext, sessionId: string, mem
   });
 }
 
-// Called under BEGIN IMMEDIATE. Never substitute a backend-generated review
-// revision: doing so would supersede the active version and revoke approvals.
-export function submitProposal({ database, storeId }: StoreContext, input: SubmitProposalInput): boolean {
-  const { bindingId, owner, membershipId, eventId, expiresAtMs, proposal } = input;
-  if (![bindingId, owner, membershipId, eventId].every(isOpaqueId) || !isTimestamp(expiresAtMs) ||
-      !isProposalInput(proposal)) throw storeFailure('INVALID_INPUT', 'Invalid proposal.');
+// Resolve across the entire group before applying visibility. Even a withdrawn
+// key blocks a namesake title. Revisions of the same key count only once.
+const decisionTarget = `r.subject = (
+  SELECT MIN(subject) FROM revisions
+  WHERE group_id = m.group_id AND (subject = ? OR (title = ? AND status IN ('active', 'review')))
+  HAVING COUNT(DISTINCT subject) = 1
+)`;
+
+// Resolve one exact declaration. A mention in prose is not evidence, and an
+// explicit old value must agree with the stored value, even for a title match.
+function previousValue(body: string, subject: string, title: string, before?: string) {
+  if (body.length > 320 || /[\r\n\u2028\u2029]/.test(body)) return;
+  const values = new Set<string>();
+  const accept = (value?: string) => {
+    if (isDecisionValue(value)) values.add(value);
+  };
+  accept(body);
+  accept(/^(?:use\s+|使用\s*|采用\s*)(\S+?)[。.]?$/iu.exec(body)?.[1]);
+  for (const key of [subject, title]) {
+    if (!body.startsWith(key)) continue;
+    accept(/^(?:\s+(?:is|uses)\s+|\s*(?:[:：=]|为|使用|采用)\s*)(\S+?)[。.]?$/iu.exec(body.slice(key.length))?.[1]);
+  }
+  if (values.size !== 1) return;
+  const [old] = values;
+  if (before === undefined || before === old) return old;
+}
+
+export function submitDecision(ctx: StoreContext, input: SubmitDecisionInput): boolean {
+  if (!isDecision(input.decision) || !/^decision\.[a-f0-9]{64}$/.test(input.eventId)) {
+    throw storeFailure('INVALID_INPUT', 'Invalid decision.');
+  }
+  return save(ctx, input, input.decision);
+}
+
+export function submitProposal(ctx: StoreContext, input: SubmitProposalInput): boolean {
+  if (!isProposalInput(input.proposal)) throw storeFailure('INVALID_INPUT', 'Invalid proposal.');
+  return save(ctx, input, input.proposal);
+}
+
+// Resolve the target, check consent, derive a candidate and record its event
+// in one transaction. Never write a shared revision, even a review revision.
+function save({ database, storeId }: StoreContext, input: ProposalEvent, change: Decision | ProposalInput): boolean {
+  const { bindingId, owner, membershipId, eventId, expiresAtMs } = input;
+  if (![bindingId, owner, membershipId, eventId].every(isOpaqueId) || !isTimestamp(expiresAtMs)) {
+    throw storeFailure('INVALID_INPUT', 'Invalid proposal event.');
+  }
   const now = Date.now();
   if (now >= expiresAtMs || expiresAtMs - now > proposalLifetimeMs) return false;
+  const detected = !('topic' in change);
+  const automatic = proposalStoreId(storeId, true);
   const base = database.prepare(`
-    SELECT r.group_id, r.seq, s.id AS session_id, g.expires_ms
+    SELECT b.adapter_id, r.group_id, r.seq, s.id AS session_id, g.expires_ms${detected ? ', r.title, r.subject, r.topic, r.body' : ''}
     ${scope}
     JOIN proposal_grants g ON g.binding_id = b.id AND g.group_id = m.group_id AND g.member_id = m.id
     JOIN revisions r ON r.group_id = m.group_id AND r.topic = t.topic AND r.status = 'active'
-    WHERE b.id = ? AND b.pull_owner = ? AND m.id = ? AND g.store_id = ? AND ${localClaudeRoot}
-      AND r.subject = ? AND r.topic = ? AND ${dependencyState} = 'active'
-  `).get(bindingId, owner, membershipId, storeId, proposal.subject, proposal.topic);
+    WHERE b.id = ? AND b.pull_owner = ? AND m.id = ? AND g.store_id IN (?, ?)
+      AND ${detected ? localCodexRoot : localPullRoot}
+      AND ${detected ? decisionTarget : 'r.subject = ? AND r.topic = ?'} AND ${dependencyState} = 'active'
+  `).get(bindingId, owner, membershipId, automatic, detected ? automatic : storeId,
+    change.subject, detected ? change.subject : change.topic);
   if (!base || now >= integer(base.expires_ms)) return false;
+  if (detected && (isSensitiveDecisionField(text(base.subject)) || isSensitiveDecisionField(text(base.title)))) return false;
 
-  // Multiple distinct tool calls can describe the same update. Remember each
-  // event even when coalescing it, so a retry cannot target a later base.
-  const event = commandHash('proposal-event', { eventId });
-  const digest = commandHash('proposal-v1', { bindingId, membershipId, proposal });
+  const proposal = detected ? {
+    decision: 'confirmed', subject: text(base.subject), title: text(base.title), topic: text(base.topic),
+    before: previousValue(text(base.body), text(base.subject), text(base.title), change.before), after: change.after,
+    evidence: 'Codex · ' + eventId.slice(9, 21), risk: 'critical'
+  } : change;
+  if (!isProposalInput(proposal)) return false;
+
+  // A Codex turn and a tool call can describe the same change. Remember both
+  // events independently so neither can be replayed against a later base.
+  const codex = base.adapter_id === 'codex';
+  const event = commandHash(detected ? 'decision-event' : 'proposal-event', { eventId });
+  const digest = codex ? commandHash('decision-v1', {
+    bindingId, membershipId, subject: proposal.subject, before: proposal.before, after: proposal.after
+  }) : commandHash('proposal-v1', { bindingId, membershipId, proposal });
   const prior = database.prepare(`
     SELECT p.digest, p.payload IS NOT NULL AS pending
     FROM proposal_events e JOIN private_proposals p ON p.id = e.proposal_id
@@ -109,7 +176,7 @@ export function submitProposal({ database, storeId }: StoreContext, input: Submi
   const count = database.prepare('SELECT COUNT(*) AS n FROM proposal_events WHERE binding_id = ?').get(bindingId);
   if (integer(count?.n) >= maxEvents) return false;
   const existing = database.prepare(`
-    SELECT id, payload IS NOT NULL AS pending FROM private_proposals
+    SELECT id, payload FROM private_proposals
     WHERE binding_id = ? AND base_seq = ? AND digest = ?
   `).get(bindingId, base.seq, digest);
   const id = existing ? text(existing.id) : randomUUID();
@@ -120,14 +187,23 @@ export function submitProposal({ database, storeId }: StoreContext, input: Submi
     database.prepare(`
       INSERT INTO private_proposals (id, binding_id, group_id, member_id, base_seq, digest, payload, created_ms)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, bindingId, base.group_id, membershipId, base.seq, digest, JSON.stringify(proposal), now);
+    `).run(id, bindingId, base.group_id, membershipId, base.seq, digest,
+      JSON.stringify(detected ? { detected: proposal } : proposal), now);
+  } else if (codex && existing.payload !== null && proposal.risk === 'critical') {
+    // Keep the first verified user reference. A tool can raise the risk of a
+    // pending tool proposal but cannot replace the evidence or undo dismissal.
+    const saved = readProposal(text(existing.payload));
+    if (saved && !saved.detected && (detected || saved.proposal.risk === 'normal')) {
+      const payload = detected ? { detected: proposal } : { ...saved.proposal, risk: 'critical' };
+      database.prepare('UPDATE private_proposals SET payload = ? WHERE id = ?').run(JSON.stringify(payload), id);
+    }
   }
   database.prepare('INSERT INTO proposal_events (binding_id, event_key, proposal_id) VALUES (?, ?, ?)')
     .run(bindingId, event, id);
   if (Date.now() >= Math.min(expiresAtMs, integer(base.expires_ms))) {
     throw storeFailure('NOT_AUTHORIZED', 'Proposal grant expired.');
   }
-  return !existing || existing.pending === 1;
+  return !existing || existing.payload !== null;
 }
 
 export function dismissProposal({ database }: StoreContext, revision: number, input: DismissProposalInput): boolean {

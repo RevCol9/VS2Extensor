@@ -8,6 +8,7 @@ import { MIGRATIONS, readUserVersion, runMigrations } from '../src/collaboration
 import { CollaborationStore } from '../src/collaboration/storage/store';
 import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
 import { proposalLifetimeMs } from '../src/collaboration/domain/proposal';
+import { recognizeDecision } from '../src/collaboration/domain/decision';
 
 const projectId = 'b'.repeat(64);
 const source = {
@@ -37,20 +38,22 @@ function ok(result) {
 }
 
 /** @param {import('node:test').TestContext} t */
-function setup(t) {
+function setup(t, codex = false) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   assert.ok(runMigrations(db, projectId).ok);
   const store = new CollaborationStore(db, projectId, ':memory:');
   const revision = () => ok(store.getStateRevision()).data;
   ok(store.createGroup({ requestId: 'group', id: 'g', name: 'Vision' }));
-  ok(store.createSession({ requestId: 'session', id: 's', name: 'Tester', agent: 'Claude Code', role: 'Test' }));
+  ok(store.createSession({ requestId: 'session', id: 's', name: 'Tester', agent: codex ? 'Codex' : 'Claude Code', role: 'Test' }));
   ok(store.joinGroup({ requestId: 'join', ...group, sessionId: 's', topics: ['model', 'api'], joinedAtMs: 1 }));
-  ok(store.bindSession({ requestId: 'bind', sessionId: 's', source, expectedStateRevision: revision() }));
+  ok(store.bindSession({ requestId: 'bind', sessionId: 's',
+    source: codex ? { ...source, adapterId: 'codex' } : source, expectedStateRevision: revision() }));
   const binding = ok(store.getBinding('s')).data;
   assert.ok(binding);
   const channel = { owner: 'verified-owner', bindingId: binding.id };
-  const approve = () => ok(store.pull({ ...connect, ...channel, proposalGrant: grant(revision()) })).data;
+  const approve = () => ok(store.pull({ ...(codex ? { action: 'connect' } : connect), ...channel,
+    proposalGrant: grant(revision()) })).data;
   assert.equal(approve(), true);
   ok(store.publishRevision({ ...original, requestId: 'v1', topic: 'api', subject: 'api.shape', body: 'Shape' }));
   ok(store.publishRevision({ ...original, requestId: 'v2', subject: 'model.pre', requiresSeqs: [1] }));
@@ -59,6 +62,246 @@ function setup(t) {
   const list = () => ok(store.listProposals('s', 'm')).data;
   return { db, store, channel, event, list, revision, approve };
 }
+
+/** @param {import('node:test').TestContext} t */
+function codexRoot(t) {
+  const fixture = setup(t, true);
+  const { channel, store, revision } = fixture;
+  const auto = () => ok(store.pull({ action: 'connect', ...channel,
+    proposalGrant: { ...grant(revision()), autoDetect: true } })).data;
+  const detected = { ...channel, membershipId: 'm', expiresAtMs: Date.now() + 60_000,
+    eventId: 'decision.' + 'a'.repeat(64), decision: { subject: 'model.box', before: 'xywh', after: 'xyxy' } };
+  return { ...fixture, detected, auto };
+}
+
+test('Codex proposals and detection need separate live consent tied to the local root and its owner', t => {
+  const { db, store, channel, event, detected, list, revision, approve, auto } = codexRoot(t);
+  const input = { ...event, eventId: 'call_first' };
+  const submit = () => ok(store.submitDecision(detected)).data;
+  assert.equal(submit(), false);
+  assert.equal(ok(store.submitProposal(input)).data, true);
+  assert.equal(list()[0].detected, undefined);
+  const fake = { ...input, eventId: 'call_next', proposal: { ...proposal, detected: true } };
+  assert.equal(store.submitProposal(fake).ok, false);
+  assert.equal(ok(store.pull({ ...connect, ...channel, proposalGrant: grant(revision()) })).data, null);
+  assert.equal(auto(), true);
+  for (const column of ['environment_id', 'native_agent_id', 'adapter_id']) {
+    db.exec(`UPDATE bindings SET ${column} = 'foreign'`);
+    assert.equal(submit(), false);
+    assert.equal(ok(store.submitProposal(input)).data, false);
+    assert.deepEqual(list(), []);
+    db.prepare("UPDATE bindings SET environment_id = ?, native_agent_id = '', adapter_id = 'codex'").run(source.environmentId);
+  }
+  for (const invalid of [{ owner: 'other' }, { membershipId: 'other' }, { bindingId: 'other' }, { expiresAtMs: 0 }]) {
+    assert.equal(ok(store.submitDecision({ ...detected, ...invalid })).data, false);
+  }
+  assert.equal(store.submitDecision({ ...detected, eventId: 'call_fake' }).ok, false);
+  assert.equal(submit(), true);
+  assert.equal(ok(store.submitProposal(input)).data, true);
+  assert.equal(approve(), true);
+  assert.equal(submit(), false);
+  assert.equal(ok(store.submitProposal(input)).data, true);
+  assert.equal(ok(store.pull({ ...channel, action: 'connect' })).data, true);
+  assert.equal(ok(store.submitProposal(input)).data, false);
+  assert.equal(list().length, 1);
+  assert.equal(list()[0].detected, true);
+  const claude = setup(t);
+  const wrong = { ...connect, ...claude.channel, proposalGrant: { ...grant(claude.revision()), autoDetect: true } };
+  assert.equal(claude.store.pull(wrong).ok, false);
+  assert.equal(ok(claude.store.submitDecision({ ...detected, ...claude.channel })).data, false);
+});
+
+for (const first of ['turn', 'tool']) {
+  test(`Codex merges the same change with ${first} first and keeps the verified user reference`, t => {
+    const { db, store, auto, event, detected, list, revision } = codexRoot(t);
+    assert.equal(auto(), true);
+    const initial = revision();
+    const turn = () => ok(store.submitDecision(detected)).data;
+    // Even matching external IDs belong to separate event namespaces.
+    const tool = () => ok(store.submitProposal({ ...event, eventId: detected.eventId,
+      proposal: { ...proposal, risk: 'normal' } })).data;
+    const [sendFirst, sendSecond] = first === 'turn' ? [turn, tool] : [tool, turn];
+    assert.equal(sendFirst(), true);
+    const [item] = list();
+    assert.equal(sendSecond(), true);
+    assert.equal(sendFirst(), true);
+    assert.equal(ok(store.submitDecision({ ...detected, eventId: 'decision.' + 'b'.repeat(64) })).data, true);
+    assert.equal(ok(store.submitProposal(event)).data, true);
+    assert.deepEqual(list(), [{ ...item, detected: true, title: original.title,
+      risk: 'critical', evidence: 'Codex · aaaaaaaaaaaa' }]);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM proposal_events').get()?.n, 4);
+    assert.equal(revision(), initial);
+    const changed = { ...event, proposal: { ...proposal, after: 'cxcywh' } };
+    assert.equal(ok(store.submitProposal(changed)).data, false);
+    assert.equal(ok(store.submitProposal({ ...changed, eventId: 'call_changed' })).data, true);
+    assert.deepEqual(list().map(entry => entry.after), ['xyxy', 'cxcywh']);
+  });
+
+  test(`Codex dismissal with ${first} first survives the other source and replay against a new base`, t => {
+    const { db, store, auto, event, detected, list, revision } = codexRoot(t);
+    assert.equal(auto(), true);
+    const turn = () => ok(store.submitDecision(detected)).data;
+    const tool = () => ok(store.submitProposal(event)).data;
+    assert.equal(first === 'turn' ? turn() : tool(), true);
+    assert.equal(ok(store.dismissProposal({ ...scope, id: list()[0].id, expectedStateRevision: revision() })).data, true);
+    assert.equal(turn(), false);
+    assert.equal(tool(), false);
+    assert.deepEqual(list(), []);
+    assert.equal(db.prepare('SELECT payload FROM private_proposals').get()?.payload, null);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM proposal_events').get()?.n, 2);
+    ok(store.publishRevision({ ...original, requestId: 'new-base', baseSeq: 3 }));
+    assert.equal(turn(), false);
+    assert.equal(tool(), false);
+    assert.deepEqual(list(), []);
+    assert.equal(ok(store.submitProposal({ ...event, eventId: 'call_new' })).data, true);
+    assert.equal(list()[0].baseSeq, 4);
+  });
+}
+
+test('Codex tools can raise but never lower risk without detection, while Claude keeps distinct proposals', t => {
+  for (const codex of [true, false]) {
+    const { store, event, list } = setup(t, codex);
+    const normal = () => ok(store.submitProposal({ ...event, proposal: { ...proposal, risk: 'normal' } })).data;
+    assert.equal(normal(), true);
+    const [first] = list();
+    assert.equal(first.risk, 'normal');
+    assert.equal(ok(store.submitProposal({ ...event, eventId: 'raise',
+      proposal: { ...proposal, evidence: 'Additional call' } })).data, true);
+    assert.equal(normal(), true);
+    assert.equal(ok(store.submitProposal({ ...event, eventId: 'lower',
+      proposal: { ...proposal, risk: 'normal' } })).data, true);
+    if (codex) assert.deepEqual(list(), [{ ...first, risk: 'critical' }]);
+    else assert.deepEqual(list().map(item => item.risk), ['normal', 'critical']);
+  }
+});
+
+test('detection derives the base, requires a clear change and records only the first reference for each event', t => {
+  const { store, detected, auto, list, revision, db } = codexRoot(t);
+  assert.equal(auto(), true);
+  const initial = revision();
+  const valid = detected.decision;
+  for (const decision of [
+    { ...valid, before: 'xy' }, { ...valid, before: 'Use' },
+    { subject: 'model.box', after: 'xywh' }, { ...valid, subject: 'unknown.key' }
+  ]) assert.equal(ok(store.submitDecision({ ...detected, decision })).data, false);
+  const forged = { ...detected, decision: { ...valid, risk: 'normal' } };
+  assert.equal(store.submitDecision(forged).ok, false);
+  assert.deepEqual(list(), []);
+  assert.equal(ok(store.submitDecision(detected)).data, true);
+  assert.equal(ok(store.submitDecision(detected)).data, true);
+  const retry = { ...detected, eventId: 'decision.' + 'b'.repeat(64) };
+  assert.equal(ok(store.submitDecision(retry)).data, true);
+  assert.equal(ok(store.submitDecision({ ...retry, decision: { ...valid, after: 'cxcywh' } })).data, false);
+  const [item] = list();
+  assert.deepEqual(list(), [{ ...proposal, title: original.title, detected: true, evidence: 'Codex · aaaaaaaaaaaa',
+    baseSeq: 3, createdAtMs: item.createdAtMs, requiresSeqs: [2], stale: false, id: item.id }]);
+  assert.equal(revision(), initial);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM proposal_events').get()?.n, 2);
+  ok(store.dismissProposal({ ...scope, id: item.id, expectedStateRevision: initial }));
+  assert.equal(ok(store.submitDecision(retry)).data, false);
+  assert.equal(ok(store.submitDecision({ ...detected, eventId: 'decision.' + 'c'.repeat(64) })).data, false);
+  assert.deepEqual(list(), []);
+  assert.equal(db.prepare('SELECT payload FROM private_proposals').get()?.payload, null);
+  assert.equal(revision(), initial);
+});
+
+test('detection resolves only unique titles and never redirects a hidden key to a visible namesake', t => {
+  const { store, auto, detected, list } = codexRoot(t);
+  assert.equal(auto(), true);
+  const title = '检测框格式';
+  const change = { ...detected, decision: { subject: title, after: 'xyxy' } };
+  ok(store.publishRevision({ ...original, baseSeq: 3, title, requestId: 'first', body: 'xywh' }));
+  assert.equal(ok(store.submitDecision(change)).data, true);
+  assert.equal(list()[0].subject, 'model.box');
+  assert.equal(list()[0].title, title);
+  assert.equal(list()[0].before, 'xywh');
+  ok(store.publishRevision({ ...original, title, subject: 'api.second', requestId: 'other', body: 'xywh', topic: 'data' }));
+  const retry = { ...change, eventId: 'decision.' + 'd'.repeat(64), decision: { ...change.decision, after: 'cxcywh' } };
+  assert.equal(ok(store.submitDecision(retry)).data, false);
+  ok(store.publishRevision({ ...original, title: 'api.second', subject: 'visible', requestId: 'visible', body: 'xywh' }));
+  assert.equal(ok(store.submitDecision({ ...retry, decision: { subject: 'api.second', after: 'xyxy' } })).data, false);
+  ok(store.publishRevision({ ...original, title, subject: title, requestId: 'exact', body: 'xywh' }));
+  assert.equal(ok(store.submitDecision(retry)).data, false);
+  assert.equal(list().length, 1);
+});
+
+test('a key cannot point to another agreement by title even after withdrawal', t => {
+  const { store, auto, detected, list, revision } = codexRoot(t);
+  assert.equal(auto(), true);
+  ok(store.publishRevision({ ...original, subject: 'other.box', title: 'model.box', requestId: 'collision' }));
+  assert.equal(ok(store.submitDecision(detected)).data, false);
+  ok(store.withdrawRevision({ groupId: 'g', seq: 3, requestId: 'withdraw', expectedStateRevision: revision() }));
+  assert.equal(auto(), true);
+  assert.equal(ok(store.submitDecision(detected)).data, false);
+  assert.deepEqual(list(), []);
+  const decision = { subject: 'other.box', after: 'xyxy' };
+  ok(store.publishRevision({ ...original, subject: 'other.box', title: 'other.box', baseSeq: 4,
+    requestId: 'unique', body: 'xywh' }));
+  assert.equal(ok(store.submitDecision({ ...detected, decision: { ...decision, after: 'xywh' } })).data, false);
+  assert.equal(ok(store.submitDecision({ ...detected, decision })).data, true);
+  assert.equal(list()[0].subject, 'other.box');
+});
+
+test('detection checks both stored fields even when the user only names a harmless alias', t => {
+  const { store, auto, detected, list, db } = codexRoot(t);
+  assert.equal(auto(), true);
+  for (const [subject, title, alias] of [
+    ['api.token', '访问设置', '访问设置'],
+    ['service', '服务密码', 'service'],
+    ['accessToken', '认证字段', '认证字段']
+  ]) {
+    ok(store.publishRevision({ ...original, subject, title, requestId: 'sensitive-' + subject, body: 'abc123' }));
+    const decision = { subject: alias, after: 'demo321' };
+    assert.equal(ok(store.submitDecision({ ...detected, decision })).data, false);
+  }
+  assert.deepEqual(list(), []);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM proposal_events').get()?.n, 0);
+});
+
+test('an explicit decision can omit the old value only for one exact current declaration', t => {
+  const { store, auto, detected, list } = codexRoot(t);
+  assert.equal(auto(), true);
+  const decision = recognizeDecision('检测框格式最终确定为 xyxy。');
+  assert.ok(decision && !decision.before);
+  let seq = 3;
+  const skipped = ['禁止使用xywh', '旧格式为 xywh', '检测框格式为 xywh 或 cxcywh', '检测框格式为xywh但已废弃',
+    '检测框格式为 xywh\n其他说明', '检测框格式为 xyxy', 'model.boxis xywh', 'Use xywh if ready'];
+  const accepted = ['检测框格式为 xywh', 'model.box = xywh', 'Use xywh.', '采用xywh。', 'model.box uses xywh'];
+  for (const body of [...skipped, ...accepted]) {
+    ok(store.publishRevision({ ...original, title: '检测框格式', body, requestId: 'value-' + seq, baseSeq: seq++ }));
+    const eventId = 'decision.' + seq.toString(16).padStart(64, '0');
+    assert.equal(ok(store.submitDecision({ ...detected, eventId, decision })).data, accepted.includes(body), body);
+  }
+  assert.equal(list().length, accepted.length);
+  for (const item of list()) assert.deepEqual([item.before, item.after, item.subject], ['xywh', 'xyxy', 'model.box']);
+});
+
+test('automatic extraction refuses stale, ambiguous and negated base values and loses permission on scope changes', t => {
+  const { store, auto, detected, list } = codexRoot(t);
+  assert.equal(auto(), true);
+  let seq = 3;
+  for (const body of ['Do not use xywh', 'xywh and xyxy', 'xywh2', 'xywh\nold', '采用 xywh 或其他值', 'use xyxy']) {
+    ok(store.publishRevision({ ...original, requestId: 'rewrite-' + seq, baseSeq: seq++, body }));
+    assert.equal(ok(store.submitDecision(detected)).data, false);
+  }
+  for (const body of ['使用xywh', '禁止使用xywh']) {
+    ok(store.publishRevision({ ...original, requestId: 'rewrite-' + seq, baseSeq: seq++, body }));
+    const decision = { subject: 'model.box', after: 'xywh' };
+    assert.equal(ok(store.submitDecision({ ...detected, decision })).data, false);
+  }
+  ok(store.publishRevision({ ...original, requestId: 'allowed', baseSeq: seq, body: '检测框格式为 xywh', title: '检测框格式' }));
+  assert.equal(ok(store.submitDecision(detected)).data, true);
+  ok(store.setSubscriptions({ ...group, requestId: 'hide-model', topics: ['api'] }));
+  assert.deepEqual(list(), []);
+  ok(store.setSubscriptions({ ...group, requestId: 'show-model', topics: ['api', 'model'] }));
+  assert.equal(ok(store.submitDecision(detected)).data, false);
+  assert.equal(list().length, 1);
+  assert.equal(auto(), true);
+  ok(store.saveProfile({ requestId: 'pause', id: 's', mode: 'paused' }));
+  assert.deepEqual(list(), []);
+  ok(store.saveProfile({ requestId: 'resume', id: 's', mode: 'confirm' }));
+  assert.equal(ok(store.submitDecision(detected)).data, false);
+});
 
 test('v13 adds empty private tables without changing v12 bindings or shared revisions and rolls back as one unit', t => {
   const db = new DatabaseSync(':memory:');
