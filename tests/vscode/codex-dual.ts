@@ -75,7 +75,7 @@ export async function run() {
         assert.ok(threadId === first.id || threadId === second.id);
         const model = threadId === first.id ? a : b;
         const proposalGrant = await prompt?.approve(detect ? {
-          home, onInvalid() { report.detectionInvalidated = true; }
+          home, localOnly: true, onInvalid() { report.detectionInvalidated = true; }
         } : undefined);
         if (prompt && !proposalGrant) return false;
         channels++;
@@ -208,9 +208,33 @@ export async function run() {
       assert.equal(base.data.revision.body, '检测框格式为 xywh');
       assert.equal(base.data.revision.status, 'active');
       assert.equal(a.requests(), 1);
+      assert.equal((await main.session(left.sessionId)).data.autoDetect, 'local');
+      async function followup(message: string, expected: string[]) {
+        stage = message;
+        await delay(350);
+        terminals[0].sendText(message, false);
+        await delay(350);
+        terminals[0].sendText('', true);
+        await a.next();
+        a.finish();
+        for (let i = 0; i < 80; i++) {
+          await delay(125);
+          const current = await list();
+          if (current.length === expected.length && current.every((p, j) => p.after === expected[j])) {
+            assert.ok(current.every(p => p.before === 'xywh' && p.baseSeq === saved[0].baseSeq));
+            return;
+          }
+        }
+        assert.fail('Expected private review change');
+      }
+      await followup('Correction: use cxcywh', ['cxcywh']);
+      await followup('Cancel my last decision', []);
+      assert.equal(a.requests(), 3);
+      assert.equal(a.proposalAdvertised(), false);
       await main.change('stopPull', left.sessionId);
-      assert.equal((await list()).length, 1);
-      Object.assign(report, { autoDetected: true, requests: a.requests(), passed: true });
+      assert.equal((await list()).length, 0);
+      Object.assign(report, { localOnly: true, autoDetected: true, corrected: true, withdrawn: true,
+        requests: a.requests(), passed: true });
       return;
     }
     await grant(right, 1);

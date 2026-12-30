@@ -14,6 +14,7 @@ interface ToolResult {
 export async function scriptedModel(signal: AbortSignal) {
   const route = '/' + randomUUID() + '/v1';
   let requests = 0;
+  let proposalAdvertised = false;
   const server = createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== route + '/responses') return void res.writeHead(404).end();
     try {
@@ -25,6 +26,7 @@ export async function scriptedModel(signal: AbortSignal) {
         chunks.push(chunk);
       }
       const body = Buffer.concat(chunks).toString();
+      proposalAdvertised ||= body.includes('propose_update');
       if (process.env.EXTENSOR_TEST_COMPACT === '1') assert.doesNotMatch(body, /PRIVATE_ALGORITHM|PRIVATE_BACKEND|extensor-context/);
       const { input } = JSON.parse(body);
       if (!Array.isArray(input)) throw Error();
@@ -58,7 +60,7 @@ export async function scriptedModel(signal: AbortSignal) {
     response.end();
   }
   return {
-    url, next, requests: () => requests,
+    url, next, requests: () => requests, proposalAdvertised: () => proposalAdvertised,
     async call(name: 'get_context' | 'acknowledge' | 'propose_update', args: object = {}) {
       const callId = 'call_' + randomUUID();
       emit({ type: 'function_call', name, namespace: 'mcp__extensor', call_id: callId,
