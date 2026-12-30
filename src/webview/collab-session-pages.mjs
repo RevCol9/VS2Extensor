@@ -362,7 +362,7 @@ export const collabSessionPagesScript = localizedScript(t => `
       target.pullVersion = pullVersion;
       target.proposalExpiresAtMs = pullStatus === 'connected' && Number.isSafeInteger(proposalExpiresAtMs)
         ? proposalExpiresAtMs : undefined;
-      target.autoDetect = Boolean(target.proposalExpiresAtMs && autoDetect === true);
+      target.autoDetect = target.proposalExpiresAtMs ? (autoDetect === 'local' ? 'local' : autoDetect === true) : false;
       return true;
     }
 
@@ -384,11 +384,19 @@ export const collabSessionPagesScript = localizedScript(t => `
       if (current?.kind === 'privateProposals' && current.sessionId === sessionId && page.pullStatus === 'unknown') {
         return renderWorkspace();
       }
-      if (message.proposalSaved === true && page.proposalExpiresAtMs > Date.now() &&
-          (current === page || (current?.kind === 'privateProposals' && current.sessionId === sessionId))) {
-        setNotice('ok', ${t('有私有候选待核对', 'Private proposal ready for review')}, current === page
-          ? ${t('点击「查看私有候选」比对原约定。', 'Select View private proposals to compare the original agreement.')}
-          : ${t('点击「刷新候选」查看最新内容。', 'Select Refresh proposals for the latest changes.')}, sessionId);
+      const change = message.proposalSaved;
+      const reviewing = current?.kind === 'privateProposals' && current.sessionId === sessionId;
+      if (page.proposalExpiresAtMs > Date.now() && (current === page || reviewing)) {
+        if (change === 'withdrawn' || change === 'corrected') {
+          if (reviewing) renderWorkspace();
+          setNotice('ok', change === 'withdrawn' ? ${t('已撤回私有候选', 'Private proposal withdrawn')}
+            : ${t('已更正私有候选', 'Private proposal corrected')},
+            ${t('共享约定未改变。', 'The shared agreement is unchanged.')}, sessionId);
+        } else if (change === true) {
+          setNotice('ok', ${t('有私有候选待核对', 'Private proposal ready for review')}, current === page
+            ? ${t('点击「查看私有候选」比对原约定。', 'Select View private proposals to compare the original agreement.')}
+            : ${t('点击「刷新候选」查看最新内容。', 'Select Refresh proposals for the latest changes.')}, sessionId);
+        }
       }
       if (page.bindingChange || current !== page) return;
       const badge = document.getElementById('session-pull-status');
@@ -689,7 +697,8 @@ export const collabSessionPagesScript = localizedScript(t => `
         const open = canStart && element('button', 'link-button', ${t('启动 ', 'Start ')} + session.agent + ${t(' 拉取', ' pull')});
         const canReview = (codex || claude) && page.bindingSuffix && membership?.topics?.length && !sessionPaused(page) &&
           membership.groupId === state.activeGroupId && membership.membershipId;
-        const propose = canReview && canStart && element('button', 'link-button', ${t('启动并允许提案', 'Start with proposals')});
+        const propose = canReview && canStart && element('button', 'link-button', codex
+          ? ${t('启动并整理约定', 'Start with decision capture')} : ${t('启动并允许提案', 'Start with proposals')});
         const review = canReview && revisionButton('btn-view-proposals', ${t('查看私有候选', 'View private proposals')}, button => {
           if (state.stack.at(-1)?.page !== page || page.bindingChange || page.revision !== state.stateRevision || sessionPaused(page)) return;
           pushPage({ kind: 'privateProposals', version: page.revision, groupId: membership.groupId,
@@ -712,10 +721,12 @@ export const collabSessionPagesScript = localizedScript(t => `
           if (grant) {
             const until = !changed && page.pullStatus === 'connected' && page.proposalExpiresAtMs;
             grant.hidden = !until;
-            grant.textContent = !until ? '' : until <= Date.now() ? ${t('本窗口提案授权已到期。', 'Proposal access expired in this window.')}
-              : (codex && page.autoDetect
-                ? ${t('已开启提案和自动识别，截止时间 ', 'Proposals and detection end at ')}
-                : ${t('本窗口提案授权截止时间 ', 'Proposal access in this window ends at ')}) + formatTime(until, true);
+            grant.textContent = !until ? '' : until <= Date.now() ? ${t('本窗口授权已到期。', 'Proposal access expired in this window.')}
+              : (codex && page.autoDetect === 'local'
+                ? ${t('仅本地识别 · 不额外调用模型，截止时间 ', 'Local detection only · No extra model requests. Ends at ')}
+                : codex && page.autoDetect
+                  ? ${t('已开启提案和自动识别，截止时间 ', 'Proposals and detection end at ')}
+                  : ${t('本窗口提案授权截止时间 ', 'Proposal access in this window ends at ')}) + formatTime(until, true);
           }
           if (stop) stop.disabled = page.pullAction?.start === false || (busy && page.pullStatus !== 'connected');
           if (compact) {
@@ -748,7 +759,7 @@ export const collabSessionPagesScript = localizedScript(t => `
               page.updateBinding();
               if (state.stack.at(-1)?.page !== page) return;
               if (!res.ok) return setNotice('warn', ${t('请使用手工交接', 'Use a manual handoff')}, res.error.message, session.id);
-              if (withProposals) return setNotice('ok', ${t('已处理提案启动请求', 'Proposal launch processed')},
+              if (withProposals) return setNotice('ok', ${t('已处理启动请求', 'Launch processed')},
                 codex && page.autoDetect
                   ? ${t('请在新回合明确写出变更，例如「确认把 model.box 从 xywh 改成 xyxy」。完成后查看私有候选。', 'State the change in a new turn, e.g. “Confirmed: change model.box from xywh to xyxy”. Then view private proposals.')}
                   : ${t('让 ', 'Ask the ')} + session.agent + ${t(' 根会话用 propose_update 提交已确认的约定变更，再点「查看私有候选」核对。', ' root session to submit a confirmed change with propose_update. Select View private proposals to check it.')}, session.id);
@@ -773,7 +784,7 @@ export const collabSessionPagesScript = localizedScript(t => `
           const actions = element('div', 'btn-row');
           if (propose) {
             idBanner.append(element('div', 'field-hint', codex
-              ? ${t('提案默认关闭。可另选自动识别，仅检查本次授权后完成的新回合。最长 15 分钟，停止拉取即关闭。', 'Proposals are off by default. Optional detection checks only new, completed turns. Access lasts up to 15 minutes or until you stop the pull.')}
+              ? ${t('仅本地识别只检查授权后完成的新回合，不额外调用模型。提案默认关闭。最长 15 分钟，停止拉取即关闭。', 'Local detection checks only new, completed turns without extra model requests. Proposals are off by default. Access lasts up to 15 minutes or until you stop the pull.')}
               : ${t('提案默认关闭。单独确认后仅本次终端可提交，最长 15 分钟。停止拉取即关闭。', 'Proposals are off by default. Confirm separately for this terminal only, up to 15 minutes. Stop pull ends access.')}));
             actions.append(propose);
           }

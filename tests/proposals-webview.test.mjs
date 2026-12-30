@@ -82,7 +82,7 @@ test('M12 only bound, subscribed and active roots can launch with separate propo
 
 test('Codex detection requires a host grant and only updates the matching private review', async () => {
   const ui = await openMember({ agent: 'Codex' });
-  assert.match(ui.text(), /另选自动识别.*新回合/);
+  assert.match(ui.text(), /仅本地识别.*新回合.*不额外调用模型/);
   ui.click('btn-open-proposal-pull');
   assert.equal(ui.last()?.type, 'collab.openProposalPull');
   assert.deepEqual(ui.last()?.payload, scope);
@@ -113,6 +113,26 @@ test('Codex detection requires a host grant and only updates the matching privat
   assert.doesNotMatch(ui.text(), /已开启提案和自动识别/);
   assert.match(ui.text(), /本窗口提案授权截止时间/);
   assert.doesNotMatch(JSON.stringify([ui.messages, ui.saved]), /xyxy|autoDetect/);
+});
+
+test('local detection refreshes a corrected or withdrawn private review and clears stale actions', async () => {
+  const ui = await openMember({ agent: 'Codex' });
+  const status = { type: 'collab.pullStatus', sessionId: 's', pullStatus: 'connected', autoDetect: 'local',
+    proposalExpiresAtMs: Date.now() + 30000, pullVersion: 2 };
+  ui.receive(status);
+  assert.match(ui.text(), /仅本地识别 · 不额外调用模型/);
+  ui.click('btn-view-proposals');
+  await ui.reply({ proposals: [{ ...proposal, detected: true }] });
+  ui.click('btn-dismiss-proposal-candidate');
+  ui.receive({ ...status, pullVersion: 3, proposalSaved: 'corrected' });
+  assert.equal(ui.last()?.type, 'collab.listProposals');
+  assert.doesNotMatch(ui.text(), /xyxy/);
+  await ui.reply({ proposals: [{ ...proposal, id: 'new', after: 'cxcywh', detected: true }] });
+  assert.match(ui.text(), /cxcywh/);
+  ui.receive({ ...status, pullVersion: 4, proposalSaved: 'withdrawn' });
+  await ui.reply({ proposals: [] });
+  assert.doesNotMatch(ui.text(), /cxcywh/);
+  assert.match(ui.get('notice-slot')?.text ?? '', /已撤回私有候选/);
 });
 
 test('Codex proposals-only mode shows the root tool without claiming detection', async () => {
