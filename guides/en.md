@@ -124,13 +124,18 @@ Keep the sidebar visible until Codex connects. Hiding it during startup cancels 
 2. Click **Select file and pair**. Select `projects/<project>/<session-uuid>.jsonl` under `CLAUDE_CONFIG_DIR` or `~/.claude`. Verify the project and root session. Preview and approve the revisions.
 3. Close other clients using that session. Choose **Start Claude Code pull**, verify the executable and project, then ask the root session to call `get_context`. Temporary MCP and hook options apply to this launch. Subagents cannot read or acknowledge directly. The root session can still relay content it received.
 
-### Private proposals from Claude Code
+### Private proposals and decision detection
 
-**Off by default. The Marketplace release 0.1.0 does not include this option.** Pairing or starting a regular pull does not enable proposals or background reading of conversations.
+**Off by default. Marketplace 0.1.0 does not include this feature.** Open a paired, active Codex or Claude Code profile in a group on a trusted local Windows x64 project. Subscribe to the relevant topics. Linking a chat, pairing a thread or starting a regular pull does not enable detection.
 
-1. Use a paired, active Claude Code profile in a group. Subscribe to the relevant topics. Choose **Start with proposals** and confirm the project, group, session and topics. Access lasts up to 15 minutes in this terminal only. Reading shared revisions still requires separate approval.
-2. Ask the root session to call `propose_update` for a confirmed change to an existing agreement, such as switching `model.box` from `xywh` to `xyxy`. Include a short reference to the decision. Omit chat excerpts and credentials.
-3. Open **View private proposals** and refresh. Expand an item and check its base revision, prerequisites and original conversation. The tool reply does not confirm storage. The claims may be wrong. Publication remains manual. Dismissing an item clears its text and leaves the shared agreement intact.
+1. Close other clients using the thread. Choose **Start with proposals** and check the project, group, session and topics. Permission lasts up to 15 minutes on this connection. Reading shared revisions still requires separate approval.
+2. In Codex, choose **Proposals and auto-detection** to skip writing a proposal. For an existing `model.box` agreement with value `xywh`, send “Confirmed: change model.box from xywh to xyxy” as a new message in the terminal. Wait for the turn to finish.
+3. To use only the tool, choose **Proposals only** in Codex or approve proposals in Claude Code. Ask the root session to call `propose_update` with the confirmed change and a short reference. Omit chat excerpts and credentials. The reply does not confirm storage.
+4. Open **View private proposals** and select **Refresh proposals**. Check the base revision, prerequisites and original conversation. Detection always marks a change as critical. Codex submissions for the same agreement, base and values merge into one item. Dismissing it clears the text. **Publishing a shared revision remains manual.**
+
+Local rules recognize short keys or unique titles and values such as `xyxy`, `v2.1` or `0.75`. If the original agreement is a single value or an exact statement like “Use xywh”, “Final decision: model.box = xyxy” also works. Questions, suggestions, rejected changes, vague assent and mismatched previous values are skipped. Check the latest decision before publishing. Complex wording and subsequent reversals can lead to missed or incorrect proposals.
+
+Detection checks new entries from the end of the paired thread’s local log, even when the sidebar is hidden. It only extracts decisions from completed user turns in the root thread. It skips prior chats, assistant responses and tool output and makes no additional model calls. If the log is truncated or its identity is unclear, check the pairing or reconnect with **Proposals only**.
 
 New changes require a matching active agreement, subscriptions to all required topics and fewer than 20 visible proposals. Stopping the pull, closing the terminal, pausing or changing topics ends proposal access. Saved proposals stay in the local project database until dismissed or cleared by unpairing, replacing the pairing or leaving the group. Older backups may retain the text.
 
