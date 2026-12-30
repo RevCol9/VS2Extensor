@@ -79,11 +79,11 @@ test('M12 disconnect cancels only unsent proposals owned by the closing channel'
   const queued = [2, 3].map(index => connection.mutate('submitProposal', {
     ...event, eventId: 'toolu_' + index, proposal: { ...proposal, after: 'queued-' + index }
   }));
-  queued.push(connection.mutate('submitDecision', { ...channel, membershipId: 'm', eventId: 'decision.' + 'd'.repeat(64),
-    expiresAtMs, decision: { subject: 'model.box', before: 'xywh', after: 'xyxy' } }));
+  const decision = connection.mutate('submitDecision', { ...channel, membershipId: 'm', eventId: 'decision.' + 'd'.repeat(64),
+    expiresAtMs, decision: { subject: 'model.box', before: 'xywh', after: 'xyxy' } });
   const stop = connection.mutate('pull', { action: 'disconnect', ...channel });
 
-  for (const result of await Promise.all(queued)) {
+  for (const result of await Promise.all([...queued, decision])) {
     if (result.ok || result.code !== 'WORKER_CANCELLED') assert.fail('Expected cancellation before dispatch');
     assert.equal(result.outcome, undefined);
   }

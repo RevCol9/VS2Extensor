@@ -118,8 +118,8 @@ export interface CollabPullStatusMessage {
   pullStatus: PullStatus;
   pullVersion: number;
   proposalExpiresAtMs?: number;
-  autoDetect?: true;
-  proposalSaved?: true;
+  autoDetect?: true | 'local';
+  proposalSaved?: true | 'withdrawn' | 'corrected';
 }
 
 export type CollabSessionDetailData = Omit<SessionPage, 'pullBinding'> & {
@@ -129,7 +129,7 @@ export type CollabSessionDetailData = Omit<SessionPage, 'pullBinding'> & {
   pullStatus?: PullStatus;
   pullVersion?: number;
   proposalExpiresAtMs?: number;
-  autoDetect?: true;
+  autoDetect?: true | 'local';
 };
 
 export interface CollabRestorePreviewData {

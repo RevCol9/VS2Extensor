@@ -17,12 +17,12 @@ export interface ProposalScope {
 
 export interface ProposalGrant extends Pick<ProposalScope, 'membershipId' | 'expectedStateRevision'> {
   expiresAtMs: number;
-  autoDetect?: true;
+  autoDetect?: true | 'local';
   submit(eventId: string, proposal: ProposalInput): Promise<boolean>;
 }
 
 export interface ProposalPrompt extends Pick<ProposalScope, 'sessionName' | 'groupName' | 'topics'> {
-  approve(detection?: { home: string; onInvalid(): void }): Promise<ProposalGrant | undefined>;
+  approve(detection?: { home: string; localOnly?: true; onInvalid(): void }): Promise<ProposalGrant | undefined>;
 }
 
 export type OpenPull = (active: ActiveProjectBinding, binding: NativeSource & { id: string },
@@ -34,7 +34,7 @@ interface Channel {
   id: string;
   owner: string;
   proposalExpiresAtMs?: number;
-  autoDetect?: true;
+  autoDetect?: true | 'local';
 }
 
 // Only the window holding a live authenticated channel can assert "connected".
@@ -48,11 +48,11 @@ export class PullConnections {
   constructor(private readonly notify: (sessionId: string, status: PullStatus, version: number,
     proposals?: Pick<CollabPullStatusMessage, 'proposalExpiresAtMs' | 'autoDetect' | 'proposalSaved'>) => void) {}
 
-  private publish(sessionId: string, status: PullStatus, saved = false) {
+  private publish(sessionId: string, status: PullStatus, saved?: CollabPullStatusMessage['proposalSaved']) {
     const channel = this.channels.get(sessionId);
     const expires = channel?.proposalExpiresAtMs;
     this.notify(sessionId, status, ++this.version, expires && expires > Date.now() ? {
-      proposalExpiresAtMs: expires, ...(channel.autoDetect && { autoDetect: true }), ...(saved && { proposalSaved: true })
+      proposalExpiresAtMs: expires, ...(channel.autoDetect && { autoDetect: channel.autoDetect }), ...(saved && { proposalSaved: saved })
     } : undefined);
   }
 
@@ -111,8 +111,8 @@ export class PullConnections {
     // The launcher calls approve only after the native confirmation. A Webview request,
     // a paired session or a previous launch cannot create or extend this capability.
     let settle: ((connected: boolean) => void) | undefined;
-    const saved = () => {
-      if (this.channels.get(sessionId) === channel) this.publish(sessionId, 'connected', true);
+    const saved = (change: NonNullable<CollabPullStatusMessage['proposalSaved']> = true) => {
+      if (this.channels.get(sessionId) === channel) this.publish(sessionId, 'connected', change);
     };
     const approve: ProposalPrompt['approve'] = async detection => {
       if (!scope || (binding.adapterId !== 'codex' && binding.adapterId !== 'claude-code') ||
@@ -139,13 +139,13 @@ export class PullConnections {
           if (owns()) detection.onInvalid();
           return;
         }
-        channel.autoDetect = true;
+        channel.autoDetect = detection.localOnly ? 'local' : true;
       }
       return {
         expiresAtMs, membershipId: scope.membershipId, expectedStateRevision: scope.expectedStateRevision,
-        ...(channel.autoDetect && { autoDetect: true }),
+        ...(channel.autoDetect && { autoDetect: channel.autoDetect }),
         async submit(eventId, proposal) {
-          if (!isProposalInput(proposal) || !scope.topics.includes(proposal.topic) ||
+          if (detection?.localOnly || !isProposalInput(proposal) || !scope.topics.includes(proposal.topic) ||
               !await current() || !active.connection.isActive() || Date.now() >= expiresAtMs) return false;
           // Bound time in the worker queue as well as the lifetime of the terminal grant.
           const result = await active.connection.mutate('submitProposal', {
@@ -217,7 +217,7 @@ export class PullConnections {
       }
       const expires = channel?.proposalExpiresAtMs;
       return { pullStatus, pullVersion, ...(pullStatus === 'connected' && expires && expires > Date.now() &&
-        { proposalExpiresAtMs: expires, ...(channel.autoDetect && { autoDetect: true as const }) }) };
+        { proposalExpiresAtMs: expires, ...(channel.autoDetect && { autoDetect: channel.autoDetect }) }) };
     };
   }
 

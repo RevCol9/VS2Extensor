@@ -91,8 +91,9 @@ export async function startCodexTerminal(relay: string, active: ActiveProjectBin
   const en = dialogLanguage() === 'en';
   const action = prompt ? (en ? 'Proposals only' : '仅允许提案') : (en ? 'Open Codex terminal' : '打开 Codex 终端');
   const auto = en ? 'Proposals and auto-detection' : '提案并自动识别';
-  const title = prompt ? (en ? 'Allow this Codex root thread to pull approved updates and propose changes?'
-    : '允许此 Codex 根线程拉取已批准的更新并提交私有候选？') :
+  const local = en ? 'Local detection only' : '仅本地识别';
+  const title = prompt ? (en ? 'Allow this Codex root thread to pull approved updates and capture changes?'
+    : '允许此 Codex 根线程拉取已批准的更新并整理约定？') :
     (en ? 'Allow this Codex root thread to read approved updates on demand?' : '允许此 Codex 根线程按需读取已批准的更新？');
   const scope = prompt && [sanitizePreviewLabel(prompt.groupName), sanitizePreviewLabel(prompt.sessionName),
     prompt.topics.join(', ')].join(' · ');
@@ -101,8 +102,8 @@ export async function startCodexTerminal(relay: string, active: ActiveProjectBin
       'Workspace ' + active.rootFsPath, 'Thread ' + binding.nativeSessionId,
       ...(scope ? [
         'Group, session and topics — ' + scope,
-        'For up to 15 minutes, this terminal can submit changes to existing agreements for private review. Nothing is published.',
-        'Auto-detection also reads new entries appended to this thread’s local log while connected, even with the sidebar hidden. It looks for explicit user decisions in completed turns. Stop pull ends access.'
+        'For up to 15 minutes, changes to existing agreements go to private review. Nothing is published. Only proposal modes let Codex submit changes.',
+        'Both detection modes read new entries in this thread’s local log while connected, even with the sidebar hidden. They check completed turns for explicit user decisions. Local detection adds no model requests or proposal tool. Stop pull ends access.'
       ] : []),
       'Stop using this thread in other windows first. The local Codex CLI will resume the thread and replace the previous connection for this profile.',
       'Codex uses its own account, network and history. Calling get_context may add approved content to the conversation and send it to the model.',
@@ -112,21 +113,21 @@ export async function startCodexTerminal(relay: string, active: ActiveProjectBin
       ...(scope ? [
         '协作组、会话和主题　' + scope,
         '仅本次终端，最长 15 分钟。已有约定的变更只生成私有候选，不会自动发布。',
-        '选择「提案并自动识别」还会读取此线程本机日志的新增部分，在回合完成后识别用户明确确认的变更。隐藏侧栏仍生效，停止拉取即可撤销。'
+        '仅本地识别不增加模型请求，也不提供提案工具。两种识别方式都会读取此线程本机日志的新增部分，在回合完成后识别用户明确确认的变更。隐藏侧栏仍生效，停止拉取即可撤销。'
       ] : []),
       '将启动本机 Codex CLI 并恢复该线程，接替此档案的旧连接。请先停止其他窗口对同一线程的操作。',
       'Codex 会使用自己的登录状态、网络和历史记录。调用 get_context 后，已批准的内容可能进入对话并发往模型。',
       '仅为本次启动添加工具，不修改配置。连接建立后，隐藏侧栏仍可拉取和回执。关闭终端或选择「停止拉取」可断开连接。'
     ]).join('\n')
-  }, action, ...(prompt ? [auto] : []));
-  const detect = !!prompt && choice === auto;
+  }, ...(prompt ? [local, action, auto] : [action]));
+  const detect = !!prompt && (choice === auto || choice === local);
   if ((!detect && choice !== action) || signal.aborted || !await current() || signal.aborted) return false;
   if (prompt) {
     const check = await codexLaunch(binding);
     if (check?.home !== home || check.executable !== executable || signal.aborted) return false;
   }
   const grant = await prompt?.approve(detect ? {
-    home,
+    home, ...(choice === local && { localOnly: true as const }),
     onInvalid() {
       void vscode.window.showWarningMessage(en
         ? 'Extensor stopped automatic detection. Check the thread and pairing. For large or ambiguous histories, reconnect with Proposals only.'

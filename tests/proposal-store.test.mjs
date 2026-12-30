@@ -74,6 +74,62 @@ function codexRoot(t) {
   return { ...fixture, detected, auto };
 }
 
+test('local detection cannot accept a tool proposal, even for the verified owner', t => {
+  const { store, channel, revision, event, detected, list } = codexRoot(t);
+  assert.equal(ok(store.pull({ action: 'connect', ...channel,
+    proposalGrant: { ...grant(revision()), autoDetect: 'local' } })).data, true);
+  assert.equal(ok(store.submitProposal(event)).data, false);
+  assert.equal(ok(store.submitDecision(detected)).data, true);
+  assert.equal(list()[0].detected, true);
+});
+
+test('corrections use the original base and retire only this grant’s candidate without reviving replay', t => {
+  const { store, db, auto, revision, list, detected, event } = codexRoot(t);
+  assert.equal(auto(), true);
+  const initial = revision();
+  /** @param {string} key @param {import('../src/collaboration/domain/decision').Decision} decision */
+  const send = (key, decision) => ok(store.submitDecision({ ...detected, decision, eventId: 'decision.' + key.repeat(64) })).data;
+  const { subject } = detected.decision;
+  assert.equal(send('a', detected.decision), true);
+  const first = list()[0];
+  const correction = { subject, previousEvent: detected.eventId, after: 'cxcywh' };
+  assert.equal(send('b', { ...correction, previousEvent: 'decision.' + '0'.repeat(64) }), false);
+  assert.equal(send('b', correction), 'corrected');
+  assert.equal(send('c', { subject, previousEvent: detected.eventId, withdraw: true }), false);
+  assert.equal(send('a', detected.decision), false);
+  assert.equal(ok(store.submitProposal(event)).data, false);
+  assert.deepEqual(list().map(p => [p.before, p.after, p.baseSeq]), [['xywh', 'cxcywh', 3]]);
+  assert.equal(send('c', { subject, before: 'cxcywh', after: 'ltrb' }), 'corrected');
+  assert.equal(send('d', { subject, after: 'xywh' }), 'withdrawn');
+  assert.deepEqual(list(), []);
+  assert.equal(send('e', detected.decision), true);
+  assert.notEqual(list()[0].id, first.id);
+  assert.equal(ok(store.dismissProposal({ ...scope, id: first.id, expectedStateRevision: initial })).data, false);
+  assert.equal(send('d', { subject, withdraw: true }), false);
+  assert.equal(send('f', { subject, withdraw: true }), 'withdrawn');
+  assert.deepEqual(list(), []);
+  assert.equal(revision(), initial);
+  assert.doesNotMatch(JSON.stringify(db.prepare('SELECT payload FROM private_proposals').all()), /xyxy|xywh|model.box/);
+});
+
+test('withdrawal ignores tool-only entries and prior connections, and failed writes keep the previous text', t => {
+  const { store, db, auto, revision, list, detected, event, channel } = codexRoot(t);
+  assert.equal(auto(), true);
+  const cancel = { ...detected, eventId: 'decision.' + 'b'.repeat(64),
+    decision: /** @type {const} */ ({ subject: 'model.box', withdraw: true }) };
+  assert.equal(ok(store.submitProposal({ ...event, proposal: { ...proposal, after: 'extra' } })).data, true);
+  assert.equal(ok(store.submitDecision(cancel)).data, false);
+  assert.equal(ok(store.submitDecision(detected)).data, true);
+  db.exec("CREATE TEMP TRIGGER fail_event BEFORE INSERT ON proposal_events BEGIN SELECT RAISE(ABORT, 'interrupted'); END");
+  assert.equal(store.submitDecision(cancel).ok, false);
+  db.exec('DROP TRIGGER fail_event');
+  const owner = 'replacement';
+  assert.equal(ok(store.pull({ action: 'connect', ...channel, owner,
+    proposalGrant: { ...grant(revision()), autoDetect: 'local' } })).data, true);
+  assert.equal(ok(store.submitDecision({ ...cancel, owner })).data, false);
+  assert.deepEqual(list().map(p => p.after), ['extra', 'xyxy']);
+});
+
 test('Codex proposals and detection need separate live consent tied to the local root and its owner', t => {
   const { db, store, channel, event, detected, list, revision, approve, auto } = codexRoot(t);
   const input = { ...event, eventId: 'call_first' };
@@ -262,7 +318,7 @@ test('an explicit decision can omit the old value only for one exact current dec
   const { store, auto, detected, list } = codexRoot(t);
   assert.equal(auto(), true);
   const decision = recognizeDecision('检测框格式最终确定为 xyxy。');
-  assert.ok(decision && !decision.before);
+  assert.ok(decision && !('withdraw' in decision) && !decision.before);
   let seq = 3;
   const skipped = ['禁止使用xywh', '旧格式为 xywh', '检测框格式为 xywh 或 cxcywh', '检测框格式为xywh但已废弃',
     '检测框格式为 xywh\n其他说明', '检测框格式为 xyxy', 'model.boxis xywh', 'Use xywh if ready'];

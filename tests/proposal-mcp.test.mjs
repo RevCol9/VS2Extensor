@@ -125,6 +125,16 @@ test('M12 default Claude and Codex launches omit and reject the proposal tool', 
   }
 });
 
+test('local detection uses ordinary pull tools and refuses direct proposal calls', windows, async t => {
+  const submit = t.mock.fn(async () => true);
+  const valid = { ...scope, expiresAtMs: Date.now() + 60_000, autoDetect: /** @type {const} */ ('local') };
+  const { commands, send } = await channel(t, { ...valid, submit }, false);
+  assert.deepEqual(commands, [{ action: 'connect', bindingId: 'bound', owner: 'test-owner', proposalGrant: valid }]);
+  assert.deepEqual(await send('tools/list'), toolList);
+  assert.deepEqual(await send('tools/call', codexCall('call_A')), { content: [] });
+  assert.equal(submit.mock.callCount(), 0);
+});
+
 test('M12 authorized Codex roots submit once per call and the worker only receives the grant scope', windows, async t => {
   const submit = t.mock.fn(async (/** @type {string} */ _eventId, /** @type {object} */ _input) => false);
   const valid = { ...scope, expiresAtMs: Date.now() + 60_000 };

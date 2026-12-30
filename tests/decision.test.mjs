@@ -1,8 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isDecision, isSensitiveDecisionField, recognizeDecision } from '../src/collaboration/domain/decision';
+import { isDecision, isSensitiveDecisionField, recognizeDecision, recognizeFollowup } from '../src/collaboration/domain/decision';
 
 const change = { subject: 'model.box', before: 'xywh', after: 'xyxy' };
+
+test('corrections and withdrawals require an explicit target or an immediate decision reference', () => {
+  const subject = 'model.box';
+  const previousEvent = 'decision.' + 'a'.repeat(64);
+  for (const text of ['更正：把 model.box 改用 cxcywh', 'Correction: model.box = cxcywh']) {
+    assert.deepEqual(recognizeDecision(text), { subject, after: 'cxcywh' });
+  }
+  for (const text of ['先不改 model.box 了', '撤销 model.box 的变更', 'Cancel the change to model.box']) {
+    assert.deepEqual(recognizeDecision(text), { subject, withdraw: true });
+  }
+  for (const text of ['刚才说错了，改用 cxcywh', 'Correction: use cxcywh']) {
+    assert.equal(recognizeDecision(text), undefined);
+    assert.deepEqual(recognizeFollowup(text, subject, previousEvent), { subject, after: 'cxcywh', previousEvent });
+  }
+  assert.deepEqual(recognizeFollowup('撤销刚才的决定', subject, previousEvent), { subject, withdraw: true, previousEvent });
+  for (const text of ['算了', '先不改了', '撤销刚才的决定？', '刚才说错了，改用 apiKey', '撤销 api.token 的变更',
+    '取消 model.box 的变更吗', '考虑撤回 model.box 的变更', '刚才说错了，改用 xywh\n先等等']) {
+    assert.equal(recognizeDecision(text), undefined, text);
+    assert.equal(recognizeFollowup(text, subject, previousEvent), undefined, text);
+  }
+  assert.equal(isDecision({ subject, withdraw: true, after: 'foo' }), false);
+  assert.equal(isDecision({ subject, withdraw: true, previousEvent: 'fake' }), false);
+});
 
 test('only a standalone, explicit change in a completed user message is actionable', () => {
   const messages = ['考虑改用 xyxy', '这个提议先否决，继续用 xywh', '确认把 model.box 从 xywh 改成 xyxy。'];

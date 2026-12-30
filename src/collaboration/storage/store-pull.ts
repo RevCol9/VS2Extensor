@@ -24,7 +24,7 @@ interface ProposalGrant {
 
 export type PullAction =
   | Settlement
-  | { action: 'connect'; adapterId?: never; proposalGrant?: ProposalGrant & { autoDetect?: true } }
+  | { action: 'connect'; adapterId?: never; proposalGrant?: ProposalGrant & { autoDetect?: true | 'local' } }
   | { action: 'connect'; adapterId: 'claude-code'; proposalGrant?: ProposalGrant }
   | { action: 'disconnect' }
   | { action: 'claim'; tokens: number; deadline: number }
@@ -42,7 +42,7 @@ export function isPullCommand(value: Record<string, unknown>): value is PullComm
     const grant = value.proposalGrant;
     if (size !== (claude ? 5 : 4) || !grant || typeof grant !== 'object' || Array.isArray(grant)) return false;
     const auto = 'autoDetect' in grant;
-    return (!auto || !claude && grant.autoDetect === true) && Object.keys(grant).length === (auto ? 4 : 3) &&
+    return (!auto || !claude && (grant.autoDetect === true || grant.autoDetect === 'local')) && Object.keys(grant).length === (auto ? 4 : 3) &&
       'membershipId' in grant && isOpaqueId(grant.membershipId) &&
       'expectedStateRevision' in grant && isTimestamp(grant.expectedStateRevision) &&
       'expiresAtMs' in grant && isTimestamp(grant.expiresAtMs);
@@ -190,7 +190,7 @@ export function runPull(ctx: StoreContext, projectId: string, revision: number, 
     db.prepare('DELETE FROM proposal_grants WHERE binding_id = ?').run(bindingId);
     if (grant) {
       db.prepare('INSERT INTO proposal_grants (binding_id, store_id, group_id, member_id, expires_ms) VALUES (?, ?, ?, ?, ?)')
-        .run(bindingId, proposalStoreId(ctx.storeId, 'autoDetect' in grant && grant.autoDetect === true),
+        .run(bindingId, proposalStoreId(ctx.storeId, !input.adapterId && input.proposalGrant?.autoDetect),
           row.group_id, grant.membershipId, grant.expiresAtMs);
     }
     db.prepare('UPDATE bindings SET pull_owner = ? WHERE id = ?').run(owner, bindingId);

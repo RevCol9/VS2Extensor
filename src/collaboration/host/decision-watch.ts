@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { watchCodexDecisions } from '../adapters/codex-decisions';
 import { findRollouts } from '../adapters/codex-discovery';
 import { currentUser, rolloutPath } from '../adapters/codex-file';
-import { recognizeDecision } from '../domain/decision';
+import { recognizeDecision, recognizeFollowup } from '../domain/decision';
 import type { ActiveProjectBinding } from './handlers';
 
 interface Detection {
@@ -17,7 +17,7 @@ interface Detection {
   connected: Promise<boolean>;
   current(): Promise<boolean>;
   onInvalid(): void;
-  onSaved(): void;
+  onSaved(change: true | 'withdrawn' | 'corrected'): void;
 }
 
 // Start at EOF before launching the CLI. A fast first turn can arrive during the
@@ -36,10 +36,14 @@ export async function observeDecisions(options: Detection) {
     if (!mine && !signal.aborted) options.onInvalid();
     return mine && !signal.aborted && await current();
   }
+  let last: { sequence: number; subject: string; eventId: string } | undefined;
   return watchCodexDecisions({
     home, file, root, threadId, expiresAtMs, signal, current, beforeRead, onInvalid: options.onInvalid,
-    async onTurn(turnId, text) {
-      const decision = recognizeDecision(text);
+    async onTurn(turnId, text, sequence) {
+      // A skipped, aborted or unrelated turn breaks any implicit reference.
+      const previous = last && last.sequence + 1 === sequence ? last : undefined;
+      last = undefined;
+      const decision = (previous && recognizeFollowup(text, previous.subject, previous.eventId)) ?? recognizeDecision(text);
       if (!decision || signal.aborted || Date.now() >= expiresAtMs) return;
       if (!await current()) return options.onInvalid();
       if (signal.aborted || Date.now() >= expiresAtMs) return;
@@ -49,7 +53,10 @@ export async function observeDecisions(options: Detection) {
       }, eventId, 4000);
       if (signal.aborted) return;
       if (!result.ok || !await current()) options.onInvalid();
-      else if (result.data) options.onSaved();
+      else if (result.data) {
+        if (result.data !== 'withdrawn') last = { sequence, subject: decision.subject, eventId };
+        options.onSaved(result.data);
+      }
     }
   });
 }

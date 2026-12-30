@@ -18,8 +18,8 @@ export const approvalBinding = `(${codexBinding} OR ${localClaudeRoot})`;
 
 // A store instance owns a different grant for each permission level. The
 // scopes share v13's store_id slot and expire together with the connection.
-export function proposalStoreId(storeId: string, autoDetect = false) {
-  return autoDetect ? 'decision:' + storeId : storeId;
+export function proposalStoreId(storeId: string, autoDetect: boolean | 'local' = false) {
+  return autoDetect === 'local' ? 'local-decision:' + storeId : autoDetect ? 'decision:' + storeId : storeId;
 }
 
 export interface NativeSource {

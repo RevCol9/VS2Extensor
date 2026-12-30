@@ -101,7 +101,7 @@ interface PullOptions {
     membershipId: string;
     expectedStateRevision: number;
     expiresAtMs: number;
-    autoDetect?: true;
+    autoDetect?: true | 'local';
     submit(eventId: string, proposal: ProposalInput): Promise<boolean>;
   };
   owner?: string;
@@ -139,7 +139,7 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
   const proofs = options.claudeRoot === undefined ? undefined : createClaudeProofs(options.threadId, options.claudeRoot);
   const grant = proofs && options.proposalGrant?.autoDetect ? undefined : options.proposalGrant;
   const currentGrant = proposalWindow(grant);
-  const codexCalls = !proofs && grant ? new Set<string>() : undefined;
+  const codexCalls = !proofs && grant && grant.autoDetect !== 'local' ? new Set<string>() : undefined;
   const hookTicket = proofs && randomUUID();
   const hookPeers = new Set<Socket>();
   const owner = options.owner ?? randomUUID();
@@ -248,7 +248,7 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
   let initialized = false;
   let busy = false;
   async function propose(id: unknown, eventId: string, proposal: ProposalInput) {
-    if (busy || !grant || !currentGrant() || !usable()) return reply(id, empty);
+    if (busy || !grant || grant.autoDetect === 'local' || !currentGrant() || !usable()) return reply(id, empty);
     busy = true;
     try {
       if (!await options.current() || !usable() || !currentGrant()) return reply(id, empty);
@@ -301,7 +301,7 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     }
     if (!initialized) return reply(id, null, -32600);
     if (method === 'ping') return reply(id, {});
-    if (method === 'tools/list') return reply(id, currentGrant() ? proposalTools : toolList);
+    if (method === 'tools/list') return reply(id, currentGrant() && grant?.autoDetect !== 'local' ? proposalTools : toolList);
     if (method !== 'tools/call') return reply(id, null, -32601);
     if (proofs) {
       if (!proofs.consume(params)) return reply(id, empty);

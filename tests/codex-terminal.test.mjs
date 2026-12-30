@@ -213,7 +213,7 @@ function proposalLaunch(t) {
 }
 
 test('M12 native Codex consent separates proposal submission from watching completed turns', async t => {
-  for (const auto of [false, true]) {
+  for (const auto of [false, true, 'local']) {
     const { h, scope, pulls, statuses, start } = proposalLaunch(t);
     const language = auto ? 'zh-CN' : 'en';
     Object.assign(h.vscode.workspace, { getConfiguration: () => ({ get: () => language }) });
@@ -226,13 +226,14 @@ test('M12 native Codex consent separates proposal submission from watching compl
       modal = options.modal;
       detail = options.detail;
       choices = actions;
-      return choices[auto ? 1 : 0];
+      return choices[auto === 'local' ? 0 : auto ? 2 : 1];
     };
     const opening = start();
     await h.handshake();
     assert.equal(await opening, 'connected');
     assert.equal(modal, true);
-    assert.deepEqual(choices, auto ? ['仅允许提案', '提案并自动识别'] : ['Proposals only', 'Proposals and auto-detection']);
+    assert.deepEqual(choices, auto ? ['仅本地识别', '仅允许提案', '提案并自动识别']
+      : ['Local detection only', 'Proposals only', 'Proposals and auto-detection']);
     for (const label of ['project', binding.nativeSessionId, scope.groupName, scope.sessionName, 'model, api', '15']) {
       assert.ok(detail.includes(label), label);
     }
@@ -242,7 +243,7 @@ test('M12 native Codex consent separates proposal submission from watching compl
     const command = h.commands[0];
     assert.ok(command.action === 'connect' && !command.adapterId && command.proposalGrant);
     const grant = command.proposalGrant;
-    assert.equal(grant.autoDetect, auto ? true : undefined);
+    assert.equal(grant.autoDetect, auto || undefined);
     assert.equal(grant.membershipId, scope.membershipId);
     assert.equal(grant.expectedStateRevision, scope.expectedStateRevision);
     const remaining = grant.expiresAtMs - Date.now();
@@ -273,7 +274,7 @@ test('M12 native Codex consent separates proposal submission from watching compl
 test('expiring proposal consent clears the sidebar grant and leaves the pull connected', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { h, statuses, pulls, start } = proposalLaunch(t);
-  h.vscode.window.showWarningMessage = (_title, _options, _only, auto) => auto;
+  h.vscode.window.showWarningMessage = (_title, _options, _local, _only, auto) => auto;
   const opening = start();
   await h.handshake();
   assert.equal(await opening, 'connected');
@@ -290,12 +291,12 @@ test('M12 cancellation, stale scope, lost trust or an invalid Codex log cannot f
     if (reason === 'old revision') scope.expectedStateRevision++;
     if (reason === 'missing log') h.observer.available = false;
     const messages = /** @type {string[]} */ ([]);
-    h.vscode.window.showWarningMessage = (title, options, _only, auto) => {
+    h.vscode.window.showWarningMessage = (title, options, local) => {
       if (!options) { messages.push(title); return; }
       if (reason === 'cancel') return;
       if (reason === 'untrusted') h.vscode.workspace.isTrusted = false;
       if (reason === 'stopped') pulls.stop('A');
-      return auto;
+      return local;
     };
     assert.equal(await start(async () => reason !== 'changed project'), reason === 'stopped' ? 'cancelled' : 'unavailable', reason);
     assert.equal(h.observer.requests.length, reason === 'missing log' ? 1 : 0, reason);
