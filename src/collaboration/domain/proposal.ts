@@ -23,6 +23,8 @@ export interface PrivateProposal extends ProposalInput {
   createdAtMs: number;
   requiresSeqs: number[];
   stale: boolean;
+  /** Derived from a local Codex user turn, never supplied by a tool. */
+  detected?: true;
 }
 
 const allowed = (values: readonly string[]) => ({ type: 'string', enum: values });
