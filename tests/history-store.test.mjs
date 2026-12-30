@@ -6,7 +6,7 @@ import { join as pathJoin } from 'node:path';
 import { tmpdir } from 'node:os';
 import { MIGRATIONS, runMigrations, readUserVersion } from '../src/collaboration/storage/migrations';
 import { CollaborationStore } from '../src/collaboration/storage/store';
-import { ensureCollaborationStorage } from '../src/collaboration/storage/paths';
+import { backupProject, ensureCollaborationStorage } from '../src/collaboration/storage/paths';
 import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
 
 const projectId = 'b'.repeat(64);
@@ -227,6 +227,41 @@ test('older chats get exact active gaps and a stale draft cannot replace a newer
   success(store.publishRevision({ ...revision, requestId: 'private', status: 'review', subject: 'private' }));
   const hidden = store.getRevisionHead('g', 'private', 's', 'm', claude);
   assert.ok(!hidden.ok && hidden.code === 'NOT_AUTHORIZED');
+});
+
+test('a second window waits for a slow v11 backup without making a second snapshot', async t => {
+  const dataRoot = await mkdtemp(pathJoin(tmpdir(), 'extensor-upgrade-'));
+  t.after(() => rm(dataRoot, { recursive: true, force: true }));
+  const path = await ensureCollaborationStorage({ projectId, dataRoot });
+  if (!path.ok) assert.fail(path.message);
+  const client = new CollaborationWorkerClient(pathJoin(process.cwd(), 'dist', 'collaboration-worker.cjs'));
+  const first = new DatabaseSync(path.databasePath);
+  try {
+    assert.ok(runMigrations(first, projectId, { migrations: MIGRATIONS.slice(0, 11) }).ok);
+    first.exec("INSERT INTO groups VALUES ('g', 'Existing')");
+    /** @type {Promise<Awaited<ReturnType<CollaborationWorkerClient['open']>>>[]} */
+    const competing = [];
+    const migration = runMigrations(first, projectId, {
+      backup(version) {
+        // Start a real second Worker while the first window holds the migration
+        // write lock. Simulate a backup slower than the normal 1 s write timeout.
+        competing.push(client.open(dataRoot, projectId));
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1800);
+        backupProject(DatabaseSync, path, version);
+      }
+    });
+    if (!migration.ok) assert.fail(migration.message);
+    assert.equal(competing.length, 1);
+    const result = await competing[0];
+    if (!result.ok) assert.fail(JSON.stringify(result));
+    assert.deepEqual(success(await result.data.query('listGroups')).data, [{ id: 'g', name: 'Existing' }]);
+    const backups = await readdir(pathJoin(path.projectDirectory, 'backups'));
+    assert.equal(backups.length, 1);
+    assert.match(backups[0], /^v11-/);
+  } finally {
+    first.close();
+    await client.dispose();
+  }
 });
 
 test('two windows migrate v11 with one backup and serialize history joins and replacements', async t => {

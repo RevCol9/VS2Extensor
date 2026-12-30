@@ -132,7 +132,10 @@ export async function openCollaborationStore(
     database = new sqlite.DatabaseSync(storagePath.databasePath, {
       enableForeignKeyConstraints: true
     });
-    database.exec(`PRAGMA busy_timeout = ${timeout}`);
+    // A competing opener holds BEGIN IMMEDIATE across backup and schema checks.
+    // Wait for that transaction in SQLite, without replaying migration side effects.
+    const migrationTimeout = options.busyTimeoutMs ?? 8_000;
+    database.exec(`PRAGMA busy_timeout = ${migrationTimeout}`);
     const foreignKeys = database.prepare('PRAGMA foreign_keys').get() as
       { foreign_keys?: unknown } | undefined;
     if (Number(foreignKeys?.foreign_keys) !== 1) {
@@ -147,6 +150,8 @@ export async function openCollaborationStore(
       database.close();
       return migration;
     }
+
+    if (migrationTimeout !== timeout) database.exec(`PRAGMA busy_timeout = ${timeout}`);
 
     // A journal change persists on disk. Only verified projects may enter WAL mode.
     const deadline = Date.now() + timeout;
