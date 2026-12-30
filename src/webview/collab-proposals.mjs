@@ -13,7 +13,8 @@ export const collabProposalsScript = localizedScript(t => `
       const refresh = revisionButton('btn-refresh-proposals', ${t('刷新候选', 'Refresh proposals')}, () => load(), 'link-button');
       actions.append(count, refresh);
       banner.append(element('div', 'banner-title', page.groupName + ' · ' + page.name + ' #' + shortId(sessionId)),
-        element('div', 'field-hint', ${t('仅自己可见，尚未发布。以下内容来自 Claude Code 根会话，变更和证据均未经核实。请对照原始记录核对。', 'Private and unpublished. Changes and evidence submitted by the Claude Code root session are unverified. Check the original record.')}));
+        element('div', 'field-hint', (page.agent === 'Codex' ? 'Codex' : 'Claude Code') + ' · ' +
+          ${t('仅自己可见，尚未发布。变更和证据均未经核实，请对照原始记录核对。', 'Private and unpublished. Changes and evidence are unverified. Check the original record.')}));
       const list = element('div', 'content');
       list.id = 'private-proposals';
       collabMain.append(pageHeader(${t('私有候选', 'Private proposals')}, focusHeading), banner, actions, list);
@@ -23,6 +24,7 @@ export const collabProposalsScript = localizedScript(t => `
 
       async function load(id) {
         if (!current() || refresh.disabled) return;
+        if (state.notice?.sessionId === sessionId) setNotice(null);
         refresh.disabled = true;
         list.replaceChildren();
         count.textContent = id ? ${t('正在清除候选…', 'Clearing proposal…')} : ${t('正在读取候选…', 'Loading proposals…')};
@@ -59,7 +61,8 @@ export const collabProposalsScript = localizedScript(t => `
     function proposalCard(groupId, item, dismiss) {
       const card = element('details', 'card proposal');
       const summary = element('summary');
-      summary.append(element('span', 'row-title', item.title));
+      summary.append(element('span', 'row-title', item.title), element('span', 'tag', item.detected === true
+        ? ${t('自动识别', 'Detected from user turn')} : ${t('根会话提案', 'Root proposal')}));
       if (item.risk === 'critical') summary.append(element('span', 'tag critical', ${t('关键变更', 'Critical change')}));
       if (item.stale) summary.append(element('span', 'tag error', ${t('已过时', 'Outdated')}));
       summary.append(element('span', 'field-hint', item.subject + ' · ' + topicLabel(item.topic) + ' · ' + formatTime(item.createdAtMs)));

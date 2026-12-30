@@ -355,13 +355,14 @@ export const collabSessionPagesScript = localizedScript(t => `
     ]);
 
     // Channel events can overtake a detail read without changing the profile revision.
-    function mergePullStatus(target, { pullStatus, pullVersion, proposalExpiresAtMs }) {
+    function mergePullStatus(target, { pullStatus, pullVersion, proposalExpiresAtMs, autoDetect }) {
       if (!PULL_LABELS.has(pullStatus) || !Number.isSafeInteger(pullVersion) ||
           pullVersion < 0 || pullVersion <= (target.pullVersion ?? -1)) return false;
       target.pullStatus = pullStatus;
       target.pullVersion = pullVersion;
       target.proposalExpiresAtMs = pullStatus === 'connected' && Number.isSafeInteger(proposalExpiresAtMs)
         ? proposalExpiresAtMs : undefined;
+      target.autoDetect = Boolean(target.proposalExpiresAtMs && autoDetect === true);
       return true;
     }
 
@@ -382,6 +383,12 @@ export const collabSessionPagesScript = localizedScript(t => `
       const current = state.stack.at(-1)?.page;
       if (current?.kind === 'privateProposals' && current.sessionId === sessionId && page.pullStatus === 'unknown') {
         return renderWorkspace();
+      }
+      if (message.proposalSaved === true && page.proposalExpiresAtMs > Date.now() &&
+          (current === page || (current?.kind === 'privateProposals' && current.sessionId === sessionId))) {
+        setNotice('ok', ${t('有私有候选待核对', 'Private proposal ready for review')}, current === page
+          ? ${t('点击「查看私有候选」比对原约定。', 'Select View private proposals to compare the original agreement.')}
+          : ${t('点击「刷新候选」查看最新内容。', 'Select Refresh proposals for the latest changes.')}, sessionId);
       }
       if (page.bindingChange || current !== page) return;
       const badge = document.getElementById('session-pull-status');
@@ -429,6 +436,7 @@ export const collabSessionPagesScript = localizedScript(t => `
         bindingChange: undefined,
         pullStatus: bindingSuffix ? 'unknown' : undefined,
         proposalExpiresAtMs: undefined,
+        autoDetect: false,
         pullVersion: undefined
       };
       if (bindingSuffix) {
@@ -439,6 +447,7 @@ export const collabSessionPagesScript = localizedScript(t => `
           // Retain the version floor, never the previous binding's channel.
           page.pullStatus = 'unknown';
           page.proposalExpiresAtMs = undefined;
+          page.autoDetect = false;
         }
       }
       return page;
@@ -652,6 +661,7 @@ export const collabSessionPagesScript = localizedScript(t => `
               page.compactAvailable = undefined;
               page.pullStatus = 'unknown';
               page.proposalExpiresAtMs = undefined;
+              page.autoDetect = false;
               page.pullAction = undefined;
               if (state.stack.at(-1)?.page === page) {
                 document.getElementById('session-binding')?.replaceWith(renderSessionBinding(page));
@@ -677,15 +687,15 @@ export const collabSessionPagesScript = localizedScript(t => `
         }
         // Pausing receipt or losing the launcher must not strand a live channel.
         const open = canStart && element('button', 'link-button', ${t('启动 ', 'Start ')} + session.agent + ${t(' 拉取', ' pull')});
-        const canReview = claude && page.bindingSuffix && membership?.topics?.length && !sessionPaused(page) &&
+        const canReview = (codex || claude) && page.bindingSuffix && membership?.topics?.length && !sessionPaused(page) &&
           membership.groupId === state.activeGroupId && membership.membershipId;
         const propose = canReview && canStart && element('button', 'link-button', ${t('启动并允许提案', 'Start with proposals')});
         const review = canReview && revisionButton('btn-view-proposals', ${t('查看私有候选', 'View private proposals')}, button => {
           if (state.stack.at(-1)?.page !== page || page.bindingChange || page.revision !== state.stateRevision || sessionPaused(page)) return;
           pushPage({ kind: 'privateProposals', version: page.revision, groupId: membership.groupId,
-            membershipId: membership.membershipId, sessionId: session.id, name: session.name, groupName: membership.groupName }, button);
+            membershipId: membership.membershipId, sessionId: session.id, agent: session.agent, name: session.name, groupName: membership.groupName }, button);
         }, 'link-button');
-        const grant = claude && page.bindingSuffix && element('div', 'field-hint');
+        const grant = (codex || claude) && page.bindingSuffix && element('div', 'field-hint');
         const stop = page.bindingSuffix && (claude || canStart || page.pullStatus === 'connected' || page.pullAction) &&
           element('button', 'link-button', ${t('停止拉取', 'Stop pull')});
         const compact = codex && page.compactAvailable === true && page.bindingSuffix && session.mode !== 'paused' &&
@@ -703,7 +713,9 @@ export const collabSessionPagesScript = localizedScript(t => `
             const until = !changed && page.pullStatus === 'connected' && page.proposalExpiresAtMs;
             grant.hidden = !until;
             grant.textContent = !until ? '' : until <= Date.now() ? ${t('本窗口提案授权已到期。', 'Proposal access expired in this window.')}
-              : ${t('本窗口提案授权截止时间 ', 'Proposal access in this window ends at ')} + formatTime(until, true);
+              : (codex && page.autoDetect
+                ? ${t('已开启提案和自动识别，截止时间 ', 'Proposals and detection end at ')}
+                : ${t('本窗口提案授权截止时间 ', 'Proposal access in this window ends at ')}) + formatTime(until, true);
           }
           if (stop) stop.disabled = page.pullAction?.start === false || (busy && page.pullStatus !== 'connected');
           if (compact) {
@@ -737,7 +749,9 @@ export const collabSessionPagesScript = localizedScript(t => `
               if (state.stack.at(-1)?.page !== page) return;
               if (!res.ok) return setNotice('warn', ${t('请使用手工交接', 'Use a manual handoff')}, res.error.message, session.id);
               if (withProposals) return setNotice('ok', ${t('已处理提案启动请求', 'Proposal launch processed')},
-                ${t('让 Claude Code 根会话用 propose_update 提交已确认的约定变更，再点「查看私有候选」核对。', 'Ask the Claude Code root session to submit a confirmed change with propose_update. Select View private proposals to check it.')}, session.id);
+                codex && page.autoDetect
+                  ? ${t('请在新回合明确写出变更，例如「确认把 model.box 从 xywh 改成 xyxy」。完成后查看私有候选。', 'State the change in a new turn, e.g. “Confirmed: change model.box from xywh to xyxy”. Then view private proposals.')}
+                  : ${t('让 ', 'Ask the ')} + session.agent + ${t(' 根会话用 propose_update 提交已确认的约定变更，再点「查看私有候选」核对。', ' root session to submit a confirmed change with propose_update. Select View private proposals to check it.')}, session.id);
               setNotice('ok', start ? ${t('已处理启动请求', 'Start request processed')} : ${t('已处理停止请求', 'Stop request processed')},
                 start ? ${t('连接后请在 ', 'After connecting, use the ')} + session.agent + ${t(' 根会话中调用 get_context，核对后用 acknowledge 逐项确认。', ' root session to call get_context, then review and acknowledge each item with acknowledge.')}
                   : ${t('保留读取许可与手工交接。', 'Read approvals and manual handoffs remain available.')}, session.id);
@@ -758,8 +772,9 @@ export const collabSessionPagesScript = localizedScript(t => `
         if (review) {
           const actions = element('div', 'btn-row');
           if (propose) {
-            idBanner.append(element('div', 'field-hint',
-              ${t('提案默认关闭。单独确认后仅本次终端可提交，最长 15 分钟。停止拉取即关闭。', 'Proposals are off by default. Confirm separately for this terminal only, up to 15 minutes. Stop pull ends access.')}));
+            idBanner.append(element('div', 'field-hint', codex
+              ? ${t('提案默认关闭。可另选自动识别，仅检查本次授权后完成的新回合。最长 15 分钟，停止拉取即关闭。', 'Proposals are off by default. Optional detection checks only new, completed turns. Access lasts up to 15 minutes or until you stop the pull.')}
+              : ${t('提案默认关闭。单独确认后仅本次终端可提交，最长 15 分钟。停止拉取即关闭。', 'Proposals are off by default. Confirm separately for this terminal only, up to 15 minutes. Stop pull ends access.')}));
             actions.append(propose);
           }
           actions.append(review);

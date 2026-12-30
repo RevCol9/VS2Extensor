@@ -142,7 +142,9 @@ export const collabCoreScript = localizedScript((t, english) => `
 
     function renderNotice() {
       noticeSlot.replaceChildren();
-      if (state.notice?.sessionId && state.stack.at(-1)?.page.detail?.session?.id !== state.notice.sessionId) {
+      const page = state.stack.at(-1)?.page;
+      const sessionId = page?.kind === 'privateProposals' ? page.sessionId : page?.detail?.session?.id;
+      if (state.notice?.sessionId && sessionId !== state.notice.sessionId) {
         state.notice = null;
         clearTimeout(announcementTimer);
         liveStatus.textContent = '';

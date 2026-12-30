@@ -45,8 +45,8 @@ async function openMember({ language = 'zh-CN', agent = 'Claude Code', mode = 'c
   return { ...ui, click, last, reply, receive, snapshot, text: () => ui.get('collab-main')?.text ?? '' };
 }
 
-test('M12 only bound, subscribed and active Claude roots can launch with separate proposal consent', async () => {
-  for (const options of [{ agent: 'Codex' }, { agent: 'Antigravity' }, { topics: [] },
+test('M12 only bound, subscribed and active roots can launch with separate proposal consent', async () => {
+  for (const options of [{ agent: 'Antigravity' }, { agent: 'Codex', topics: [] }, { topics: [] },
     { mode: 'paused' }, { detail: { bindingSuffix: undefined } }]) {
     const ui = await openMember(options);
     assert.equal(ui.get('btn-open-proposal-pull'), undefined);
@@ -78,6 +78,51 @@ test('M12 only bound, subscribed and active Claude roots can launch with separat
   ui.receive(status);
   await ui.reply(null);
   assert.doesNotMatch(ui.text(), /本窗口提案授权截止时间/);
+});
+
+test('Codex detection requires a host grant and only updates the matching private review', async () => {
+  const ui = await openMember({ agent: 'Codex' });
+  assert.match(ui.text(), /另选自动识别.*新回合/);
+  ui.click('btn-open-proposal-pull');
+  assert.equal(ui.last()?.type, 'collab.openProposalPull');
+  assert.deepEqual(ui.last()?.payload, scope);
+  const status = { type: 'collab.pullStatus', sessionId: 's', pullStatus: 'connected', autoDetect: true,
+    proposalExpiresAtMs: Date.now() + 30000, pullVersion: 2 };
+  ui.receive(status);
+  await ui.reply(null);
+  assert.match(ui.text(), /已开启提案和自动识别/);
+  assert.match(ui.get('notice-slot')?.text ?? '', /model.box/);
+  ui.receive({ ...status, sessionId: 'other', pullVersion: 3, proposalSaved: true });
+  assert.doesNotMatch(ui.get('notice-slot')?.text ?? '', /有私有候选/);
+  ui.receive({ ...status, pullVersion: 3, proposalSaved: true });
+  assert.match(ui.get('notice-slot')?.text ?? '', /有私有候选/);
+  ui.click('btn-view-proposals');
+  await ui.reply({ proposals: [{ ...proposal, detected: true }, { ...proposal, id: 'other' }] });
+  assert.match(ui.text(), /Codex.*自动识别.*根会话提案/);
+  assert.doesNotMatch(ui.text(), /Claude Code/);
+  ui.click('btn-dismiss-proposal-candidate');
+  ui.receive({ ...status, pullVersion: 4, proposalSaved: true });
+  assert.ok(ui.get('btn-confirm-dismiss-candidate'));
+  assert.match(ui.get('notice-slot')?.text ?? '', /刷新候选/);
+  ui.click('btn-refresh-proposals');
+  assert.doesNotMatch(ui.get('notice-slot')?.text ?? '', /刷新候选/);
+  await ui.reply({ proposals: [{ ...proposal, detected: true }] });
+  ui.click('btn-page-back');
+  ui.receive({ ...status, pullVersion: 5, autoDetect: undefined });
+  ui.receive(status);
+  assert.doesNotMatch(ui.text(), /已开启提案和自动识别/);
+  assert.match(ui.text(), /本窗口提案授权截止时间/);
+  assert.doesNotMatch(JSON.stringify([ui.messages, ui.saved]), /xyxy|autoDetect/);
+});
+
+test('Codex proposals-only mode shows the root tool without claiming detection', async () => {
+  const ui = await openMember({ agent: 'Codex', language: 'en' });
+  ui.click('btn-open-proposal-pull');
+  ui.receive({ type: 'collab.pullStatus', sessionId: 's', pullStatus: 'connected',
+    proposalExpiresAtMs: Date.now() + 30000, pullVersion: 2 });
+  await ui.reply(null);
+  assert.match(ui.get('notice-slot')?.text ?? '', /Codex root session.*propose_update/);
+  assert.doesNotMatch(ui.text(), /Proposals and detection end at/);
 });
 
 test('M12 private comparisons stay unverified and unpublished, dismissal sends only references', async () => {
