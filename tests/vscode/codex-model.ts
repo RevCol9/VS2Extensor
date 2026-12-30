@@ -59,7 +59,7 @@ export async function scriptedModel(signal: AbortSignal) {
   }
   return {
     url, next, requests: () => requests,
-    async call(name: 'get_context' | 'acknowledge', args: object = {}) {
+    async call(name: 'get_context' | 'acknowledge' | 'propose_update', args: object = {}) {
       const callId = 'call_' + randomUUID();
       emit({ type: 'function_call', name, namespace: 'mcp__extensor', call_id: callId,
         arguments: JSON.stringify(args), id: 'fc_' + randomUUID() });

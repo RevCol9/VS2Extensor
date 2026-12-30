@@ -10,6 +10,7 @@ import { pairCodexFile } from '../../src/collaboration/adapters/local-pipe';
 import { codexTerminalOptions } from '../../src/collaboration/host/codex-terminal';
 import { CollaborationHostController } from '../../src/collaboration/host/controller';
 import { CollaborationWorkerClient } from '../../src/collaboration/storage/worker-client';
+import type { PrivateProposal } from '../../src/collaboration/domain/proposal';
 import type { CollabSessionDetailData } from '../../src/collaboration/host/types';
 import { scriptedModel } from './codex-model';
 
@@ -53,6 +54,7 @@ export async function run() {
   const b = await scriptedModel(signal);
   const first = rollout(), second = rollout();
   const files = new Map<string, string>();
+  const detect = process.env.EXTENSOR_TEST_DECISIONS === '1';
   let stage = 'setup';
   let calls = 0, channels = 0;
   function host() {
@@ -68,13 +70,17 @@ export async function run() {
       async approvePairing({ sessionId, revoke }, cancel) {
         return revoke ? 'revoke' : pairCodexFile(worker('pairing-worker'), cwd, home, files.get(sessionId)!, cancel);
       },
-      async openPull(active, binding, cancel, current, closed, owner) {
+      async openPull(active, binding, cancel, current, closed, owner, prompt) {
         const threadId = binding.nativeSessionId;
         assert.ok(threadId === first.id || threadId === second.id);
         const model = threadId === first.id ? a : b;
+        const proposalGrant = await prompt?.approve(detect ? {
+          home, onInvalid() { report.detectionInvalidated = true; }
+        } : undefined);
+        if (prompt && !proposalGrant) return false;
         channels++;
         return openPullChannel({
-          signal: cancel, current, threadId, bindingId: binding.id, owner,
+          signal: cancel, current, threadId, bindingId: binding.id, owner, proposalGrant,
           onClose() { channels--; closed(); },
           connection: { ...active.connection, mutate(...args) { calls++; return active.connection.mutate(...args); } },
           async launch(env) {
@@ -87,7 +93,8 @@ export async function run() {
               'analytics.enabled=false', 'feedback.enabled=false', 'projects={' + JSON.stringify(cwd) +
               '={trust_level="trusted"}}', 'mcp_servers.extensor.default_tools_approval_mode="approve"'];
             options.shellArgs.splice(-2, 0, ...overrides.flatMap(v => ['-c', v]));
-            options.shellArgs.push('Extensor synthetic test');
+            options.shellArgs.push(detect ? '检测框格式最终确定为 xyxy。' :
+              proposalGrant ? 'Confirmed: change contract-2 from DECISION_2 to xyxy' : 'Extensor synthetic test');
             const terminal = vscode.window.createTerminal(options);
             terminals.push(terminal);
             terminal.show(true);
@@ -177,6 +184,35 @@ export async function run() {
       await main.send('approveContext', { previewId: preview.data.previewId, criticalSeqs: [seq] });
     }
     const inbox = async (target: typeof left) => (await main.session(target.sessionId)).data.inbox!;
+    if (detect) {
+      stage = 'watch new user decisions';
+      await main.send('publish', { groupId, topic: 'api', subject: 'contract-1',
+        title: '检测框格式', body: '检测框格式为 xywh', risk: 'normal' });
+      await main.send('openProposalPull', left, (await main.session(left.sessionId)).revision);
+      await a.next();
+      const list = async () => (await main.send<{ proposals: PrivateProposal[] }>(
+        'listProposals', left, (await main.session(left.sessionId)).revision)).data.proposals;
+      assert.deepEqual(await list(), []);
+      a.finish();
+      stage = 'completed root turn';
+      let saved: PrivateProposal[] = [];
+      for (let i = 0; i < 80 && !saved.length; i++) {
+        await delay(125);
+        saved = await list();
+      }
+      assert.equal(saved.length, 1);
+      assert.deepEqual([saved[0].detected, saved[0].subject, saved[0].before, saved[0].after, saved[0].risk],
+        [true, 'contract-1', 'xywh', 'xyxy', 'critical']);
+      assert.equal((await inbox(left)).counts.received, 0);
+      const base = await main.send<{ revision: { body: string; status: string } }>('getRevision', { groupId, seq: 1 });
+      assert.equal(base.data.revision.body, '检测框格式为 xywh');
+      assert.equal(base.data.revision.status, 'active');
+      assert.equal(a.requests(), 1);
+      await main.change('stopPull', left.sessionId);
+      assert.equal((await list()).length, 1);
+      Object.assign(report, { autoDetected: true, requests: a.requests(), passed: true });
+      return;
+    }
     await grant(right, 1);
     assert.equal(channels, 0);
     stage = 'stop pending launch';
@@ -189,7 +225,7 @@ export async function run() {
     assert.equal(channels, 0);
     report.cancelledBeforeLaunch = true;
     stage = 'terminals';
-    await main.change('openPull', left.sessionId);
+    await main.send('openProposalPull', left, (await main.session(left.sessionId)).revision);
     await main.change('openPull', right.sessionId);
     await Promise.all([a.next(), b.next()]);
     assert.equal(channels, 2);
@@ -216,6 +252,28 @@ export async function run() {
     await grant(left, 2);
     assert.ok((await b.call('get_context')) === '');
     const two = plan(await a.call('get_context'), 2);
+    stage = 'private proposals';
+    const proposal = { decision: 'confirmed', title: 'Box coordinates', topic: 'api', subject: 'contract-2',
+      before: 'DECISION_2', after: 'xyxy', risk: 'critical', evidence: 'Synthetic decision in the current turn' };
+    const list = async (member: typeof left) => (await main.send<{ proposals: PrivateProposal[] }>(
+      'listProposals', member, (await main.session(member.sessionId)).revision)).data.proposals;
+    assert.doesNotMatch(await b.call('propose_update', { ...proposal, subject: 'contract-1' }), /Private review/);
+    assert.deepEqual(await list(right), []);
+    for (let i = 0; i < 2; i++) assert.match(await a.call('propose_update', proposal), /Private review/);
+    const saved = await list(left);
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].baseSeq, 2);
+    assert.equal(saved[0].after, 'xyxy');
+    assert.deepEqual(await list(right), []);
+    await main.send('dismissProposal', { ...left, id: saved[0].id }, (await main.session(left.sessionId)).revision);
+    assert.match(await a.call('propose_update', proposal), /Private review/);
+    assert.deepEqual(await list(left), []);
+    const original = (await main.send<{ revision: { status: string; body: string } }>(
+      'getRevision', { groupId, seq: 2 })).data.revision;
+    assert.equal(original.status, 'active');
+    assert.equal(original.body, 'DECISION_2');
+    assert.equal((await inbox(left)).counts.received, 0);
+    report.privateProposals = true;
     stage = 'swap';
     for (const member of [left, right]) await other.change('unpairSession', member.sessionId);
     files.set(left.sessionId, second.file);
@@ -286,6 +344,11 @@ export async function run() {
     report.passed = true;
   } catch (error) {
     report.failedStage = stage;
+    if (detect) {
+      const events = readFileSync(first.file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      report.events = events.map(row => row.type === 'event_msg' ? row.payload?.type : row.type);
+      report.trigger = events.find(row => row.payload?.type === 'task_started')?.payload?.turn_attribution?.turn_trigger;
+    }
     report.terminalCount = terminals.length;
     report.exitCodes = terminals.map(terminal => terminal.exitStatus?.code);
     report.modelRequests = [a.requests(), b.requests()];

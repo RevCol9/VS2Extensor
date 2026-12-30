@@ -48,7 +48,8 @@ try {
       DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
       ENABLE_TOOL_SEARCH: 'false', GIT_CEILING_DIRECTORIES: root, GIT_CONFIG_NOSYSTEM: '1'
-    } : { EXTENSOR_TEST_CODEX: executable, EXTENSOR_TEST_COMPACT: scenario === '--compact' ? '1' : '0' })
+    } : { EXTENSOR_TEST_CODEX: executable, EXTENSOR_TEST_COMPACT: scenario === '--compact' ? '1' : '0',
+      EXTENSOR_TEST_DECISIONS: scenario === '--decisions' ? '1' : '0' })
   };
   console.log(execFileSync(executable, ['--version'], { cwd, env, windowsHide: true, timeout: 5000 }).toString().trim());
   const child = spawn(code, [cwd, '--new-window', '--disable-extensions', '--disable-updates', '--disable-telemetry',
