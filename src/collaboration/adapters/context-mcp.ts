@@ -1,7 +1,7 @@
 import { createClaudeProofs } from './claude-proof';
-import { proposalLifetimeMs, proposalSchema, type ProposalInput } from '../domain/proposal';
+import { isProposalInput, proposalLifetimeMs, proposalSchema, type ProposalInput } from '../domain/proposal';
 import type { PullAction } from '../storage/store-pull';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
 import type { MutationArgs, OperationData, WorkerQueryResult } from '../storage/worker-protocol';
 import { isOpaqueId, isTimestamp, normalizeSequences } from '../storage/validation';
@@ -77,6 +77,18 @@ export function matchesCodexThread(meta: unknown, expected: string): boolean {
       (value === null || typeof value !== 'object'));
 }
 
+// A direct App Server call only proves a thread ID. For proposals require the
+// CLI's complete user-turn envelope and a fresh call on this authenticated peer.
+function codexProposalEvent(meta: unknown, threadId: string, seen: Set<string>) {
+  if (!record(meta) || !matchesCodexThread(meta, threadId)) return;
+  const turn = meta['x-codex-turn-metadata'];
+  if (!record(turn) || !isOpaqueId(turn.turn_id) || turn.turn_trigger !== 'user' ||
+      !isOpaqueId(meta.callId) || !isOpaqueId(meta.itemId) || !isOpaqueId(meta.windowId) ||
+      !isTimestamp(meta.progressToken) || seen.size >= 4096 || seen.has(meta.callId)) return;
+  seen.add(meta.callId);
+  return 'codex.' + createHash('sha256').update(JSON.stringify([turn.turn_id, meta.callId])).digest('hex');
+}
+
 interface PullOptions {
   connection: {
     isActive(): boolean;
@@ -89,6 +101,7 @@ interface PullOptions {
     membershipId: string;
     expectedStateRevision: number;
     expiresAtMs: number;
+    autoDetect?: true;
     submit(eventId: string, proposal: ProposalInput): Promise<boolean>;
   };
   owner?: string;
@@ -103,7 +116,7 @@ function proposalWindow(grant: PullOptions['proposalGrant']) {
   if (!grant || !isOpaqueId(grant.membershipId) || !isTimestamp(grant.expectedStateRevision) ||
       !isTimestamp(grant.expiresAtMs) || typeof grant.submit !== 'function') return () => undefined;
   const { membershipId, expectedStateRevision, expiresAtMs } = grant;
-  const scope = { membershipId, expectedStateRevision, expiresAtMs };
+  const scope = { membershipId, expectedStateRevision, expiresAtMs, ...(grant.autoDetect && { autoDetect: grant.autoDetect }) };
   let last = Date.now();
   const remaining = expiresAtMs - last;
   const deadline = performance.now() + remaining;
@@ -124,8 +137,9 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
   const pipe = '\\\\.\\pipe\\extensor-' + randomUUID();
   const ticket = randomUUID();
   const proofs = options.claudeRoot === undefined ? undefined : createClaudeProofs(options.threadId, options.claudeRoot);
-  const grant = proofs && options.proposalGrant;
+  const grant = proofs && options.proposalGrant?.autoDetect ? undefined : options.proposalGrant;
   const currentGrant = proposalWindow(grant);
+  const codexCalls = !proofs && grant ? new Set<string>() : undefined;
   const hookTicket = proofs && randomUUID();
   const hookPeers = new Set<Socket>();
   const owner = options.owner ?? randomUUID();
@@ -163,7 +177,7 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     const proposalGrant = currentGrant();
     const result = await mutate(proofs
       ? { action: 'connect', adapterId: 'claude-code', ...(proposalGrant && { proposalGrant }) }
-      : { action: 'connect' });
+      : { action: 'connect', ...(proposalGrant && { proposalGrant }) });
     return result.ok && result.data === true;
   }
 
@@ -294,6 +308,11 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
       if (params.name === 'propose_update') {
         return propose(id, params._meta['claudecode/toolUseId'], params.arguments);
       }
+    }
+    if (codexCalls && record(params) && params.name === 'propose_update') {
+      const event = codexProposalEvent(params._meta, options.threadId, codexCalls);
+      if (!event || Object.keys(params).length !== 3 || !isProposalInput(params.arguments)) return reply(id, empty);
+      return propose(id, event, params.arguments);
     }
     if (!record(params) || (params.name !== 'get_context' && params.name !== 'acknowledge') ||
         (!proofs && !matchesCodexThread(params._meta, options.threadId)) ||
