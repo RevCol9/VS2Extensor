@@ -64,36 +64,59 @@ export const collabProposalsScript = localizedScript(t => `
       summary.append(element('span', 'row-title', item.title), element('span', 'tag', item.detected === true
         ? ${t('自动识别', 'Detected from user turn')} : ${t('根会话提案', 'Root proposal')}));
       if (item.risk === 'critical') summary.append(element('span', 'tag critical', ${t('关键变更', 'Critical change')}));
+      const fresh = item.operation === 'create';
+      const kind = fresh ? ${t('新增约定', 'New rule')} : item.operation === 'withdraw'
+        ? ${t('建议废止', 'Retirement')} : item.operation === 'extend' ? ${t('补充约定', 'Addition')} : ${t('变更约定', 'Change')};
+      summary.append(element('span', 'tag', kind));
+      if (item.compareWithOthers) summary.append(element('span', 'tag error',
+        item.sameTurn ? ${t('同回合有分歧', 'Same turn · Check differences')} : ${t('同一约定有多个提议', 'Multiple proposals')}));
       if (item.stale) summary.append(element('span', 'tag error', ${t('已过时', 'Outdated')}));
       summary.append(element('span', 'field-hint', item.subject + ' · ' + topicLabel(item.topic) + ' · ' + formatTime(item.createdAtMs)));
       const body = element('div', 'card-body');
       const required = item.requiresSeqs.map(seq => 'v' + seq).join(', ');
-      body.append(element('div', 'field-hint', ${t('基版 v', 'Base v')} + item.baseSeq +
-        (required ? ${t(' · 前置 ', ' · Requires ')} + required : '')));
-      if (item.stale) body.append(element('div', 'banner warn',
-        ${t('原约定或前置已更新，请按最新版本重新核对。', 'The base or a prerequisite changed. Check the latest version.')}));
+      if (fresh) {
+        body.append(element('div', 'field-hint', ${t('这是新约定草案，业务键仅供参考。', 'New rule draft. The key is a suggestion.')}));
+        if (item.similarTitle) body.append(element('div', 'banner warn',
+          ${t('同一主题已有同名约定。发布前请核对是否重复。', 'A rule in this topic has the same title. Check for duplicates.')}));
+      } else {
+        body.append(element('div', 'field-hint', ${t('基版 v', 'Base v')} + item.baseSeq +
+          (required ? ${t(' · 前置 ', ' · Requires ')} + required : '')));
+        if (!item.detected) body.append(element('div', 'field-hint', item.planMatched
+          ? ${t('已核对本次交付记录。', 'Matched to a delivery in this connection.')}
+          : ${t('未核实 Agent 读取的版本，请对照基版。', 'Agent read version unverified. Compare the base.')}));
+      }
+      if (item.stale) body.append(element('div', 'banner warn', fresh
+        ? ${t('已有同名约定，请核对是否重复。', 'This key is now in use. Check for duplicates.')}
+        : ${t('原约定、原值或前置有变化，请重新核对。', 'The base, value or a prerequisite changed. Review again.')}));
+      if (item.compareWithOthers) body.append(element('div', 'banner warn',
+        ${t('请并排核对同一业务键的提议和适用条件，暂未合并。', 'Compare the proposals and conditions for this key. They remain separate.')}));
+      if (item.operation === 'withdraw') body.append(element('div', 'banner warn',
+        ${t('仅建议废止，原约定仍然生效时请继续遵守。', 'Retirement requested. Keep following the rule while active.')}));
       for (const [label, text, style] of [
+        [${t('适用条件', 'Applies when')}, item.condition, ''],
         [${t('提案中的原值', 'Reported previous value')}, item.before, 'proposal-before'],
-        [${t('提议改为', 'Proposed value')}, item.after, 'proposal-after'],
+        [fresh ? ${t('建议约定', 'Proposed rule')} : item.operation === 'extend'
+          ? ${t('建议补充', 'Proposed addition')} : ${t('提议改为', 'Proposed value')}, item.after, 'proposal-after'],
         [${t('证据引用（未核实）', 'Evidence reference (unverified)')}, item.evidence, '']
       ]) {
+        if (!text) continue;
         const field = element('div', 'field');
         field.append(element('span', 'field-label', label), element('pre', 'pre-box ' + style, text));
         body.append(field);
       }
       const actions = element('div', 'btn-row');
-      const compare = revisionButton('btn-proposal-base-' + item.id, ${t('核对基版 v', 'Check base v')} + item.baseSeq,
-        button => openRevisionDetail(groupId, item.baseSeq, button));
+      const compare = fresh ? [] : [revisionButton('btn-proposal-base-' + item.id, ${t('核对基版 v', 'Check base v')} + item.baseSeq,
+        button => openRevisionDetail(groupId, item.baseSeq, button))];
       const reject = revisionButton('btn-dismiss-proposal-' + item.id, ${t('拒绝候选', 'Dismiss proposal')}, () => {
         const cancel = revisionButton('btn-cancel-dismiss-' + item.id, ${t('取消', 'Cancel')}, () => {
-          actions.replaceChildren(compare, reject);
+          actions.replaceChildren(...compare, reject);
           reject.focus();
         });
         actions.replaceChildren(element('div', 'field-hint', ${t('将清除候选正文，组内约定保持不变。', 'Clears the proposal text. Shared revisions stay unchanged.')}),
           revisionButton('btn-confirm-dismiss-' + item.id, ${t('确认拒绝并清除', 'Dismiss and clear')}, () => dismiss(item.id), 'secondary-button danger'), cancel);
         cancel.focus();
       });
-      actions.append(compare, reject);
+      actions.append(...compare, reject);
       body.append(actions);
       card.append(summary, body);
       return card;

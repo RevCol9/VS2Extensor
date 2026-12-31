@@ -761,8 +761,8 @@ export const collabSessionPagesScript = localizedScript(t => `
               if (!res.ok) return setNotice('warn', ${t('请使用手工交接', 'Use a manual handoff')}, res.error.message, session.id);
               if (withProposals) return setNotice('ok', ${t('已处理启动请求', 'Launch processed')},
                 codex && page.autoDetect
-                  ? ${t('请在新回合明确写出变更，例如「确认把 model.box 从 xywh 改成 xyxy」。完成后查看私有候选。', 'State the change in a new turn, e.g. “Confirmed: change model.box from xywh to xyxy”. Then view private proposals.')}
-                  : ${t('让 ', 'Ask the ')} + session.agent + ${t(' 根会话用 propose_update 提交已确认的约定变更，再点「查看私有候选」核对。', ' root session to submit a confirmed change with propose_update. Select View private proposals to check it.')}, session.id);
+                  ? ${t('新建可说「确认新增 model.box = xywh」，变更可说「确认把 model.box 从 xywh 改成 xyxy」。完成后查看私有候选。', 'Try “Confirmed: add model.box = xywh” or “Confirmed: change model.box from xywh to xyxy”. Then view private proposals.')}
+                  : ${t('让 ', 'Ask the ')} + session.agent + ${t(' 根会话用 propose_update 提交已确认的新约定或变更，再点「查看私有候选」核对。', ' root session to submit a confirmed change with propose_update. Select View private proposals to check it.')}, session.id);
               setNotice('ok', start ? ${t('已处理启动请求', 'Start request processed')} : ${t('已处理停止请求', 'Stop request processed')},
                 start ? ${t('连接后请在 ', 'After connecting, use the ')} + session.agent + ${t(' 根会话中调用 get_context，核对后用 acknowledge 逐项确认。', ' root session to call get_context, then review and acknowledge each item with acknowledge.')}
                   : ${t('保留读取许可与手工交接。', 'Read approvals and manual handoffs remain available.')}, session.id);

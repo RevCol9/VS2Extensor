@@ -145,6 +145,25 @@ test('Codex proposals-only mode shows the root tool without claiming detection',
   assert.doesNotMatch(ui.text(), /Proposals and detection end at/);
 });
 
+test('the private review distinguishes a first rule, delivery checks, disagreements and retirement', async () => {
+  const ui = await openMember();
+  ui.click('btn-view-proposals');
+  await ui.reply({ proposals: [
+    { ...proposal, operation: 'create', similarTitle: true, before: undefined, baseSeq: null, requiresSeqs: [] },
+    { ...proposal, id: 'add', operation: 'extend', condition: 'v2 only', planMatched: true, compareWithOthers: true, sameTurn: true },
+    { ...proposal, id: 'retire', operation: 'withdraw', after: undefined }
+  ] });
+  assert.match(ui.text(), /新增约定.*业务键仅供参考.*同一主题已有同名约定.*补充约定.*同回合有分歧.*已核对本次交付记录.*适用条件.*v2 only/);
+  assert.match(ui.text(), /建议废止.*未核实 Agent 读取的版本.*仅建议废止/);
+  assert.doesNotMatch(ui.text(), /vnull|undefined/);
+  assert.equal(ui.get('btn-proposal-base-candidate'), undefined);
+  assert.ok(ui.get('btn-proposal-base-add'));
+  ui.click('btn-dismiss-proposal-candidate');
+  ui.click('btn-cancel-dismiss-candidate');
+  assert.equal(ui.get('btn-proposal-base-candidate'), undefined);
+  assert.doesNotMatch(JSON.stringify([ui.messages, ui.saved]), /v2 only|xyxy|collab.publish/);
+});
+
 test('M12 private comparisons stay unverified and unpublished, dismissal sends only references', async () => {
   const ui = await openMember({ language: 'en', detail: { pullStatus: 'connected', proposalExpiresAtMs: 1 } });
   assert.match(ui.text(), /Proposal access expired/);
