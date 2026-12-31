@@ -152,7 +152,9 @@ export class PullConnections {
             bindingId: binding.id, owner: channel.owner, membershipId: scope.membershipId, eventId, ...(turnRef && { turnRef }),
             expiresAtMs: Math.min(expiresAtMs, Date.now() + 3500), proposal
           }, randomUUID(), 4000);
-          if (result.ok && result.data) saved();
+          if (result.ok && result.data) {
+            saved(proposal.operation === 'revise' ? 'corrected' : proposal.operation === 'retract' ? 'withdrawn' : true);
+          }
           return result.ok && result.data;
         }
       };

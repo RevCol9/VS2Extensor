@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { resolveProjectIdentity } from '../src/collaboration/domain/identity';
+import { draftReference } from '../src/collaboration/domain/proposal';
 import { CollaborationHostController } from '../src/collaboration/host/controller';
 import { decodeCollabRequest } from '../src/collaboration/host/protocol';
 import { formatHandoffPayload, redactCredentials } from '../src/collaboration/host/sanitize';
@@ -315,6 +316,7 @@ test('M12 Host scopes proposal consent to one launch and keeps review independen
     const environmentId = 'local:win32';
     let allow = false;
     let prompts = 0;
+    let connectionOwner = '';
     const env = await setupHost(t, {
       environmentId, claudeAvailable: async () => true, onPullStatus: message => status.push(message),
       approvePairing: async () => ({ environmentId, adapterId: 'claude-code', installationId: 'test-install',
@@ -327,6 +329,7 @@ test('M12 Host scopes proposal consent to one launch and keeps review independen
           assert.deepEqual(prompt.topics, ['model']);
           if (!allow) return false;
         }
+        connectionOwner = owner;
         const grant = await prompt?.approve();
         if (prompt) {
           assert.ok(grant);
@@ -391,6 +394,19 @@ test('M12 Host scopes proposal consent to one launch and keeps review independen
     assert.ok(page.ok && page.data && 'detail' in page.data);
     assert.equal(page.data.proposalExpiresAtMs, grant.expiresAtMs);
     assert.ok(!await grant.submit('toolu_other', { ...item, topic: 'api' }));
+    assert.deepEqual(await list(), []);
+    const { before, after, ...draft } = { ...item, subject: 'model.output' };
+    assert.ok(await grant.submit('toolu_new', { ...draft, operation: 'create', after }));
+    const edit = /** @type {const} */ ({ ...draft, operation: 'revise', draftRef: draftReference(connectionOwner, 'toolu_new'), after: 'ltrb' });
+    assert.ok(await grant.submit('toolu_edit', edit));
+    assert.equal(status.at(-1)?.proposalSaved, 'corrected');
+    const count = status.length;
+    assert.ok(!await grant.submit('toolu_stale', edit));
+    assert.equal(status.length, count);
+    assert.deepEqual((await list()).map(p => p.after), ['ltrb']);
+    assert.ok(await grant.submit('toolu_cancel', { ...draft, operation: 'retract', draftRef: draftReference(connectionOwner, 'toolu_edit') }));
+    assert.equal(status.at(-1)?.proposalSaved, 'withdrawn');
+    assert.doesNotMatch(JSON.stringify(status), /draftRef|model\.output|toolu_|ltrb/);
     assert.deepEqual(await list(), []);
     assert.ok(await grant.submit('toolu_first', item));
     assert.ok(await grant.submit('toolu_retry', item));

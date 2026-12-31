@@ -102,7 +102,7 @@ export async function startCodexTerminal(relay: string, active: ActiveProjectBin
       'Workspace ' + active.rootFsPath, 'Thread ' + binding.nativeSessionId,
       ...(scope ? [
         'Group, session and topics — ' + scope,
-        'For up to 15 minutes, new rules, changes and retirements go to private review. Nothing is published. Only proposal modes let Codex submit changes.',
+        'For up to 15 minutes, new rules, changes and retirements go to private review. Only proposal modes let Codex submit, revise or retract its own drafts. Nothing is published.',
         'Both detection modes read new entries in this thread’s local log while connected, even with the sidebar hidden. They check completed turns for explicit user decisions. Local detection adds no model requests or proposal tool. Stop pull ends access.'
       ] : []),
       'Stop using this thread in other windows first. The local Codex CLI will resume the thread and replace the previous connection for this profile.',
@@ -112,7 +112,7 @@ export async function startCodexTerminal(relay: string, active: ActiveProjectBin
       '工作区 ' + active.rootFsPath, '线程 ' + binding.nativeSessionId,
       ...(scope ? [
         '协作组、会话和主题　' + scope,
-        '仅本次终端，最长 15 分钟。新增、变更和废止约定只生成私有候选，不会自动发布。',
+        '仅本次终端，最长 15 分钟。新增、变更和废止约定只生成私有候选。允许提案时，Codex 可更正或撤回本次提出的待审草案。不会自动发布。',
         '仅本地识别不增加模型请求，也不提供提案工具。两种识别方式都会读取此线程本机日志的新增部分，在回合完成后识别用户明确确认的变更。隐藏侧栏仍生效，停止拉取即可撤销。'
       ] : []),
       '将启动本机 Codex CLI 并恢复该线程，接替此档案的旧连接。请先停止其他窗口对同一线程的操作。',

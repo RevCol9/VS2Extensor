@@ -13,14 +13,14 @@ const proposal = {
   before: 'xywh', after: 'xyxy', risk: 'critical', evidence: 'Box format confirmed in turn 7'
 };
 
-/** @param {string} id */
-function proposalCall(id) {
+/** @param {string} id @param {object} [input] */
+function proposalCall(id, input = proposal) {
   const proof = projectClaudeHook({
     hook_event_name: 'PreToolUse', session_id: session, cwd: root, tool_use_id: id,
-    tool_name: 'mcp__extensor__propose_update', tool_input: proposal,
+    tool_name: 'mcp__extensor__propose_update', tool_input: input,
     mcp_server: { name: 'extensor', source: 'dynamic' }
   }, session, root);
-  const params = { name: 'propose_update', arguments: proposal,
+  const params = { name: 'propose_update', arguments: input,
     _meta: { 'claudecode/toolUseId': id, progressToken: 1 } };
   return { proof, params };
 }
@@ -46,6 +46,17 @@ test('M12 Claude proposal proof commits every field and cannot authorize a secon
     assert.equal(changed.consume({ ...params, arguments: { ...proposal, ...change } }), false);
     assert.equal(changed.consume(params), false);
   }
+});
+
+test('Claude proof cannot be redirected to another draft', () => {
+  const { before, after, ...fields } = proposal;
+  const cancel = { ...fields, operation: 'retract', draftRef: 'a'.repeat(32) };
+  const { proof, params } = proposalCall('toolu_retract', cancel);
+  assert.ok(proof);
+  const proofs = createClaudeProofs(session, root);
+  proofs.remember(proof);
+  assert.equal(proofs.consume({ ...params, arguments: { ...cancel, draftRef: 'b'.repeat(32) } }), false);
+  assert.equal(proofs.consume(params), false);
 });
 
 const windows = { skip: process.platform !== 'win32', timeout: 8000 };
@@ -115,6 +126,40 @@ function codexCall(callId) {
   };
 }
 
+/** @param {{content: { text: string }[]}} reply */
+function reference(reply) {
+  assert.equal(reply.content.length, 1);
+  const match = /draftRef: ([a-f0-9]{32})$/.exec(reply.content[0].text);
+  assert.ok(match, 'each authenticated attempt returns a private change reference');
+  return match[1];
+}
+
+/** @param {{content: { text: string }[]}} reply */
+function withoutReference(reply) {
+  return JSON.stringify(reply).replace(reference(reply), '[opaque]');
+}
+
+test('a Codex root can address its previous draft without revealing storage outcomes', windows, async t => {
+  const submit = t.mock.fn(async () => false);
+  const { send } = await channel(t, { ...scope, expiresAtMs: Date.now() + 60_000, submit }, false);
+  const spec = (await send('tools/list')).tools[2].inputSchema.properties;
+  assert.ok(spec.operation.enum.includes('revise') && spec.operation.enum.includes('retract'));
+  const first = await send('tools/call', codexCall('call_first'));
+  const { before, after, ...fields } = proposal;
+  const edit = { ...fields, operation: 'revise', draftRef: reference(first), after: 'ltrb' };
+  const second = await send('tools/call', { ...codexCall('call_edit'), arguments: edit });
+  assert.notEqual(reference(first), reference(second));
+  assert.equal(withoutReference(second), withoutReference(first));
+  const cancel = { ...fields, operation: 'retract', draftRef: reference(second) };
+  await send('tools/call', { ...codexCall('call_cancel'), arguments: cancel });
+  assert.equal(submit.mock.callCount(), 3);
+  for (const change of [{ draftRef: undefined }, { draftRef: 'bad' }, { before }, { after }, { sourcePlan: crypto.randomUUID() }]) {
+    const call = { ...codexCall('invalid_' + Object.keys(change)[0] + String(change.draftRef)), arguments: { ...cancel, ...change } };
+    assert.deepEqual(await send('tools/call', call), { content: [] });
+  }
+  assert.equal(submit.mock.callCount(), 3);
+});
+
 test('M12 default Claude and Codex launches omit and reject the proposal tool', windows, async t => {
   for (const claude of [true, false]) {
     const { send, propose, commands } = await channel(t, undefined, claude);
@@ -150,7 +195,7 @@ test('M12 authorized Codex roots submit once per call and the worker only receiv
   assert.deepEqual(await send('tools/call', { ...call, arguments: { ...proposal, after: 'changed' } }), { content: [] });
   const combined = await channel(t, { ...valid, autoDetect: true, submit }, false);
   assert.deepEqual(combined.commands, [{ ...connection, proposalGrant: { ...valid, autoDetect: true } }]);
-  assert.deepEqual(await combined.send('tools/call', call), reply);
+  assert.equal(withoutReference(await combined.send('tools/call', call)), withoutReference(reply));
   assert.deepEqual(submit.mock.calls.map(call => call.arguments[1]), [proposal, proposal]);
   const events = submit.mock.calls.map(call => call.arguments[0]);
   assert.match(events[0], /^codex\.[0-9a-f]{64}$/);
@@ -251,8 +296,8 @@ test('M12 only a proven call can submit, without exposing storage decisions to C
   assert.match(reply.content[0].text, /private/i);
   assert.match(reply.content[0].text, /not published/i);
   assert.deepEqual(await propose('toolu_added'), { content: [] });
-  assert.deepEqual(await propose('toolu_ignored'), reply);
-  assert.deepEqual(await propose('toolu_failed'), reply);
+  assert.equal(withoutReference(await propose('toolu_ignored')), withoutReference(reply));
+  assert.equal(withoutReference(await propose('toolu_failed')), withoutReference(reply));
   assert.deepEqual(submit.mock.calls.map(call => call.arguments),
     ['toolu_added', 'toolu_ignored', 'toolu_failed'].map(id => [id, proposal]));
 });

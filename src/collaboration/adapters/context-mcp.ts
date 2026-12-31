@@ -1,5 +1,5 @@
 import { createClaudeProofs } from './claude-proof';
-import { isProposalInput, proposalLifetimeMs, proposalSchema, type ProposalInput } from '../domain/proposal';
+import { draftReference, isProposalInput, proposalLifetimeMs, proposalSchema, type ProposalInput } from '../domain/proposal';
 import type { PullAction } from '../storage/store-pull';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
@@ -24,12 +24,18 @@ export const toolList = { tools: [{
 const proposalTools = { tools: [...toolList.tools, {
   name: 'propose_update',
   description: 'Propose a private group rule once when the user clearly settles a durable project decision. ' +
-    'Create for a new rule, update to replace, extend to add, withdraw to retire. Keep conditions. ' +
+    'For active rules use update, extend or withdraw (suggest retirement). For a new key use create. ' +
+    'To correct or cancel your own pending proposal, use revise or retract with its latest draftRef, ' +
+    'same subject, topic and condition. Never guess the target, create a duplicate or use withdraw to cancel a draft. ' +
     'Skip questions, guesses, one-off permissions, repeats, secrets and chat excerpts. Never publishes.',
   inputSchema: proposalSchema
 }] };
-const proposalReply = { content: [{ type: 'text',
-  text: 'Private review only. Storage is not guaranteed. The change is not published.' }] };
+function proposalReply(owner: string, eventId: string) {
+  // Return the same receipt shape even on rejection, a duplicate, or a storage error.
+  return { content: [{ type: 'text', text:
+    'Private review only. Storage is not guaranteed. The change is not published. ' +
+    'draftRef: ' + draftReference(owner, eventId) }] };
+}
 
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): value is RecordValue {
@@ -262,7 +268,7 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
         else await grant.submit(eventId, proposal);
       } catch { /* Same reply on storage failure. */ }
       if (!usable() || !await options.current() || !usable() || !currentGrant()) return reply(id, empty);
-      reply(id, proposalReply);
+      reply(id, proposalReply(owner, eventId));
     } finally {
       busy = false;
     }
