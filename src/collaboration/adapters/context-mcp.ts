@@ -23,8 +23,9 @@ export const toolList = { tools: [{
 
 const proposalTools = { tools: [...toolList.tools, {
   name: 'propose_update',
-  description: 'Submit a private change to an existing agreement for human review only after explicit confirmation. ' +
-    'Omit secrets, chat excerpts, plans and rejected ideas. Never publishes.',
+  description: 'Propose a private group rule once when the user clearly settles a durable project decision. ' +
+    'Create for a new rule, update to replace, extend to add, withdraw to retire. Keep conditions. ' +
+    'Skip questions, guesses, one-off permissions, repeats, secrets and chat excerpts. Never publishes.',
   inputSchema: proposalSchema
 }] };
 const proposalReply = { content: [{ type: 'text',
@@ -86,7 +87,10 @@ function codexProposalEvent(meta: unknown, threadId: string, seen: Set<string>) 
       !isOpaqueId(meta.callId) || !isOpaqueId(meta.itemId) || !isOpaqueId(meta.windowId) ||
       !isTimestamp(meta.progressToken) || seen.size >= 4096 || seen.has(meta.callId)) return;
   seen.add(meta.callId);
-  return 'codex.' + createHash('sha256').update(JSON.stringify([turn.turn_id, meta.callId])).digest('hex');
+  return {
+    id: 'codex.' + createHash('sha256').update(JSON.stringify([turn.turn_id, meta.callId])).digest('hex'),
+    turnRef: createHash('sha256').update(JSON.stringify([threadId, turn.turn_id])).digest('hex')
+  };
 }
 
 interface PullOptions {
@@ -102,7 +106,7 @@ interface PullOptions {
     expectedStateRevision: number;
     expiresAtMs: number;
     autoDetect?: true | 'local';
-    submit(eventId: string, proposal: ProposalInput): Promise<boolean>;
+    submit(eventId: string, proposal: ProposalInput, turnRef?: string): Promise<boolean>;
   };
   owner?: string;
   signal: AbortSignal;
@@ -247,13 +251,16 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
 
   let initialized = false;
   let busy = false;
-  async function propose(id: unknown, eventId: string, proposal: ProposalInput) {
+  async function propose(id: unknown, eventId: string, proposal: ProposalInput, turnRef?: string) {
     if (busy || !grant || grant.autoDetect === 'local' || !currentGrant() || !usable()) return reply(id, empty);
     busy = true;
     try {
       if (!await options.current() || !usable() || !currentGrant()) return reply(id, empty);
       // Never disclose whether the subject exists, the base revision, or the storage outcome.
-      try { await grant.submit(eventId, proposal); } catch { /* Same reply on storage failure. */ }
+      try {
+        if (turnRef) await grant.submit(eventId, proposal, turnRef);
+        else await grant.submit(eventId, proposal);
+      } catch { /* Same reply on storage failure. */ }
       if (!usable() || !await options.current() || !usable() || !currentGrant()) return reply(id, empty);
       reply(id, proposalReply);
     } finally {
@@ -312,7 +319,7 @@ export async function openPullChannel(options: PullOptions): Promise<boolean> {
     if (codexCalls && record(params) && params.name === 'propose_update') {
       const event = codexProposalEvent(params._meta, options.threadId, codexCalls);
       if (!event || Object.keys(params).length !== 3 || !isProposalInput(params.arguments)) return reply(id, empty);
-      return propose(id, event, params.arguments);
+      return propose(id, event.id, params.arguments, event.turnRef);
     }
     if (!record(params) || (params.name !== 'get_context' && params.name !== 'acknowledge') ||
         (!proofs && !matchesCodexThread(params._meta, options.threadId)) ||

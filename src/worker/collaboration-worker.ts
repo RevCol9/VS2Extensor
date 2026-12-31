@@ -297,7 +297,7 @@ function handleMutation(
       return current.pull(command);
     }
     case 'submitProposal':
-      if (!matches(payload, { ...proposalEvent, proposal: isProposalInput })) break;
+      if (!matches(payload, { ...proposalEvent, proposal: isProposalInput, turnRef: optional(string) })) break;
       return current.submitProposal(payload);
     case 'submitDecision':
       if (!matches(payload, { ...proposalEvent, decision: isDecision })) break;

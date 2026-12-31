@@ -38,6 +38,7 @@ test('M12 Claude proposal proof commits every field and cannot authorize a secon
   for (const change of [
     { decision: 'suggestion' }, { topic: 'api' }, { subject: 'model.other' }, { title: 'Other' },
     { before: 'old' }, { after: 'new' }, { risk: 'normal' }, { evidence: 'Other reference' },
+    { operation: 'update' }, { condition: 'v2' }, { sourcePlan: '12345678-1234-4234-8234-123456789abc' },
     { author: 'user' }, { approved: true }
   ]) {
     const changed = createClaudeProofs(session, root);
@@ -154,6 +155,26 @@ test('M12 authorized Codex roots submit once per call and the worker only receiv
   const events = submit.mock.calls.map(call => call.arguments[0]);
   assert.match(events[0], /^codex\.[0-9a-f]{64}$/);
   assert.equal(events[0], events[1], 'reconnected calls keep their event identity for storage deduplication');
+});
+
+test('Codex can propose a first rule without reading a base and cannot supply its own provenance', windows, async t => {
+  const submit = t.mock.fn(async (/** @type {string} */ _id, /** @type {object} */ _proposal,
+    /** @type {string | undefined} */ _turn = undefined) => false);
+  const { send } = await channel(t, { ...scope, expiresAtMs: Date.now() + 60_000, submit }, false);
+  const { before, ...fields } = proposal;
+  const draft = { ...fields, operation: 'create' };
+  const sourcePlan = '12345678-1234-4234-8234-123456789abc';
+  const bad = [{ ...draft, before }, { ...draft, sourcePlan }, { ...draft, turnRef: 'a'.repeat(64) },
+    { ...fields, operation: 'extend' }, { ...proposal, operation: 'withdraw' }, { ...proposal, sourcePlan: '-'.repeat(36) },
+    { ...proposal, condition: '' }, { ...proposal, planMatched: true }];
+  for (const [i, args] of bad.entries()) {
+    assert.deepEqual(await send('tools/call', { ...codexCall('call_bad' + i), arguments: args }), { content: [] });
+  }
+  const result = await send('tools/call', { ...codexCall('call_new'), arguments: draft });
+  assert.match(result.content[0].text, /Private review/);
+  assert.equal(submit.mock.callCount(), 1);
+  assert.deepEqual(submit.mock.calls[0].arguments[1], draft);
+  assert.match(submit.mock.calls[0].arguments[2] ?? '', /^[a-f0-9]{64}$/);
 });
 
 test('M12 Codex proposal writes require a complete user turn, root identity and safe payload', windows, async t => {

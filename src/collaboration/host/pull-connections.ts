@@ -18,7 +18,7 @@ export interface ProposalScope {
 export interface ProposalGrant extends Pick<ProposalScope, 'membershipId' | 'expectedStateRevision'> {
   expiresAtMs: number;
   autoDetect?: true | 'local';
-  submit(eventId: string, proposal: ProposalInput): Promise<boolean>;
+  submit(eventId: string, proposal: ProposalInput, turnRef?: string): Promise<boolean>;
 }
 
 export interface ProposalPrompt extends Pick<ProposalScope, 'sessionName' | 'groupName' | 'topics'> {
@@ -144,12 +144,12 @@ export class PullConnections {
       return {
         expiresAtMs, membershipId: scope.membershipId, expectedStateRevision: scope.expectedStateRevision,
         ...(channel.autoDetect && { autoDetect: channel.autoDetect }),
-        async submit(eventId, proposal) {
+        async submit(eventId, proposal, turnRef) {
           if (detection?.localOnly || !isProposalInput(proposal) || !scope.topics.includes(proposal.topic) ||
               !await current() || !active.connection.isActive() || Date.now() >= expiresAtMs) return false;
           // Bound time in the worker queue as well as the lifetime of the terminal grant.
           const result = await active.connection.mutate('submitProposal', {
-            bindingId: binding.id, owner: channel.owner, membershipId: scope.membershipId, eventId,
+            bindingId: binding.id, owner: channel.owner, membershipId: scope.membershipId, eventId, ...(turnRef && { turnRef }),
             expiresAtMs: Math.min(expiresAtMs, Date.now() + 3500), proposal
           }, randomUUID(), 4000);
           if (result.ok && result.data) saved();

@@ -75,7 +75,7 @@ export function claudeLauncher(relay: string): OpenPull {
         'Workspace ' + active.rootFsPath, 'Session ' + binding.nativeSessionId, 'Executable ' + file,
         ...(scope ? [
           'Group, session and topics — ' + scope,
-          'For up to 15 minutes this terminal can propose changes to existing agreements. Extensor saves them locally for your review. It does not read chat logs or publish proposals. Stop pull to revoke access.'
+          'For up to 15 minutes this terminal can propose new rules, changes or retirements. Extensor saves them locally for your review. It does not read chat logs or publish proposals. Stop pull to revoke access.'
         ] : []),
         'Close other windows using this session first. Claude Code uses its own account, network and history. It may send the content it reads to the model.',
         'This launch loads only built-in services and Extensor MCP and checks the source of tool calls. Settings stay unchanged. Subagents cannot pull updates or acknowledge them directly.',
@@ -84,7 +84,7 @@ export function claudeLauncher(relay: string): OpenPull {
         '工作区 ' + active.rootFsPath, '会话 ' + binding.nativeSessionId, '程序 ' + file,
         ...(scope ? [
           '协作组、会话和主题　' + scope,
-          '仅本次终端，最多 15 分钟，可为已有约定提交变更。候选保存在本机，等你核对。Extensor 不读取聊天记录，不自动发布。停止拉取即可撤销授权。'
+          '仅本次终端，最多 15 分钟，可提议新增、变更或废止约定。候选保存在本机，等你核对。Extensor 不读取聊天记录，不自动发布。停止拉取即可撤销授权。'
         ] : []),
         '请先关闭其他使用该会话的窗口。Claude Code 会使用自己的登录状态、网络和历史记录，读取的内容可能发往模型。',
         '本次启动只加载内置服务和 Extensor MCP，并临时核对工具调用来源。不会修改配置。子代理不能直接拉取或回执。',
