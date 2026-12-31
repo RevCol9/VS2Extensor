@@ -144,7 +144,7 @@ export async function run() {
     assert.equal(await received(right), 1);
     stage = 'private proposals';
     const proposal = { decision: 'confirmed', title: 'Box format', topic: 'api', subject: 'contract-1',
-      before: 'MARKER_1', after: 'xyxy', risk: 'critical', evidence: 'Synthetic confirmation at turn 7' };
+      sourcePlan: one.planId, before: 'MARKER_1', after: 'xyxy', risk: 'critical', evidence: 'Synthetic confirmation at turn 7' };
     const list = async (member: typeof left) => (await send<{ proposals: PrivateProposal[] }>(
       'listProposals', member, (await detail(member.sessionId)).version)).data.proposals;
     await a.child(propose, { ...proposal, after: 'child' });
@@ -154,6 +154,7 @@ export async function run() {
     const saved = await list(left);
     assert.equal(saved.length, 1);
     assert.equal(saved[0].baseSeq, 1);
+    assert.equal(saved[0].planMatched, true);
     assert.equal(saved[0].after, 'xyxy');
     assert.deepEqual(await list(right), []);
     await send('dismissProposal', { ...left, id: saved[0].id }, (await detail(left.sessionId)).version);

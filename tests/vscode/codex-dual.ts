@@ -95,9 +95,12 @@ export async function run() {
             options.shellArgs.splice(-2, 0, ...overrides.flatMap(v => ['-c', v]));
             options.shellArgs.push(detect ? '检测框格式最终确定为 xyxy。' :
               proposalGrant ? 'Confirmed: change contract-2 from DECISION_2 to xyxy' : 'Extensor synthetic test');
-            const terminal = vscode.window.createTerminal(options);
+            // The dual-session fixture drives the CLI through the mock endpoint.
+            // Keep keyboard input and terminal switches away from its pending turns.
+            const interactive = detect || process.env.EXTENSOR_TEST_COMPACT === '1';
+            const terminal = vscode.window.createTerminal({ ...options, hideFromUser: !interactive });
             terminals.push(terminal);
-            terminal.show(true);
+            if (interactive) terminal.show(true);
             return terminal.processId;
           }
         });
@@ -221,7 +224,8 @@ export async function run() {
           await delay(125);
           const current = await list();
           if (current.length === expected.length && current.every((p, j) => p.after === expected[j])) {
-            assert.ok(current.every(p => p.before === 'xywh' && p.baseSeq === saved[0].baseSeq));
+            assert.ok(current.every(p => p.operation === 'create'
+              ? p.before === undefined && p.baseSeq === null : p.before === 'xywh' && p.baseSeq === saved[0].baseSeq));
             return;
           }
         }
@@ -229,11 +233,13 @@ export async function run() {
       }
       await followup('Correction: use cxcywh', ['cxcywh']);
       await followup('Cancel my last decision', []);
-      assert.equal(a.requests(), 3);
+      await followup('Confirmed: add api.transport = grpc', ['grpc']);
+      await followup('Cancel my last decision', []);
+      assert.equal(a.requests(), 5);
       assert.equal(a.proposalAdvertised(), false);
       await main.change('stopPull', left.sessionId);
       assert.equal((await list()).length, 0);
-      Object.assign(report, { localOnly: true, autoDetected: true, corrected: true, withdrawn: true,
+      Object.assign(report, { localOnly: true, autoDetected: true, created: true, corrected: true, withdrawn: true,
         requests: a.requests(), passed: true });
       return;
     }
@@ -259,7 +265,9 @@ export async function run() {
     stage = 'B only after sidebar rotation';
     main.rotateView();
     assert.equal(channels, 2);
+    stage = 'A empty context after sidebar rotation';
     assert.ok((await a.call('get_context')) === '', 'A must get empty content');
+    stage = 'B approved context after sidebar rotation';
     const one = plan(await b.call('get_context'), 1);
     assert.equal((await inbox(right)).counts.received, 0);
     stage = 'wrong connection';
@@ -278,19 +286,30 @@ export async function run() {
     const two = plan(await a.call('get_context'), 2);
     stage = 'private proposals';
     const proposal = { decision: 'confirmed', title: 'Box coordinates', topic: 'api', subject: 'contract-2',
-      before: 'DECISION_2', after: 'xyxy', risk: 'critical', evidence: 'Synthetic decision in the current turn' };
+      sourcePlan: two.planId, before: 'DECISION_2', after: 'xyxy', risk: 'critical', evidence: 'Synthetic decision in the current turn' };
     const list = async (member: typeof left) => (await main.send<{ proposals: PrivateProposal[] }>(
       'listProposals', member, (await main.session(member.sessionId)).revision)).data.proposals;
     assert.doesNotMatch(await b.call('propose_update', { ...proposal, subject: 'contract-1' }), /Private review/);
     assert.deepEqual(await list(right), []);
+    assert.match(await a.call('propose_update', { ...proposal, sourcePlan: one.planId }), /Private review/);
+    assert.deepEqual(await list(left), []);
     for (let i = 0; i < 2; i++) assert.match(await a.call('propose_update', proposal), /Private review/);
     const saved = await list(left);
     assert.equal(saved.length, 1);
     assert.equal(saved[0].baseSeq, 2);
+    assert.equal(saved[0].planMatched, true);
     assert.equal(saved[0].after, 'xyxy');
     assert.deepEqual(await list(right), []);
     await main.send('dismissProposal', { ...left, id: saved[0].id }, (await main.session(left.sessionId)).revision);
     assert.match(await a.call('propose_update', proposal), /Private review/);
+    assert.deepEqual(await list(left), []);
+    const draft = { decision: 'confirmed', operation: 'create', title: 'Transport', topic: 'api',
+      subject: 'api.transport', after: 'grpc', risk: 'normal', evidence: 'Synthetic confirmation' };
+    assert.match(await a.call('propose_update', draft), /Private review/);
+    const [created] = await list(left);
+    assert.equal(created.baseSeq, null);
+    assert.equal(created.operation, 'create');
+    await main.send('dismissProposal', { ...left, id: created.id }, (await main.session(left.sessionId)).revision);
     assert.deepEqual(await list(left), []);
     const original = (await main.send<{ revision: { status: string; body: string } }>(
       'getRevision', { groupId, seq: 2 })).data.revision;
