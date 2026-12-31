@@ -130,8 +130,18 @@ Keep the sidebar visible until Codex connects. Hiding it during startup cancels 
 
 1. Close other clients using the thread. Select **Start with decision capture** for Codex or **Start with proposals** for Claude Code. Check the project, group, session and topics. Permission lasts up to 15 minutes on this connection. Reading shared revisions still requires separate approval.
 2. In Codex, choose **Local detection only** to keep the regular pull tools without adding `propose_update` or extra model requests. Normal Codex turns and context pulls may still use tokens. Choose **Proposals and auto-detection** to also allow tool submissions.
-3. To use only the tool, choose **Proposals only** in Codex or approve proposals in Claude Code. Ask the root session to call `propose_update` with the confirmed change and a short reference. Omit chat excerpts and credentials. The reply does not confirm storage.
-4. Open **View private proposals** and select **Refresh proposals**. Check the base revision, prerequisites and original conversation. Detection always marks a change as critical. Codex submissions for the same agreement, base and values merge into one item. Dismissing it clears the text. **Publishing a shared revision remains manual.**
+3. For tool submissions alone, choose **Proposals only** in Codex or approve proposals in Claude Code. The current root agent decides whether to call `propose_update` for a confirmed project rule. Calls can use tokens. Supply a short reference and omit chat excerpts and credentials. The reply does not confirm storage.
+4. Open **View private proposals** and select **Refresh proposals**. Check the source, conditions and original conversation. Detection and retirement requests are always critical. Dismissing a proposal clears its text. **Publishing a shared revision remains manual.**
+
+**For a first rule**, subscribe to the model topic and send “Confirmed: add model.box = xywh” as a separate Codex turn. You can also ask an authorized agent to propose a new rule such as “Always confirm before adding a session from another project.” A draft suggests a key and a rule without requiring a previous value. Check for duplicate titles before publishing.
+
+| What the card shows | What to check |
+| --- | --- |
+| New rule, addition, change or retirement | An addition keeps the existing rule. A retirement request leaves it active. Check conditions such as “v2 only” before changing other versions. |
+| Matched to a delivery | The agent supplied a matching delivery ID for this connection and base. Check how it interpreted the rule. |
+| Agent read version unverified | No delivery ID was supplied. Compare the base even if the reported value matches the text or an unambiguous scalar. New submissions with a mismatched value or invalid delivery ID are skipped. |
+| Same turn or multiple proposals | Compare different actions or values for the same key, base and condition. Equivalent submissions merge. Different conditions stay separate. Check for overlaps manually. |
+| Outdated | The base, previous value or a prerequisite changed, or a new draft’s key is now in use. Check the latest revision. |
 
 For an existing `model.box` agreement set to `xywh`, try these messages in the same connection. Wait for each turn to finish.
 
@@ -147,7 +157,7 @@ Local rules recognize short keys or unique titles and values such as `xyxy`, `v2
 
 Detection checks new entries from the end of the paired thread’s local log, even when the sidebar is hidden. It only extracts decisions from completed user turns in the root thread. It skips prior chats, assistant responses and tool output and makes no additional model calls. If the log is truncated or its identity is unclear, check the pairing or reconnect with **Proposals only**.
 
-New changes require a matching active agreement, subscriptions to all required topics and fewer than 20 visible proposals. Stopping the pull, closing the terminal, pausing or changing topics ends proposal access. Saved proposals stay in the local project database until dismissed or cleared by unpairing, replacing the pairing or leaving the group. Older backups may retain the text.
+Changes, additions and retirement requests require an active agreement. Adding a proposal requires subscriptions to all relevant topics and fewer than 20 visible proposals. Stopping the pull, closing the terminal, pausing or changing topics ends proposal access. Saved proposals stay in the local project database until dismissed or cleared by unpairing, replacing the pairing or leaving the group. Older backups may retain the text.
 
 ### Receipts and interruptions
 
@@ -219,7 +229,7 @@ When you switch to another sidebar, a scan already in progress can finish. Timed
 
 The collaboration database lives at `plugin_data/extensor/collaboration/v1/<projectId>/state.sqlite` below the selected data root. Usage caches stay under each source's `plugin_data/extensor/`.
 
-**After the upgrade to v13**, older versions supporting only v12 or earlier, including Marketplace 0.1.0, cannot open that database directly. Keep the verified pre-upgrade backup in the adjacent `backups/` directory.
+**After the upgrade to v14**, older versions supporting only v13 or earlier, including Marketplace 0.1.0, cannot open that database directly. Keep the verified pre-upgrade backup in the adjacent `backups/` directory.
 
 - To give collaboration its own location, set `extensor.collaborationDataDir` to an existing local directory using an absolute path, such as `D:\ExtensorData`. Switching leaves each database in place. Restore the previous setting and project to reopen the original database. An invalid directory stops the operation.
 - If the independent directory is empty, `extensor.antigravityDataDir` or `ANTIGRAVITY_APP_DATA_DIR` still selects the collaboration root when configured. To change only the usage location, set the collaboration root to the old data directory first.
