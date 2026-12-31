@@ -160,6 +160,20 @@ export async function run() {
     await send('dismissProposal', { ...left, id: saved[0].id }, (await detail(left.sessionId)).version);
     await a.call(propose, proposal);
     assert.deepEqual(await list(left), []);
+    stage = 'private draft revision';
+    const draft = { decision: 'confirmed', title: 'Page size', topic: 'api', subject: 'api.page_size',
+      risk: 'normal', evidence: 'Synthetic root decision' };
+    const firstRef = /draftRef: ([a-f0-9]{32})/.exec(await a.call(propose, { ...draft, operation: 'create', after: '20' }));
+    assert.ok(firstRef);
+    const edit = { ...draft, operation: 'revise', draftRef: firstRef[1], after: '50' };
+    await a.child(propose, edit);
+    assert.deepEqual((await list(left)).map(item => item.after), ['20']);
+    const editedRef = /draftRef: ([a-f0-9]{32})/.exec(await a.call(propose, edit));
+    assert.ok(editedRef);
+    assert.deepEqual((await list(left)).map(item => item.after), ['50']);
+    await a.call(propose, { ...draft, operation: 'retract', draftRef: editedRef[1] });
+    assert.deepEqual(await list(left), []);
+    assert.deepEqual(await list(right), []);
     assert.equal(await received(left), 1);
     const original = (await send<{revision: { status: string; body: string }}>('getRevision', { groupId, seq: 1 })).data.revision;
     assert.equal(original.status, 'active');
@@ -181,7 +195,7 @@ export async function run() {
     await change('stopPull', left.sessionId);
     a.finish();
     b.finish();
-    Object.assign(report, { roots: 2, childCallsDenied: 3, partialReceipt: true, privateProposals: true,
+    Object.assign(report, { roots: 2, childCallsDenied: 4, pendingDraftLifecycle: true, partialReceipt: true, privateProposals: true,
       wrongOwnerDenied: true, revokedReceiptDenied: true, revokedReadDenied: true, unboundReadDenied: true, passed: true });
   } catch (error) {
     report.failedStage = stage;

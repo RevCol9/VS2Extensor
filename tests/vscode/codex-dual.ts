@@ -267,6 +267,25 @@ export async function run() {
     assert.equal(channels, 2);
     stage = 'A empty context after sidebar rotation';
     assert.ok((await a.call('get_context')) === '', 'A must get empty content');
+    stage = 'retracting a private change preserves the approved handoff';
+    const list = async (member: typeof left) => (await main.send<{ proposals: PrivateProposal[] }>(
+      'listProposals', member, (await main.session(member.sessionId)).revision)).data.proposals;
+    const ref = (reply: string) => {
+      const match = /draftRef: ([a-f0-9]{32})/.exec(reply);
+      assert.ok(match, 'Expected a blind draft reference');
+      return match[1];
+    };
+    const candidate = { decision: 'confirmed', title: 'Contract amendment', topic: 'api', subject: 'contract-1',
+      risk: 'normal', evidence: 'PRIVATE_DECISION' };
+    const pendingRef = ref(await a.call('propose_update',
+      { ...candidate, operation: 'update', before: 'DECISION_1', after: 'PRIVATE_NEW_VALUE' }));
+    assert.deepEqual((await list(left)).map(item => item.after), ['PRIVATE_NEW_VALUE']);
+    assert.deepEqual(await list(right), []);
+    assert.equal(await a.call('get_context'), '');
+    await a.call('propose_update', { ...candidate, operation: 'retract', draftRef: pendingRef });
+    assert.deepEqual(await list(left), []);
+    assert.equal(await a.call('get_context'), '');
+    report.privateChangeRetracted = true;
     stage = 'B approved context after sidebar rotation';
     const one = plan(await b.call('get_context'), 1);
     assert.equal((await inbox(right)).counts.received, 0);
@@ -287,8 +306,6 @@ export async function run() {
     stage = 'private proposals';
     const proposal = { decision: 'confirmed', title: 'Box coordinates', topic: 'api', subject: 'contract-2',
       sourcePlan: two.planId, before: 'DECISION_2', after: 'xyxy', risk: 'critical', evidence: 'Synthetic decision in the current turn' };
-    const list = async (member: typeof left) => (await main.send<{ proposals: PrivateProposal[] }>(
-      'listProposals', member, (await main.session(member.sessionId)).revision)).data.proposals;
     assert.doesNotMatch(await b.call('propose_update', { ...proposal, subject: 'contract-1' }), /Private review/);
     assert.deepEqual(await list(right), []);
     assert.match(await a.call('propose_update', { ...proposal, sourcePlan: one.planId }), /Private review/);
@@ -305,12 +322,23 @@ export async function run() {
     assert.deepEqual(await list(left), []);
     const draft = { decision: 'confirmed', operation: 'create', title: 'Transport', topic: 'api',
       subject: 'api.transport', after: 'grpc', risk: 'normal', evidence: 'Synthetic confirmation' };
-    assert.match(await a.call('propose_update', draft), /Private review/);
+    const draftRef = ref(await a.call('propose_update', draft));
     const [created] = await list(left);
     assert.equal(created.baseSeq, null);
     assert.equal(created.operation, 'create');
+    const edit = { ...draft, operation: 'revise', draftRef, after: 'http' };
+    assert.doesNotMatch(await b.call('propose_update', edit), /Private review/);
+    const nextRef = ref(await a.call('propose_update', edit));
+    assert.notEqual(nextRef, draftRef);
+    assert.deepEqual((await list(left)).map(p => p.after), ['http']);
     await main.send('dismissProposal', { ...left, id: created.id }, (await main.session(left.sessionId)).revision);
+    await a.call('propose_update', { ...edit, after: 'late' });
+    assert.deepEqual((await list(left)).map(p => p.after), ['http']);
+    const { after: _value, ...fields } = draft;
+    await a.call('propose_update', { ...fields, draftRef: nextRef, operation: 'retract' });
     assert.deepEqual(await list(left), []);
+    assert.deepEqual(await list(right), []);
+    report.pendingDraftLifecycle = true;
     const original = (await main.send<{ revision: { status: string; body: string } }>(
       'getRevision', { groupId, seq: 2 })).data.revision;
     assert.equal(original.status, 'active');
