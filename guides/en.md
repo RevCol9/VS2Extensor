@@ -151,7 +151,11 @@ For an existing `model.box` agreement set to `xywh`, try these messages in the s
 | Correction: use cxcywh | One proposal for `xywh → cxcywh` |
 | Cancel the change to model.box | Proposal withdrawn. The agreement still says `xywh`. |
 
-A correction without a key or “Cancel my last decision” must immediately follow a detected decision. Name the agreement after an unrelated turn, interruption or compaction. Corrections and withdrawals affect only detected proposals from the same grant and base revision. Review submissions from earlier connections and tool-only proposals manually.
+**Local detection only.** A correction without a key or “Cancel my last decision” must immediately follow a detected decision. Name the agreement after an unrelated turn, interruption or compaction. Local rules only change detected proposals from the same grant and base revision.
+
+**With proposals enabled.** If the agent just proposed 20 items per page, try “Change the pagination draft from 20 to 50 items per page” and then “Cancel that pagination draft” in the same connection. A successful revision leaves only 50 in the list. A successful retraction removes that draft. A retirement suggestion adds a separate proposal for review and leaves the active agreement in place.
+
+An agent may skip the tool call. Open **View private proposals** to check the result. The tool cannot edit or retract a draft after reconnecting, without its reference, when proposals conflict in the same scope, or when local detection also supports it. To discard a draft yourself, check its contents and select **Dismiss proposal**.
 
 Local rules recognize short keys or unique titles and values such as `xyxy`, `v2.1` or `0.75`. If the original agreement is a single value or an exact statement like “Use xywh”, “Final decision: model.box = xyxy” also works. Questions, suggestions, rejected changes, vague assent and mismatched previous values are skipped. Check the latest decision before publishing. Complex wording and subsequent reversals can lead to missed or incorrect proposals.
 
