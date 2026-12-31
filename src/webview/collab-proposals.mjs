@@ -28,15 +28,18 @@ export const collabProposalsScript = localizedScript(t => `
         refresh.disabled = true;
         list.replaceChildren();
         count.textContent = id ? ${t('正在清除候选…', 'Clearing proposal…')} : ${t('正在读取候选…', 'Loading proposals…')};
+        let outcome = '';
         if (id) {
           const result = await sendCollab('collab.dismissProposal', { ...scope, id }, options);
           if (!current()) return;
-          if (!result.ok || result.stateRevision !== version || result.data?.dismissed !== true) {
+          if (!result.ok || result.stateRevision !== version || typeof result.data?.dismissed !== 'boolean') {
             count.textContent = ${t('无法确认是否已清除，请刷新核对。', 'Could not confirm removal. Refresh to check.')};
             refresh.disabled = false;
             refresh.focus();
             return;
           }
+          outcome = result.data.dismissed ? ${t('已拒绝并清除正文。', 'Dismissed and cleared. ')}
+            : ${t('候选已变化或不可用，请重新核对。', 'The proposal changed or is unavailable. Review the current list. ')};
         }
         const res = await sendCollab('collab.listProposals', scope, options);
         if (!current()) return;
@@ -47,7 +50,7 @@ export const collabProposalsScript = localizedScript(t => `
           return;
         }
         const items = res.data.proposals;
-        count.textContent = (id ? ${t('已拒绝并清除正文。', 'Dismissed and cleared. ')} : '') + (items.length
+        count.textContent = outcome + (items.length
           ? ${t('待核对 ', 'Awaiting review · ')} + items.length : ${t('暂无待核对候选', 'No proposals to review')});
         if (items.length === 20) {
           list.append(element('div', 'field-hint',

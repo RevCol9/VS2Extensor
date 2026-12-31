@@ -135,6 +135,21 @@ test('local detection refreshes a corrected or withdrawn private review and clea
   assert.match(ui.get('notice-slot')?.text ?? '', /已撤回私有候选/);
 });
 
+test('a stale dismissal reloads the replacement without claiming it was dismissed', async () => {
+  const ui = await openMember();
+  ui.click('btn-view-proposals');
+  await ui.reply({ proposals: [proposal] });
+  ui.click('btn-dismiss-proposal-candidate');
+  ui.click('btn-confirm-dismiss-candidate');
+  await ui.reply({ dismissed: false });
+  assert.equal(ui.last()?.type, 'collab.listProposals');
+  await ui.reply({ proposals: [{ ...proposal, id: 'replacement', after: 'updated' }] });
+  assert.match(ui.text(), /已变化/);
+  assert.match(ui.text(), /updated/);
+  assert.doesNotMatch(ui.text(), /xyxy|已拒绝并清除正文/);
+  assert.ok(ui.get('btn-dismiss-proposal-replacement'));
+});
+
 test('Codex proposals-only mode shows the root tool without claiming detection', async () => {
   const ui = await openMember({ agent: 'Codex', language: 'en' });
   ui.click('btn-open-proposal-pull');
