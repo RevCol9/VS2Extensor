@@ -1,10 +1,10 @@
 import { privateText } from './redaction';
-import { revisionFields } from './revision-fields';
+import { revisionFields, revisionTopics } from './revision-fields';
 
 // A decision is only a hint. The store independently resolves its key and previous
-// value against an active, subscribed agreement in the authorized membership.
+// value against an active, subscribed agreement, or checks a new key for collisions.
 export type Decision = { subject: string; previousEvent?: string } & (
-  | { before?: string; after: string }
+  | { before?: string; after: string; create?: true }
   | { withdraw: true }
 );
 
@@ -37,6 +37,12 @@ export function isDecision(value: unknown): value is Decision {
       !/^decision\.[a-f0-9]{64}$/.test(fields.previousEvent.value))) return false;
   const size = Reflect.ownKeys(value).length - Number(followup);
   if (!safeAtom(fields.subject?.value, revisionFields.subject)) return false;
+  if (Object.hasOwn(fields, 'create')) {
+    return !followup && size === 3 && fields.create.value === true && isDecisionValue(fields.after?.value) &&
+      fields.subject.value.length <= revisionFields.title &&
+      revisionTopics.some(topic => fields.subject.value.startsWith(topic + '.')) &&
+      /^[a-z]+\.[a-z0-9_]+(?:[.-][a-z0-9_]+)*$/i.test(fields.subject.value);
+  }
   if (Object.hasOwn(fields, 'withdraw')) return size === 2 && fields.withdraw.value === true;
   return isDecisionValue(fields.after?.value) &&
     (Object.hasOwn(fields, 'before')
@@ -73,6 +79,12 @@ export function recognizeFollowup(text: string, subject: string, previousEvent: 
 export function recognizeDecision(text: string): Decision | undefined {
   const clean = cleanDeclaration(text);
   if (!clean) return;
+  // New local rules require a topic-prefixed key and an explicit creation verb.
+  const create = /^(?:确认新增(?:约定)?\s*|confirmed:\s*add\s+)(\S+?)\s*=\s*(\S+)$/i.exec(clean);
+  if (create) {
+    const decision = { subject: create[1], after: create[2], create: true };
+    return isDecision(decision) ? decision : undefined;
+  }
   const subject = /^(?:撤销|撤回|取消)\s*(\S+?)\s*(?:的)?(?:变更|修改|更改|决定)$/u.exec(clean)?.[1]
     ?? /^先不改\s*(\S+?)\s*了$/u.exec(clean)?.[1]
     ?? /^(?:cancel|withdraw|retract) (?:the )?(?:change to|decision (?:for|on)) (\S+)$/i.exec(clean)?.[1];

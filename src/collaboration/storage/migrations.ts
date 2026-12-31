@@ -462,6 +462,57 @@ export const MIGRATIONS = Object.freeze<Migration[]>([
         CREATE INDEX proposal_events_by_proposal ON proposal_events(proposal_id);
       `);
     }
+  },
+  {
+    version: 14,
+    schema: {
+      tables: {
+        private_proposals: 'id, binding_id, group_id, member_id, base_seq, digest, payload, created_ms, topic, plan_matched',
+        proposal_events: 'binding_id, event_key, proposal_id, turn_key'
+      },
+      indexes: {
+        new_proposals_by_digest: 'CREATE UNIQUE INDEX new_proposals_by_digest ON private_proposals(binding_id, digest) WHERE base_seq IS NULL'
+      }
+    },
+    up(database) {
+      // A new rule has no revision. Rebuild the parent and child together so
+      // dropping the old foreign key cannot discard replay or dismissal records.
+      database.exec(`
+        CREATE TABLE proposals_v14 (
+          id TEXT PRIMARY KEY,
+          binding_id TEXT NOT NULL REFERENCES bindings(id) ON DELETE CASCADE,
+          group_id TEXT NOT NULL,
+          member_id TEXT NOT NULL,
+          base_seq INTEGER,
+          digest TEXT NOT NULL CHECK (length(digest) = 64),
+          payload TEXT CHECK (payload IS NULL OR json_valid(payload)),
+          created_ms INTEGER NOT NULL,
+          topic TEXT NOT NULL,
+          plan_matched INTEGER NOT NULL DEFAULT 0 CHECK (plan_matched IN (0, 1)),
+          UNIQUE (binding_id, base_seq, digest),
+          FOREIGN KEY (group_id, member_id) REFERENCES memberships(group_id, id) ON DELETE CASCADE,
+          FOREIGN KEY (group_id, base_seq) REFERENCES revisions(group_id, seq) ON DELETE CASCADE
+        ) STRICT;
+        INSERT INTO proposals_v14
+          SELECT p.*, r.topic, 0 FROM private_proposals p
+          JOIN revisions r ON r.group_id = p.group_id AND r.seq = p.base_seq ORDER BY p.rowid;
+        CREATE TABLE events_v14 (
+          binding_id TEXT NOT NULL REFERENCES bindings(id) ON DELETE CASCADE,
+          event_key TEXT NOT NULL CHECK (length(event_key) = 64),
+          proposal_id TEXT NOT NULL REFERENCES proposals_v14(id) ON DELETE CASCADE,
+          turn_key TEXT CHECK (turn_key IS NULL OR length(turn_key) = 64),
+          PRIMARY KEY (binding_id, event_key)
+        ) STRICT;
+        INSERT INTO events_v14 SELECT binding_id, event_key, proposal_id, NULL FROM proposal_events;
+        DROP TABLE proposal_events;
+        DROP TABLE private_proposals;
+        ALTER TABLE proposals_v14 RENAME TO private_proposals;
+        ALTER TABLE events_v14 RENAME TO proposal_events;
+        CREATE INDEX proposals_by_base ON private_proposals(group_id, base_seq);
+        CREATE INDEX proposal_events_by_proposal ON proposal_events(proposal_id);
+        CREATE UNIQUE INDEX new_proposals_by_digest ON private_proposals(binding_id, digest) WHERE base_seq IS NULL;
+      `);
+    }
   }
 ]);
 

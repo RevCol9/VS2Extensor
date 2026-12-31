@@ -4,6 +4,19 @@ import { isDecision, isSensitiveDecisionField, recognizeDecision, recognizeFollo
 
 const change = { subject: 'model.box', before: 'xywh', after: 'xyxy' };
 
+test('local creation needs a known topic, a concrete key and an explicit standalone confirmation', () => {
+  assert.deepEqual(recognizeDecision('确认新增 model.box = xywh'), { subject: 'model.box', after: 'xywh', create: true });
+  assert.deepEqual(recognizeDecision('Confirmed: add api.format = json'), { subject: 'api.format', after: 'json', create: true });
+  for (const text of ['新增 model.box = xywh', '确认新增 model.box = xywh？', '确认新增 model = xywh',
+    '确认新增 api.token = foo', '确认新增 other.format = json', '确认新增 api..format = json',
+    '如果确认新增 model.box = xywh', 'Confirmed: add api.format = pending']) {
+    assert.equal(recognizeDecision(text), undefined, text);
+  }
+  assert.deepEqual(recognizeDecision('Confirmed: additional.box = json'), { subject: 'additional.box', after: 'json' });
+  assert.equal(isDecision({ ...change, create: true }), false);
+  assert.equal(isDecision({ subject: change.subject, create: true, after: 'xyxy', previousEvent: 'decision.' + 'a'.repeat(64) }), false);
+});
+
 test('corrections and withdrawals require an explicit target or an immediate decision reference', () => {
   const subject = 'model.box';
   const previousEvent = 'decision.' + 'a'.repeat(64);

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { MIGRATIONS, readUserVersion, runMigrations } from '../src/collaboration/storage/migrations';
 import { CollaborationStore } from '../src/collaboration/storage/store';
 import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
+import { commandHash } from '../src/collaboration/storage/command';
 import { proposalLifetimeMs } from '../src/collaboration/domain/proposal';
 import { recognizeDecision } from '../src/collaboration/domain/decision';
 
@@ -38,7 +39,7 @@ function ok(result) {
 }
 
 /** @param {import('node:test').TestContext} t */
-function setup(t, codex = false) {
+function setup(t, codex = false, empty = false) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   assert.ok(runMigrations(db, projectId).ok);
@@ -55,17 +56,19 @@ function setup(t, codex = false) {
   const approve = () => ok(store.pull({ ...(codex ? { action: 'connect' } : connect), ...channel,
     proposalGrant: grant(revision()) })).data;
   assert.equal(approve(), true);
-  ok(store.publishRevision({ ...original, requestId: 'v1', topic: 'api', subject: 'api.shape', body: 'Shape' }));
-  ok(store.publishRevision({ ...original, requestId: 'v2', subject: 'model.pre', requiresSeqs: [1] }));
-  ok(store.publishRevision({ ...original, requestId: 'v3', requiresSeqs: [2] }));
+  if (!empty) {
+    ok(store.publishRevision({ ...original, requestId: 'v1', topic: 'api', subject: 'api.shape', body: 'Shape' }));
+    ok(store.publishRevision({ ...original, requestId: 'v2', subject: 'model.pre', requiresSeqs: [1] }));
+    ok(store.publishRevision({ ...original, requestId: 'v3', requiresSeqs: [2] }));
+  }
   const event = { ...channel, membershipId: 'm', eventId: 'toolu_first', expiresAtMs: Date.now() + 60_000, proposal };
   const list = () => ok(store.listProposals('s', 'm')).data;
   return { db, store, channel, event, list, revision, approve };
 }
 
 /** @param {import('node:test').TestContext} t */
-function codexRoot(t) {
-  const fixture = setup(t, true);
+function codexRoot(t, empty = false) {
+  const fixture = setup(t, true, empty);
   const { channel, store, revision } = fixture;
   const auto = () => ok(store.pull({ action: 'connect', ...channel,
     proposalGrant: { ...grant(revision()), autoDetect: true } })).data;
@@ -73,6 +76,128 @@ function codexRoot(t) {
     eventId: 'decision.' + 'a'.repeat(64), decision: { subject: 'model.box', before: 'xywh', after: 'xyxy' } };
   return { ...fixture, detected, auto };
 }
+
+test('a first local rule has no invented base and can be corrected and cancelled without publishing', t => {
+  const { store, db, auto, detected, list } = codexRoot(t, true);
+  assert.equal(auto(), true);
+  assert.equal(ok(store.submitDecision(detected)).data, false);
+  const decision = recognizeDecision('确认新增 model.box = xywh');
+  assert.ok(decision);
+  assert.equal(ok(store.submitDecision({ ...detected, decision })).data, true);
+  const [item] = list();
+  assert.deepEqual([item.operation, item.after, item.baseSeq, item.before, item.requiresSeqs, item.stale],
+    ['create', 'xywh', null, undefined, [], false]);
+  const id = 'decision.' + 'b'.repeat(64);
+  assert.equal(ok(store.submitDecision({ ...detected, eventId: id,
+    decision: { subject: decision.subject, previousEvent: detected.eventId, after: 'cxcywh' } })).data, 'corrected');
+  assert.deepEqual(list().map(p => [p.baseSeq, p.after]), [[null, 'cxcywh']]);
+  assert.equal(ok(store.submitDecision({ ...detected, eventId: 'decision.' + 'c'.repeat(64),
+    decision: { subject: decision.subject, previousEvent: id, withdraw: true } })).data, 'withdrawn');
+  assert.equal(ok(store.submitDecision({ ...detected, decision })).data, false);
+  assert.deepEqual(list(), []);
+  assert.equal(db.prepare('SELECT 1 FROM revisions').get(), undefined);
+});
+
+test('new proposals are scoped, deduplicated, dismissible and obsolete once their key is published', t => {
+  const { db, store, list, revision, event, approve } = setup(t, false, true);
+  const { before, ...fields } = proposal;
+  const draft = /** @type {const} */ ({ ...fields, operation: 'create' });
+  assert.equal(ok(store.submitProposal({ ...event, proposal: { ...draft, topic: 'test' } })).data, false);
+  assert.equal(ok(store.submitProposal({ ...event, proposal: draft })).data, true);
+  assert.equal(ok(store.submitProposal({ ...event, eventId: 'second',
+    proposal: { ...draft, evidence: 'Another explicit decision' } })).data, true);
+  assert.deepEqual(list().map(p => [p.baseSeq, p.after, p.stale]), [[null, 'xyxy', false]]);
+  assert.equal(db.prepare('SELECT 1 FROM receipts').get(), undefined);
+  ok(store.setSubscriptions({ ...group, requestId: 'hide', topics: ['api'] }));
+  assert.deepEqual(list(), []);
+  ok(store.setSubscriptions({ ...group, requestId: 'show', topics: ['model', 'api'] }));
+  assert.equal(approve(), true);
+  ok(store.publishRevision({ ...original, requestId: 'published' }));
+  assert.equal(list()[0].stale, true);
+  assert.equal(ok(store.submitProposal({ ...event, eventId: 'collision', proposal: draft })).data, false);
+  assert.equal(ok(store.dismissProposal({ ...scope, id: list()[0].id, expectedStateRevision: revision() })).data, true);
+  assert.deepEqual(list(), []);
+});
+
+test('only the current delivery for this owner can verify a proposal, even if the new base repeats the old value', t => {
+  const { db, channel, store, list, event } = setup(t);
+  const sourcePlan = '12345678-1234-4234-8234-123456789abc';
+  const request = { ...event, proposal: { ...proposal, sourcePlan } };
+  const submit = () => ok(store.submitProposal(request)).data;
+  assert.equal(submit(), false);
+  db.prepare(`INSERT INTO context_claims(group_id, member_id, seq, binding_id, plan_id, owner, digest, lease_until_ms, outcome)
+    VALUES ('g', 'm', 3, ?, ?, 'different', ?, NULL, 'handedOff')`).run(channel.bindingId, sourcePlan, 'c'.repeat(64));
+  assert.equal(submit(), false);
+  db.prepare("UPDATE context_claims SET owner = ?, outcome = 'failed'").run(channel.owner);
+  assert.equal(submit(), false);
+  db.exec('UPDATE context_claims SET outcome = NULL, lease_until_ms = 1');
+  assert.equal(submit(), false);
+  db.exec("UPDATE context_claims SET outcome = 'handedOff', lease_until_ms = NULL");
+  assert.equal(submit(), true);
+  assert.equal(list()[0].planMatched, true);
+  assert.equal(JSON.stringify(db.prepare('SELECT payload FROM private_proposals').get()).includes(sourcePlan), false);
+  assert.equal(JSON.stringify(list()).includes(sourcePlan), false);
+  ok(store.publishRevision({ ...original, requestId: 'same-value', baseSeq: 3 }));
+  assert.equal(ok(store.submitProposal({ ...request, eventId: 'late' })).data, false);
+  assert.deepEqual(list().map(p => [p.baseSeq, p.stale]), [[3, true]]);
+});
+
+test('an unverified old value must still match the live declaration and cannot be silently rebased', t => {
+  const { store, event, list } = setup(t);
+  ok(store.publishRevision({ ...original, requestId: 'newer', baseSeq: 3, body: 'Use cxcywh' }));
+  assert.equal(ok(store.submitProposal(event)).data, false);
+  assert.equal(ok(store.submitProposal({ ...event, proposal: { ...proposal, before: 'Use cxcywh', after: 'cxcywh' } })).data, false);
+  assert.deepEqual(list(), []);
+  assert.equal(ok(store.submitProposal({ ...event, proposal: { ...proposal, before: 'Use cxcywh' } })).data, true);
+  assert.deepEqual(list().map(p => [p.baseSeq, p.planMatched, p.stale]), [[4, undefined, false]]);
+});
+
+test('a new key with the same title warns only for visible rules in the same topic', t => {
+  const { store, list, event, approve } = setup(t);
+  const { before, ...fields } = proposal;
+  const draft = /** @type {const} */ ({ ...fields, operation: 'create', subject: 'model.box2', title: 'box' });
+  assert.equal(ok(store.submitProposal({ ...event, proposal: draft })).data, true);
+  assert.equal(list()[0].similarTitle, true);
+  assert.equal(list()[0].stale, false);
+  ok(store.setSubscriptions({ ...group, requestId: 'hide-prerequisite', topics: ['model'] }));
+  assert.equal(approve(), true);
+  assert.equal(list()[0].similarTitle, undefined);
+});
+
+test('a v13 Claude dismissal cannot be revived by the new digest', t => {
+  const { db, store, event, list, revision } = setup(t);
+  assert.equal(ok(store.submitProposal(event)).data, true);
+  const { id } = list()[0];
+  const legacy = commandHash('proposal-v1', { bindingId: event.bindingId, membershipId: event.membershipId, proposal });
+  db.prepare('UPDATE private_proposals SET digest = ? WHERE id = ?').run(legacy, id);
+  assert.equal(ok(store.dismissProposal({ ...scope, id, expectedStateRevision: revision() })).data, true);
+  assert.equal(ok(store.submitProposal({ ...event, eventId: 'retry' })).data, false);
+  assert.deepEqual(list(), []);
+});
+
+test('only conflicting values in the same scope are flagged and a turn reference is never shown', t => {
+  const { store, list, event, detected, auto } = codexRoot(t);
+  assert.equal(auto(), true);
+  const turnRef = detected.eventId.slice(9);
+  assert.equal(ok(store.submitDecision(detected)).data, true);
+  assert.equal(ok(store.submitProposal({ ...event, turnRef, proposal: { ...proposal, after: 'ltrb' } })).data, true);
+  assert.equal(ok(store.submitProposal({ ...event, turnRef, eventId: 'v2',
+    proposal: { ...proposal, operation: 'extend', condition: 'v2 only', after: 'polygon' } })).data, true);
+  const items = list();
+  assert.deepEqual(items.map(p => [p.after, p.compareWithOthers, p.sameTurn]),
+    [['xyxy', true, true], ['ltrb', true, true], ['polygon', undefined, undefined]]);
+  assert.equal(JSON.stringify(items).includes(turnRef), false);
+  assert.equal(items[2].condition, 'v2 only');
+});
+
+test('a retirement is a critical suggestion and never cancels the published rule', t => {
+  const { store, db, list, event } = setup(t);
+  const { after, ...fields } = proposal;
+  assert.equal(ok(store.submitProposal({ ...event,
+    proposal: { ...fields, operation: 'withdraw', risk: 'normal' } })).data, true);
+  assert.deepEqual(list().map(p => [p.operation, p.risk, p.after]), [['withdraw', 'critical', undefined]]);
+  assert.equal(db.prepare('SELECT status FROM revisions WHERE seq = 3').get()?.status, 'active');
+});
 
 test('local detection cannot accept a tool proposal, even for the verified owner', t => {
   const { store, channel, revision, event, detected, list } = codexRoot(t);
@@ -214,7 +339,7 @@ for (const first of ['turn', 'tool']) {
   });
 }
 
-test('Codex tools can raise but never lower risk without detection, while Claude keeps distinct proposals', t => {
+test('Codex and Claude merge equivalent declarations, keep the first evidence and never lower risk', t => {
   for (const codex of [true, false]) {
     const { store, event, list } = setup(t, codex);
     const normal = () => ok(store.submitProposal({ ...event, proposal: { ...proposal, risk: 'normal' } })).data;
@@ -222,12 +347,11 @@ test('Codex tools can raise but never lower risk without detection, while Claude
     const [first] = list();
     assert.equal(first.risk, 'normal');
     assert.equal(ok(store.submitProposal({ ...event, eventId: 'raise',
-      proposal: { ...proposal, evidence: 'Additional call' } })).data, true);
+      proposal: { ...proposal, before: 'Use xywh', evidence: 'Additional call' } })).data, true);
     assert.equal(normal(), true);
     assert.equal(ok(store.submitProposal({ ...event, eventId: 'lower',
       proposal: { ...proposal, risk: 'normal' } })).data, true);
-    if (codex) assert.deepEqual(list(), [{ ...first, risk: 'critical' }]);
-    else assert.deepEqual(list().map(item => item.risk), ['normal', 'critical']);
+    assert.deepEqual(list(), [{ ...first, risk: 'critical' }]);
   }
 });
 
@@ -357,6 +481,46 @@ test('automatic extraction refuses stale, ambiguous and negated base values and 
   assert.deepEqual(list(), []);
   ok(store.saveProfile({ requestId: 'resume', id: 's', mode: 'confirm' }));
   assert.equal(ok(store.submitDecision(detected)).data, false);
+});
+
+test('v14 preserves proposals and replay markers, flags old value mismatches and rolls back failed upgrades', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('PRAGMA foreign_keys = ON');
+  const old = MIGRATIONS.slice(0, 13);
+  assert.ok(runMigrations(db, projectId, { migrations: old }).ok);
+  db.exec(`
+    INSERT INTO groups(id, name) VALUES ('g', 'Team');
+    INSERT INTO sessions(id, agent, name, role) VALUES ('s', 'Codex', 'Tester', 'Test');
+    INSERT INTO bindings VALUES ('s', 'b', 'local:${process.platform}', 'codex', 'install', 'thread', '', NULL);
+    INSERT INTO memberships(group_id, id, session_id, joined_ms) VALUES ('g', 'm', 's', 1);
+    INSERT INTO subscriptions VALUES ('g', 'm', 'model');
+    INSERT INTO revisions(group_id, seq, subject, topic, title, body, critical, status, published_ms)
+      VALUES ('g', 1, 'model.box', 'model', 'Box', 'Use cxcywh', 0, 'active', 1);
+  `);
+  const insert = db.prepare("INSERT INTO private_proposals VALUES (?, 'b', 'g', 'm', 1, ?, ?, 1)");
+  insert.run('p', 'a'.repeat(64), JSON.stringify(proposal));
+  insert.run('dismissed', 'b'.repeat(64), null);
+  db.prepare("INSERT INTO proposal_events VALUES ('b', ?, 'dismissed')").run('c'.repeat(64));
+  const next = MIGRATIONS[13];
+  const broken = { ...next, up(/** @type {DatabaseSync} */ database) {
+    next.up(database, projectId);
+    database.exec('DROP INDEX new_proposals_by_digest');
+  } };
+  const result = runMigrations(db, projectId, { migrations: [...old, broken] });
+  assert.ok(!result.ok && result.migrationPhase === 'verify');
+  assert.equal(readUserVersion(db), 13);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM private_proposals').get()?.n, 2);
+  assert.ok(runMigrations(db, projectId).ok);
+  assert.equal(readUserVersion(db), 14);
+  const store = new CollaborationStore(db, projectId, ':memory:');
+  assert.deepEqual(ok(store.listProposals('s', 'm')).data.map(p => [p.id, p.stale, p.topic]), [['p', true, 'model']]);
+  assert.equal(db.prepare("SELECT payload FROM private_proposals WHERE id = 'dismissed'").get()?.payload, null);
+  assert.equal(db.prepare('SELECT turn_key FROM proposal_events').get()?.turn_key, null);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  db.exec("DELETE FROM bindings WHERE id = 'b'");
+  assert.equal(db.prepare('SELECT 1 FROM proposal_events').get(), undefined);
+  assert.equal(db.prepare('SELECT 1 FROM private_proposals').get(), undefined);
 });
 
 test('v13 adds empty private tables without changing v12 bindings or shared revisions and rolls back as one unit', t => {
