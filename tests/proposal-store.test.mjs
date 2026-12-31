@@ -8,7 +8,7 @@ import { MIGRATIONS, readUserVersion, runMigrations } from '../src/collaboration
 import { CollaborationStore } from '../src/collaboration/storage/store';
 import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
 import { commandHash } from '../src/collaboration/storage/command';
-import { proposalLifetimeMs } from '../src/collaboration/domain/proposal';
+import { draftReference, proposalLifetimeMs } from '../src/collaboration/domain/proposal';
 import { recognizeDecision } from '../src/collaboration/domain/decision';
 
 const projectId = 'b'.repeat(64);
@@ -98,6 +98,144 @@ test('a first local rule has no invented base and can be corrected and cancelled
   assert.equal(db.prepare('SELECT 1 FROM revisions').get(), undefined);
 });
 
+test('a tool can revise and retract its own pending creation without publishing or reviving it', t => {
+  const { store, list, event, revision, db } = codexRoot(t, true);
+  const state = revision();
+  const draft = /** @type {const} */ ({ decision: 'confirmed', subject: 'api.page_size', topic: 'api', title: 'Page size',
+    risk: 'normal', evidence: 'Confirmed in this session' });
+  /** @param {string} eventId @param {object} change */
+  const submit = (eventId, change) => store.submitProposal({ ...event, eventId, proposal: { ...draft, ...change } });
+  const create = { operation: 'create', after: '20' };
+  assert.equal(ok(submit('first', create)).data, true);
+  const [first] = list();
+  const edit = { operation: 'revise', draftRef: draftReference(event.owner, 'first'), after: '50' };
+  assert.equal(ok(submit('edit', edit)).data, true);
+  const [next] = list();
+  assert.deepEqual(list().map(x => [x.operation, x.before, x.after, x.baseSeq]), [['create', undefined, '50', null]]);
+  assert.notEqual(next.id, first.id);
+  assert.equal(ok(store.dismissProposal({ ...scope, id: first.id, expectedStateRevision: state })).data, false);
+  assert.equal(ok(submit('stale', { ...edit, after: '100' })).data, false);
+  const cancel = { operation: 'retract', draftRef: draftReference(event.owner, 'edit') };
+  assert.equal(ok(submit('cancel', cancel)).data, true);
+  for (const [id, args] of /** @type {const} */ ([['first', create], ['edit', edit], ['cancel', cancel], ['again', create]])) {
+    assert.equal(ok(submit(id, args)).data, false);
+  }
+  assert.deepEqual(list(), []);
+  assert.equal(revision(), state);
+  assert.equal(db.prepare('SELECT 1 FROM revisions').get(), undefined);
+  assert.doesNotMatch(JSON.stringify(db.prepare('SELECT payload FROM private_proposals').all()), /page_size|20|50/);
+});
+
+test('late local evidence from the very same Codex turn cannot revive a retracted tool proposal', t => {
+  const { store, list, auto, detected, event } = codexRoot(t);
+  assert.ok(auto());
+  assert.ok(ok(store.submitProposal({ ...event, turnRef: detected.eventId.slice(9) })).data);
+  const { before, after, ...fields } = proposal;
+  const cancel = /** @type {const} */ ({ ...fields, operation: 'retract', draftRef: draftReference(event.owner, event.eventId) });
+  assert.ok(ok(store.submitProposal({ ...event, eventId: 'cancel', proposal: cancel })).data);
+  assert.equal(ok(store.submitDecision(detected)).data, false);
+  assert.deepEqual(list(), []);
+  assert.ok(ok(store.submitDecision({ ...detected, eventId: 'decision.' + 'b'.repeat(64) })).data);
+  assert.equal(list()[0].detected, true);
+});
+
+test('a missing or mismatched target cannot cancel either of two pending keys', t => {
+  const { store, event, list } = setup(t, false, true);
+  const { before, after, ...fields } = proposal;
+  for (const subject of ['model.box', 'model.labels']) {
+    assert.ok(ok(store.submitProposal({ ...event, eventId: subject, proposal: { ...fields, subject, operation: 'create', after } })).data);
+  }
+  const initial = list();
+  assert.equal(initial.length, 2);
+  const cancel = /** @type {const} */ ({ ...fields, operation: 'retract' });
+  // @ts-expect-error A caller cannot retract a proposal by key alone.
+  const missing = store.submitProposal({ ...event, proposal: cancel });
+  assert.ok(!missing.ok && missing.code === 'INVALID_INPUT');
+  assert.equal(ok(store.submitProposal({ ...event, proposal: { ...cancel,
+    draftRef: draftReference(event.owner, 'model.labels') } })).data, false);
+  assert.deepEqual(list(), initial);
+});
+
+test('a tool cannot replace independent local evidence or resolve conflicting candidates on its own', t => {
+  for (const same of [true, false]) {
+    const { store, list, auto, detected, event } = codexRoot(t);
+    assert.ok(auto());
+    assert.ok(ok(store.submitProposal({ ...event, turnRef: detected.eventId.slice(9) })).data);
+    assert.ok(ok(store.submitDecision({ ...detected, decision: { ...detected.decision, after: same ? 'xyxy' : 'ltrb' } })).data);
+    const items = list();
+    assert.equal(items.length, same ? 1 : 2);
+    const { before, after, ...fields } = proposal;
+    const cancel = /** @type {const} */ ({ ...fields, operation: 'retract', draftRef: draftReference(event.owner, event.eventId) });
+    assert.equal(ok(store.submitProposal({ ...event, eventId: 'cancel', proposal: cancel })).data, false);
+    assert.equal(ok(store.submitProposal({ ...event, eventId: 'edit',
+      proposal: { ...cancel, operation: 'revise', after: 'third' } })).data, false);
+    assert.deepEqual(list(), items);
+  }
+});
+
+test('edits bind to one condition and one grant, even across an ABA value change and a failed write', t => {
+  const { store, db, list, channel, event, revision } = setup(t);
+  const conditional = /** @type {const} */ ({ ...proposal, operation: 'extend', condition: 'v2 only' });
+  assert.ok(ok(store.submitProposal({ ...event, proposal: conditional })).data);
+  assert.ok(ok(store.submitProposal({ ...event, eventId: 'other', proposal: { ...conditional, condition: 'v3 only' } })).data);
+  const initial = list();
+  const { before, ...fields } = conditional;
+  const edit = /** @type {const} */ ({ ...fields, operation: 'revise', draftRef: draftReference(event.owner, event.eventId),
+    after: 'polygon', risk: 'normal', evidence: 'Corrected in this session' });
+  const request = { ...event, eventId: 'edit', proposal: edit };
+  const { condition, ...withoutCondition } = edit;
+  for (const invalid of [{ ...request, owner: 'other' }, { ...request, membershipId: 'wrong' },
+    { ...request, expiresAtMs: Date.now() - 1 }, { ...request, proposal: withoutCondition },
+    { ...request, proposal: { ...edit, condition: 'v3 only' } }, { ...request, proposal: { ...edit, topic: 'api' } },
+    { ...request, proposal: { ...edit, subject: 'model.pre' } }]) {
+    assert.equal(ok(store.submitProposal(invalid)).data, false);
+  }
+  db.exec("CREATE TEMP TRIGGER fail_event BEFORE INSERT ON proposal_events BEGIN SELECT RAISE(ABORT, 'interrupted'); END");
+  assert.equal(store.submitProposal(request).ok, false);
+  assert.deepEqual(list(), initial);
+  db.exec('DROP TRIGGER fail_event');
+  assert.ok(ok(store.submitProposal(request)).data);
+  const [other, updated] = list();
+  assert.deepEqual(other, initial[1]);
+  assert.deepEqual(updated, { ...initial[0], after: edit.after, evidence: edit.evidence,
+    id: updated.id, createdAtMs: updated.createdAtMs });
+  const back = { ...edit, draftRef: draftReference(event.owner, 'edit'), after: proposal.after };
+  assert.ok(ok(store.submitProposal({ ...event, eventId: 'back', proposal: back })).data);
+  const restored = list();
+  assert.notEqual(restored[1].id, initial[0].id);
+  assert.equal(ok(store.submitProposal({ ...request, eventId: 'stale' })).data, false);
+  const owner = 'next-owner';
+  assert.ok(ok(store.pull({ ...connect, ...channel, owner, proposalGrant: grant(revision()) })).data);
+  assert.equal(ok(store.submitProposal({ ...event, owner, eventId: 'reconnect',
+    proposal: { ...edit, draftRef: draftReference(event.owner, 'back') } })).data, false);
+  assert.deepEqual(list(), restored);
+});
+
+test('retracting an update or a retirement leaves the published graph, approvals and receipts intact', t => {
+  const { store, db, list, revision, event } = setup(t);
+  ok(store.confirmReceipts({ ...group, requestId: 'receipt', seqs: [1], receivedAtMs: 3 }));
+  db.prepare('INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?)')
+    .run('g', 'm', 3, event.bindingId, 'a'.repeat(64), Date.now() + 60_000);
+  const shared = () => ['meta', 'commands', 'receipts', 'approvals', 'revision_dependencies', 'revisions']
+    .map(table => db.prepare('SELECT * FROM ' + table).all());
+  const initial = shared();
+  const state = revision();
+  const { before, after, ...fields } = proposal;
+  for (const retire of [false, true]) {
+    const eventId = retire ? 'retirement' : 'update';
+    const input = retire ? /** @type {const} */ ({ ...fields, before, operation: 'withdraw' }) : proposal;
+    assert.ok(ok(store.submitProposal({ ...event, eventId, proposal: input })).data);
+    const cancel = /** @type {const} */ ({ ...fields, operation: 'retract', draftRef: draftReference(event.owner, eventId) });
+    assert.equal(list()[0].baseSeq, 3);
+    if (retire) assert.equal(ok(store.submitProposal({ ...event, eventId: 'invalid',
+      proposal: { ...cancel, operation: 'revise', after: 'replacement' } })).data, false);
+    assert.ok(ok(store.submitProposal({ ...event, eventId: 'cancel-' + eventId, proposal: cancel })).data);
+    assert.deepEqual(list(), []);
+    assert.equal(revision(), state);
+    assert.deepEqual(shared(), initial);
+  }
+});
+
 test('new proposals are scoped, deduplicated, dismissible and obsolete once their key is published', t => {
   const { db, store, list, revision, event, approve } = setup(t, false, true);
   const { before, ...fields } = proposal;
@@ -135,10 +273,16 @@ test('only the current delivery for this owner can verify a proposal, even if th
   db.exec("UPDATE context_claims SET outcome = 'handedOff', lease_until_ms = NULL");
   assert.equal(submit(), true);
   assert.equal(list()[0].planMatched, true);
-  assert.equal(JSON.stringify(db.prepare('SELECT payload FROM private_proposals').get()).includes(sourcePlan), false);
+  const { before, after, ...fields } = proposal;
+  const edit = /** @type {const} */ ({ ...fields, operation: 'revise', draftRef: draftReference(event.owner, event.eventId), after: 'polygon' });
+  assert.ok(ok(store.submitProposal({ ...event, eventId: 'edit', proposal: edit })).data);
+  assert.deepEqual(list().map(p => [p.baseSeq, p.planMatched, p.before, p.after, p.requiresSeqs]), [[3, true, 'xywh', 'polygon', [2]]]);
+  assert.equal(JSON.stringify(db.prepare('SELECT payload FROM private_proposals').all()).includes(sourcePlan), false);
   assert.equal(JSON.stringify(list()).includes(sourcePlan), false);
   ok(store.publishRevision({ ...original, requestId: 'same-value', baseSeq: 3 }));
   assert.equal(ok(store.submitProposal({ ...request, eventId: 'late' })).data, false);
+  assert.equal(ok(store.submitProposal({ ...event, eventId: 'late-edit', proposal: { ...edit,
+    draftRef: draftReference(event.owner, 'edit'), after: 'changed' } })).data, false);
   assert.deepEqual(list().map(p => [p.baseSeq, p.stale]), [[3, true]]);
 });
 
@@ -579,6 +723,9 @@ test('private proposals never replace a head, revoke approvals or alter a receip
   assert.equal(ok(store.dismissProposal(dismiss)).data, true);
   assert.equal(ok(store.submitProposal(event)).data, false);
   assert.equal(ok(store.submitProposal({ ...event, eventId: 'toolu_duplicate' })).data, false);
+  const { before: _value, after, ...fields } = proposal;
+  assert.equal(ok(store.submitProposal({ ...event, eventId: 'late', proposal: { ...fields, operation: 'revise',
+    draftRef: draftReference(event.owner, event.eventId), after: 'late' } })).data, false);
   assert.deepEqual(list(), []);
   assert.equal(db.prepare('SELECT payload FROM private_proposals').get()?.payload, null);
   assert.equal(revision(), initial);
@@ -662,6 +809,9 @@ test('replacing a base or transitive prerequisite marks the original stale and r
     ok(store.publishRevision({ ...original, requestId: 'replace', baseSeq: seq,
       ...(seq === 1 && { topic: 'api', subject: 'api.shape' }), body: 'Changed' }));
     ok(store.submitProposal(event));
+    const { before, after, ...fields } = proposal;
+    assert.equal(ok(store.submitProposal({ ...event, eventId: 'late', proposal: { ...fields, operation: 'retract',
+      draftRef: draftReference(event.owner, event.eventId) } })).data, false);
     assert.deepEqual(list(), [{ ...initial, stale: true }]);
   }
 });

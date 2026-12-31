@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { isDecision, isDecisionValue, isSensitiveDecisionField, type Decision } from '../domain/decision';
-import { isProposalInput, proposalLifetimeMs, type PrivateProposal, type ProposalInput } from '../domain/proposal';
+import {
+  draftReference, isProposalInput, proposalLifetimeMs, type DraftAction, type PrivateProposal, type ProposalInput, type RuleProposal
+} from '../domain/proposal';
 import { commandHash } from './command';
 import { localCodexRoot, localPullRoot, proposalStoreId } from './store-bindings';
 import { integer, prerequisiteColumn, prerequisiteFields, storeFailure, text, type StoreContext } from './store-helpers';
@@ -66,7 +68,7 @@ function readProposal(payload: string) {
   const value: unknown = JSON.parse(payload);
   const detected = value !== null && typeof value === 'object' && 'detected' in value;
   const proposal = detected ? value.detected : value;
-  return isProposalInput(proposal) && !proposal.sourcePlan ? { detected, proposal } : undefined;
+  return isProposalInput(proposal) && !('draftRef' in proposal) && !proposal.sourcePlan ? { detected, proposal } : undefined;
 }
 
 export function listProposals({ database }: StoreContext, sessionId: string, membershipId: string): PrivateProposal[] {
@@ -157,7 +159,7 @@ function matchesBase(row: Record<string, unknown>, before: string | undefined) {
 
 // Keep the first evidence when two calls describe the same change. For a
 // plain update also recognize the original v13 fingerprint, even after dismissal.
-function proposalDigests(input: ProposalEvent, proposal: ProposalInput, codex: boolean, scalar?: string) {
+function proposalDigests(input: ProposalEvent, proposal: RuleProposal, codex: boolean, scalar?: string) {
   const { bindingId, membershipId } = input;
   const { subject, topic, operation, condition, after } = proposal;
   const before = scalar ?? proposal.before;
@@ -187,31 +189,75 @@ export function submitProposal(ctx: StoreContext, input: SubmitProposalInput): b
       (typeof input.turnRef !== 'string' || !/^[a-f0-9]{64}$/.test(input.turnRef)))) {
     throw storeFailure('INVALID_INPUT', 'Invalid proposal.');
   }
-  return save(ctx, input, input.proposal, input.turnRef) === true;
+  return save(ctx, input, input.proposal, input.turnRef) !== false;
+}
+
+// Only the creating call can address its exact version. Replacements get a new
+// id, including A -> B -> A. Neither the grant nor the wire reference is stored.
+function toolDraftId(storeId: string, input: ProposalEvent, expires: number, ref: string) {
+  const { bindingId, membershipId, owner } = input;
+  return commandHash('tool-draft-v1', { storeId, bindingId, membershipId, owner, expires, ref });
+}
+
+function resolveDraft(database: StoreContext['database'], id: string, sessionId: string, memberId: string, edit: DraftAction) {
+  const row = database.prepare(`
+    SELECT p.id, p.group_id, p.binding_id, p.digest, p.payload, p.base_seq, p.plan_matched ${pendingScope} AND p.id = ?
+  `).get(sessionId, memberId, id);
+  if (!row) return;
+  const saved = readProposal(text(row.payload));
+  // A matching local declaration has independent user evidence. A tool
+  // receipt must never grant the ability to replace or erase that evidence.
+  if (!saved || saved.detected) return;
+  const original = saved.proposal;
+  if (original.subject !== edit.subject || original.topic !== edit.topic ||
+      original.condition !== edit.condition) return;
+  // Never let the tool select a winner among competing suggestions. Other
+  // members, bases and conditions must not influence this member’s draft.
+  if (database.prepare(`
+    SELECT 1 FROM private_proposals
+    WHERE binding_id = ? AND group_id = ? AND member_id = ? AND base_seq IS ? AND topic = ?
+      AND id <> ? AND payload IS NOT NULL AND payload <> '${retired}'
+      AND COALESCE(json_extract(payload, '$.detected.subject'), json_extract(payload, '$.subject')) = ?
+      AND json_extract(payload, '$.condition') IS ?
+    LIMIT 1
+  `).get(row.binding_id, row.group_id, memberId, row.base_seq, edit.topic, id, edit.subject, edit.condition ?? null)) return;
+  if (edit.operation === 'retract') return { row, change: original };
+  if (original.operation === 'withdraw' || original.after === edit.after) return;
+  const change: RuleProposal = {
+    ...original, after: edit.after, title: edit.title, evidence: edit.evidence,
+    risk: original.risk === 'critical' ? 'critical' : edit.risk
+  };
+  if (isProposalInput(change)) return { row, change };
 }
 
 // Resolve the target, check consent, derive a candidate and record its event
 // in one transaction. Never write a shared revision, even a review revision.
 function save({ database, storeId }: StoreContext, input: ProposalEvent,
-  change: Decision | ProposalInput, turnRef?: string): boolean | 'withdrawn' | 'corrected' {
+  request: Decision | ProposalInput, turnRef?: string): boolean | 'withdrawn' | 'corrected' {
   const { bindingId, owner, membershipId, eventId, expiresAtMs } = input;
   if (![bindingId, owner, membershipId, eventId].every(isOpaqueId) || !isTimestamp(expiresAtMs)) {
     throw storeFailure('INVALID_INPUT', 'Invalid proposal event.');
   }
   const now = Date.now();
   if (now >= expiresAtMs || expiresAtMs - now > proposalLifetimeMs) return false;
-  const detected = !('topic' in change);
+  const local = !('topic' in request);
   const automatic = proposalStoreId(storeId, true);
   const access = database.prepare(`
     SELECT b.adapter_id, m.group_id, s.id AS session_id, g.expires_ms, t.topic
     ${scope}
     JOIN proposal_grants g ON g.binding_id = b.id AND g.group_id = m.group_id AND g.member_id = m.id
     WHERE b.id = ? AND b.pull_owner = ? AND m.id = ? AND g.store_id IN (?, ?)
-      AND ${detected ? localCodexRoot : localPullRoot}
-  `).all(bindingId, owner, membershipId, automatic, detected ? proposalStoreId(storeId, 'local') : storeId);
+      AND ${local ? localCodexRoot : localPullRoot}
+  `).all(bindingId, owner, membershipId, automatic, local ? proposalStoreId(storeId, 'local') : storeId);
   if (!access.length || now >= integer(access[0].expires_ms)) return false;
   const { group_id: groupId, session_id: sessionId, adapter_id: adapter, expires_ms: expires } = access[0];
   const deadline = Math.min(expiresAtMs, integer(expires));
+  const tool = 'draftRef' in request
+    ? resolveDraft(database, toolDraftId(storeId, input, integer(expires), request.draftRef), text(sessionId), membershipId, request)
+    : undefined;
+  const change = tool?.change ?? request;
+  if ('draftRef' in change) return false;
+  const detected = !('topic' in change);
   const grantKey = detected ? commandHash('detection-grant', { storeId, owner, expires }) : undefined;
   const draft = grantKey && database.prepare(`
     SELECT id, digest, payload FROM private_proposals
@@ -231,6 +277,7 @@ function save({ database, storeId }: StoreContext, input: ProposalEvent,
   `).get(groupId, membershipId, change.subject, detected ? change.subject : change.topic);
   if (!creating && !base) return false;
   const seq = base ? integer(base.seq) : null;
+  if (tool && tool.row.base_seq !== seq) return false;
   const topic = base ? text(base.topic) : detected ? change.subject.split('.')[0] : change.topic;
   if (!access.some(row => row.topic === topic)) return false;
   const subject = base ? text(base.subject) : change.subject;
@@ -253,13 +300,13 @@ function save({ database, storeId }: StoreContext, input: ProposalEvent,
     if (!change.condition && change.operation !== 'withdraw' &&
         (change.after === base.body || change.after === scalar)) return false;
   }
-  const pending = creating ? draft : grantKey && database.prepare(`
+  const pending = tool?.row ?? (creating ? draft : grantKey && database.prepare(`
     SELECT id, digest, payload FROM private_proposals
     WHERE binding_id = ? AND group_id = ? AND member_id = ? AND base_seq = ?
       AND json_extract(payload, '$.grantKey') = ?
-  `).get(bindingId, groupId, membershipId, seq, grantKey);
+  `).get(bindingId, groupId, membershipId, seq, grantKey));
   const previous = pending ? readProposal(text(pending.payload)) : undefined;
-  if (pending && !previous?.detected) return false;
+  if (pending && !tool && !previous?.detected) return false;
   if (detected && change.previousEvent) {
     // Shorthand must point to the very same still-visible candidate. Checking
     // the subject alone could redirect a correction after a base replacement.
@@ -270,9 +317,10 @@ function save({ database, storeId }: StoreContext, input: ProposalEvent,
   const before = detected ? scalar : change.before;
   if ((!creating && !before) || (detected && 'before' in change && change.before !== before &&
       change.before !== previous?.proposal.after)) return false;
-  const withdraw = detected && ('withdraw' in change || change.after === before);
+  const withdraw = tool ? 'draftRef' in request && request.operation === 'retract'
+    : detected && ('withdraw' in change || change.after === before);
   if (withdraw && !pending) return false;
-  const proposal: ProposalInput = detected ? {
+  const proposal: RuleProposal = detected ? {
     decision: 'confirmed', subject, title, topic,
     ...(creating ? { operation: 'create' as const } : { before }),
     after: 'withdraw' in change ? undefined : change.after,
@@ -295,7 +343,7 @@ function save({ database, storeId }: StoreContext, input: ProposalEvent,
     FROM proposal_events e JOIN private_proposals p ON p.id = e.proposal_id
     WHERE e.binding_id = ? AND e.event_key = ?
   `).get(bindingId, event);
-  if (prior) return (prior.digest === digest || prior.digest === legacy) && prior.pending === 1 && prior.base_seq === seq;
+  if (prior) return !tool && (prior.digest === digest || prior.digest === legacy) && prior.pending === 1 && prior.base_seq === seq;
   // Fail closed when the event budget is exhausted. Evicting old tombstones
   // would let replayed events restore text that the user already dismissed.
   const count = database.prepare('SELECT COUNT(*) AS n FROM proposal_events WHERE binding_id = ?').get(bindingId);
@@ -307,22 +355,30 @@ function save({ database, storeId }: StoreContext, input: ProposalEvent,
       throw storeFailure('NOT_AUTHORIZED', 'Proposal grant expired.');
     }
   }
-  const replaced = pending && pending.digest !== digest;
+  const replaced = pending && (withdraw || pending.digest !== digest);
+  let existing = database.prepare(`
+    SELECT id, payload FROM private_proposals
+    WHERE binding_id = ? AND base_seq IS ? AND digest IN (?, ?)
+    ORDER BY payload IS NULL DESC, digest = ? DESC LIMIT 1
+  `).get(bindingId, seq, digest, legacy, digest);
+  // Reject a collision or manual dismissal BEFORE retiring the current draft.
+  if (tool && !withdraw && existing && existing.payload !== retired) return false;
+  if (existing?.payload === retired && !tool) {
+    // A local observation may arrive after the tool has corrected or cancelled
+    // this very turn. Only a genuinely new declaration can reuse that value.
+    if (!detected || (turnKey && database.prepare(
+      'SELECT 1 FROM proposal_events WHERE proposal_id = ? AND turn_key = ?'
+    ).get(existing.id, turnKey))) {
+      recordEvent(text(existing.id));
+      return false;
+    }
+  }
   if (replaced) {
     database.prepare('UPDATE private_proposals SET payload = ? WHERE id = ?').run(retired, pending.id);
     if (withdraw) {
       recordEvent(text(pending.id));
       return 'withdrawn';
     }
-  }
-  let existing = database.prepare(`
-    SELECT id, payload FROM private_proposals
-    WHERE binding_id = ? AND base_seq IS ? AND digest IN (?, ?)
-    ORDER BY payload IS NULL DESC, digest = ? DESC LIMIT 1
-  `).get(bindingId, seq, digest, legacy, digest);
-  if (existing?.payload === retired && !detected) {
-    recordEvent(text(existing.id));
-    return false;
   }
   if (!existing || existing.payload === retired) {
     if (!replaced && database.prepare(`SELECT 1 ${pendingScope} LIMIT 1 OFFSET ${maxPending - 1}`)
@@ -333,13 +389,15 @@ function save({ database, storeId }: StoreContext, input: ProposalEvent,
       existing = undefined;
     }
   }
-  const id = existing ? text(existing.id) : randomUUID();
+  const id = existing ? text(existing.id) : detected ? randomUUID()
+    : toolDraftId(storeId, input, integer(expires), draftReference(owner, eventId));
   if (!existing) {
     database.prepare(`
       INSERT INTO private_proposals (id, binding_id, group_id, member_id, base_seq, digest, payload, created_ms, topic, plan_matched)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, bindingId, groupId, membershipId, seq, digest,
-      JSON.stringify(detected ? { detected: proposal, grantKey } : proposal), now, topic, plan ? 1 : 0);
+      JSON.stringify(detected ? { detected: proposal, grantKey } : proposal), now, topic,
+      plan || tool?.row.plan_matched === 1 ? 1 : 0);
   } else if (existing.payload !== null && proposal.risk === 'critical') {
     // Keep the first verified user reference. A tool can raise the risk of a
     // pending tool proposal but cannot replace the evidence or undo dismissal.

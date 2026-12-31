@@ -27,6 +27,19 @@ test('M12 only a structured decision can enter review, with no agent-provided pr
   }
 });
 
+test('draft commands require a single opaque target and cannot smuggle in a base or new source plan', () => {
+  const { before, after, ...fields } = proposal;
+  const edit = { ...fields, operation: 'revise', after };
+  const draftRef = 'a'.repeat(32);
+  const cancel = { ...fields, operation: 'retract', draftRef };
+  assert.equal(isProposalInput({ ...edit, draftRef }), true);
+  assert.equal(isProposalInput(cancel), true);
+  for (const invalid of [edit, { ...fields, operation: 'retract' }, { ...edit, draftRef: 'unknown' },
+    { ...edit, draftRef: 'a'.repeat(33) }, { ...edit, draftRef: [draftRef] }, { ...edit, draftRef, before },
+    { ...proposal, draftRef }, { ...cancel, after }, { ...cancel, operation: 'revise' },
+    { ...cancel, sourcePlan: '12345678-1234-4234-8234-123456789abc' }]) assert.equal(isProposalInput(invalid), false);
+});
+
 test('M12 rejects private credentials, conversation framing and local paths before storage', () => {
   for (const field of ['subject', 'title', 'before', 'after', 'evidence']) {
     for (const text of ['--password example', '密码：示例', 'api_key=fictional',

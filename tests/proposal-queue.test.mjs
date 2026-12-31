@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CollaborationWorkerClient } from '../src/collaboration/storage/worker-client';
+import { draftReference } from '../src/collaboration/domain/proposal';
 
 /** @template T @param {import('../src/collaboration/storage/worker-protocol').WorkerQueryResult<T>} result */
 function ok(result) {
@@ -43,6 +44,18 @@ async function openBound(t, codex = false) {
     title: 'Box', body: proposal.before, status: 'active', publishedAtMs: 1, risk: 'normal' }));
   return { connection, channel, expiresAtMs, proposal, scope, client, root };
 }
+
+test('two queued editors cannot both replace the same version', async t => {
+  const { connection, scope, channel, expiresAtMs, proposal } = await openBound(t);
+  const event = { ...channel, expiresAtMs, membershipId: scope.membershipId, eventId: 'first' };
+  assert.ok(ok(await connection.mutate('submitProposal', { ...event, proposal })).data);
+  const { before, ...fields } = proposal;
+  const draftRef = draftReference(channel.owner, event.eventId);
+  const results = await Promise.all(['left', 'right'].map(after => connection.mutate('submitProposal',
+    { ...event, eventId: after, proposal: { ...fields, operation: 'revise', after, draftRef } })));
+  assert.deepEqual(results.map(result => ok(result).data), [true, false]);
+  assert.deepEqual(ok(await connection.query('listProposals', scope)).data.map(p => p.after), ['left']);
+});
 
 test('M12 only a trusted decision event can set local detection provenance and the grant does not survive reopen', async t => {
   const { connection, channel, expiresAtMs, scope, client, root } = await openBound(t, true);
